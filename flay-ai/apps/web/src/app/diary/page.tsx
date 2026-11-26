@@ -1472,7 +1472,8 @@ export default function DiaryPage() {
             "w-full bg-transparent outline-none resize-none leading-relaxed text-foreground placeholder:text-muted-foreground " +
             (hero ? "text-lg" : "text-base")
           }
-          style={{ maxHeight: 200 }}
+          // 내용에 맞춰 화면 높이의 90% 까지 늘어난다(그 이상은 내부 스크롤)
+          style={{ maxHeight: "90vh" }}
           placeholder="오늘 있었던 일, 떠오른 생각…"
           value={input}
           disabled={busy}
@@ -1482,14 +1483,9 @@ export default function DiaryPage() {
           onInput={(e) => {
             const ta = e.currentTarget;
             ta.style.height = "auto";
-            ta.style.height = Math.min(ta.scrollHeight, 200) + "px";
+            ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.9) + "px";
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
-            }
-          }}
+          // Enter 는 줄바꿈만 한다 — 전송은 '기록' 버튼으로만(줄 바꾸다 실수로 전송되는 것 방지)
         />
         <div className="flex items-center mt-2">
           {/* 사진·동영상 첨부 */}

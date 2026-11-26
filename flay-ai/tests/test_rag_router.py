@@ -87,8 +87,10 @@ def test_apply_sort_popular_by_usage():
 
 
 def test_extract_tags_groups_or_connectives(monkeypatch):
-    # DB 대신 고정 태그 목록(길이 내림차순)으로 대체 — 순수 문자열 로직만 검증
+    # DB 대신 고정 태그 목록(길이 내림차순)으로 대체 — 순수 문자열 로직만 검증(별칭·의미 매칭 끔)
     monkeypatch.setattr(router, "_known_tags", lambda: ["사무실", "온천", "음란", "질펀"])
+    monkeypatch.setattr(router, "_tag_aliases", lambda: {})
+    monkeypatch.setattr(router, "_tag_semantic_threshold", lambda: 0.0)
     # 선택 접속어로 이어진 태그는 한 OR 그룹, 그 외는 각각 AND 그룹
     assert _extract_tags("사무실이나 온천에서 음란하고 질펀하게") == [
         ["사무실", "온천"],
@@ -101,3 +103,34 @@ def test_extract_tags_groups_or_connectives(monkeypatch):
     assert _extract_tags("온천 아니면 집에서 음란하게") == [["온천"], ["음란"]]
     # 접속어가 없으면 종전대로 전부 AND
     assert _extract_tags("온천 음란") == [["온천"], ["음란"]]
+
+
+def test_extract_tags_whitespace_and_aliases(monkeypatch):
+    """1) 공백 무시('남의거' = '남의 거') 2) tags.description 별칭('외도' → 불륜)."""
+    monkeypatch.setattr(router, "_known_tags", lambda: ["남의 거", "초대남", "유부녀", "키스", "불륜"])
+    monkeypatch.setattr(router, "_tag_aliases", lambda: {"외도": "불륜"})
+    monkeypatch.setattr(router, "_tag_semantic_threshold", lambda: 0.0)
+    assert _extract_tags("남의거, 키스, 초대남") == [["남의 거"], ["키스"], ["초대남"]]
+    assert _extract_tags("외도하는 유부녀") == [["불륜"], ["유부녀"]]
+    # 같은 태그가 이름과 별칭으로 두 번 잡히지 않는다
+    assert _extract_tags("불륜 외도") == [["불륜"]]
+
+
+def test_extract_tags_semantic_fallback(monkeypatch):
+    """3) 이름·별칭으로 못 잡은 어절만 의미 매칭, 기준 미만·숫자 어절은 버린다."""
+    monkeypatch.setattr(router, "_known_tags", lambda: ["통화하면서", "온천", "웃는", "1일 10회"])
+    monkeypatch.setattr(router, "_tag_aliases", lambda: {})
+    monkeypatch.setattr(router, "_tag_semantic_threshold", lambda: 0.82)
+    seen: list[list[str]] = []
+    table = {"전화하면서": ("통화하면서", 0.89), "즐기는": ("웃는", 0.78)}
+
+    def fake(phrases):
+        seen.append(list(phrases))
+        return [table.get(p, ("웃는", 0.1)) for p in phrases]
+
+    monkeypatch.setattr(router, "_semantic_tag_match", fake)
+    assert _extract_tags("온천에서 전화하면서 즐기는 10개만") == [["온천"], ["통화하면서"]]
+    # 이미 매칭된 '온천에서' 와 숫자 어절 '10개만' 은 의미 매칭 후보에서 빠진다
+    flat = [p for batch in seen for p in batch]
+    assert "온천에서" not in flat and "10개만" not in flat
+    assert "전화하면서" in flat and "즐기는" in flat

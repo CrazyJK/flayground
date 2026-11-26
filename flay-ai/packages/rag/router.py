@@ -246,13 +246,115 @@ def _known_tags() -> list[str]:
 _OR_JOIN_RE = re.compile(r"(?:이?나|아니면|또는|혹은|이?거나|이?든지|이?든가)+")
 
 
-def _extract_tags(query: str, max_tags: int = 4) -> list[list[str]]:
-    """질문에 DB 태그명이 그대로 포함되면 (겹치지 않는) 모든 매칭을 최장 우선으로 찾아
-    OR 그룹 목록으로 반환.
+# 태그 별칭(DB tags.description 의 쉼표 목록) — 태그 이름과 같은 TTL 캐시
+_ALIAS_CACHE: dict[str, str] = {}
+_ALIAS_CACHE_TS: float = 0.0
 
-    테마 명사(온천·며느리·간호사 등)는 보통 원형 그대로 등장하므로 부분문자열 매칭이
-    실용적. 최장 매칭 우선 + 이미 매칭된 글자 구간은 재사용하지 않아 '온천' 매칭 시
-    부분 태그('천')가 중복 추가되는 것을 막는다. max_tags 로 과도한 필터링 방지.
+
+def _tag_aliases() -> dict[str, str]:
+    """{별칭: 태그명}. tags.description 의 쉼표 구분 항목(2자+)을 그 태그의 별칭으로 쓴다.
+
+    예: 불륜(description '외도') → {'외도': '불륜'}. 놓치는 표현은 그 태그의 description 에
+    추가하면 코드 수정 없이 매칭된다.
+    """
+    global _ALIAS_CACHE, _ALIAS_CACHE_TS
+    now = time.monotonic()
+    if _ALIAS_CACHE and (now - _ALIAS_CACHE_TS) <= _TAG_TTL:
+        return _ALIAS_CACHE
+    try:
+        conn = connect()
+        try:
+            rows = conn.execute(
+                "SELECT name, description FROM tags WHERE description IS NOT NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+        out: dict[str, str] = {}
+        for r in rows:
+            name = (r["name"] or "").strip()
+            if _COUNT_TAG_RE.match(name):  # 'M:N' 명수 표현은 _extract_count_tags 담당
+                continue
+            for a in (r["description"] or "").split(","):
+                a = a.strip()
+                if name and len(a) >= 2 and a != name:
+                    out.setdefault(a, name)
+        _ALIAS_CACHE, _ALIAS_CACHE_TS = out, now
+    except Exception as e:
+        log.warning("tag aliases 로드 실패: %s", e)
+    return _ALIAS_CACHE
+
+
+def _compact(s: str) -> str:
+    """비교용 표기: 공백 제거. '남의거' 와 '남의 거' 를 같게 본다."""
+    return re.sub(r"\s+", "", s or "")
+
+
+# --- 태그 의미 매칭(임베딩) ------------------------------------------
+# 이름·별칭으로 못 잡은 변형('따먹는거' ↔ '따먹기')을 bge-m3 코사인 유사도로 잡는 보완 단계.
+# bge-m3 는 retriever 가 이미 쓰는 모델이라 추가 메모리가 없고, 태그 키는 수백 개라 가볍다.
+_TAG_VEC_CACHE: tuple[list[str], Any] | None = None  # (키별 태그명, 정규화된 키 벡터 행렬)
+_TAG_VEC_TS: float = 0.0
+
+
+def _tag_vectors() -> tuple[list[str], Any] | None:
+    """태그 이름+별칭을 임베딩한 (키별 태그명 목록, 행렬). 실패하면 None(의미 매칭 생략)."""
+    global _TAG_VEC_CACHE, _TAG_VEC_TS
+    now = time.monotonic()
+    if _TAG_VEC_CACHE is not None and (now - _TAG_VEC_TS) <= _TAG_TTL:
+        return _TAG_VEC_CACHE
+    try:
+        from packages.indexer.embed_text import _embedder
+
+        keys: list[str] = []
+        owners: list[str] = []
+        for name in _known_tags():
+            if not _COUNT_TAG_RE.match(name.strip()):  # 'M:N' 카운트 태그는 별도 추출
+                keys.append(name)
+                owners.append(name)
+        for alias, name in _tag_aliases().items():
+            keys.append(alias)
+            owners.append(name)
+        if not keys:
+            return None
+        mat = _embedder().encode(keys, normalize_embeddings=True)
+        _TAG_VEC_CACHE, _TAG_VEC_TS = (owners, mat), now
+    except Exception as e:
+        log.warning("tag vectors 생성 실패(의미 매칭 생략): %s", e)
+        return None
+    return _TAG_VEC_CACHE
+
+
+def _semantic_tag_match(phrases: list[str]) -> list[tuple[str, float]]:
+    """각 구절에 가장 가까운 태그와 코사인 유사도 [(태그명, 점수)] (phrases 와 같은 순서)."""
+    tv = _tag_vectors()
+    if not phrases or tv is None:
+        return []
+    owners, mat = tv
+    from packages.indexer.embed_text import _embedder
+
+    q = _embedder().encode(phrases, normalize_embeddings=True)
+    sims = q @ mat.T
+    out: list[tuple[str, float]] = []
+    for row in sims:
+        j = int(row.argmax())
+        out.append((owners[j], float(row[j])))
+    return out
+
+
+def _tag_semantic_threshold() -> float:
+    """의미 매칭 채택 기준(코사인). config.yaml ranking.tag_semantic_threshold, 0 이하면 끔."""
+    return float(load_config().get("ranking", {}).get("tag_semantic_threshold", 0.0))
+
+
+def _extract_tags(query: str, max_tags: int = 4) -> list[list[str]]:
+    """질문에서 DB 태그를 찾아 OR 그룹 목록으로 반환. 세 단계를 차례로 적용한다.
+
+    1) 표기 정규화: 질문과 태그 양쪽의 공백을 없애고 비교('남의거' = '남의 거').
+    2) 이름·별칭: 태그 이름과 tags.description 의 별칭을 최장 우선으로 부분문자열 매칭.
+       이미 매칭된 글자 구간은 재사용하지 않아 '온천' 매칭 시 부분 태그('천')가 중복되지 않는다.
+    3) 의미 매칭: 1·2 로 덮이지 않은 어절(1~2어절 구절)을 bge-m3 로 태그와 비교해
+       기준 이상이면 채택('따먹는거' ↔ '따먹기'). 기준은 config ranking.tag_semantic_threshold.
+    max_tags 로 과도한 필터링을 막는다.
 
     반환값은 그룹 목록으로, **그룹 내부는 OR · 그룹 간은 AND** 로 적용된다. 질문에서
     두 태그 사이가 선택 접속어(`_OR_JOIN_RE`)뿐이면 같은 그룹, 아니면 새 그룹이다.
@@ -260,31 +362,79 @@ def _extract_tags(query: str, max_tags: int = 4) -> list[list[str]]:
         = (사무실 OR 온천) AND 음란.
     """
     q = query or ""
-    if not q:
+    qc = _compact(q)
+    if not qc:
         return []
-    claimed = [False] * len(q)
-    found: list[tuple[int, str]] = []  # (질문 내 시작 위치, 태그명)
-    for name in _known_tags():  # 길이 내림차순
-        start = 0
-        while True:
-            idx = q.find(name, start)
-            if idx < 0:
-                break
-            if not any(claimed[idx : idx + len(name)]):
-                for i in range(idx, idx + len(name)):
-                    claimed[i] = True
-                found.append((idx, name))
-                break
-            start = idx + 1
+    claimed = [False] * len(qc)
+    found: list[tuple[int, int, str]] = []  # (압축 질문 내 시작, 끝, 태그명)
+    names = set()
+
+    def _claim(i: int, j: int, name: str) -> None:
+        for k in range(i, j):
+            claimed[k] = True
+        found.append((i, j, name))
+        names.add(name)
+
+    # --- 1·2) 이름·별칭 부분문자열(최장 우선)
+    keys = [(_compact(n), n) for n in _known_tags()]
+    keys += [(_compact(a), n) for a, n in _tag_aliases().items()]
+    keys.sort(key=lambda kv: len(kv[0]), reverse=True)
+    for key, name in keys:
         if len(found) >= max_tags:
             break
+        if not key or name in names:
+            continue
+        start = 0
+        while True:
+            idx = qc.find(key, start)
+            if idx < 0:
+                break
+            if not any(claimed[idx : idx + len(key)]):
+                _claim(idx, idx + len(key), name)
+                break
+            start = idx + 1
+
+    # --- 3) 의미 매칭: 덮이지 않은 어절의 1~2어절 구절
+    threshold = _tag_semantic_threshold()
+    if threshold > 0 and len(found) < max_tags:
+        spans: list[tuple[int, int]] = []  # 어절의 압축 질문 내 구간
+        pos = 0
+        for tok in q.split():
+            spans.append((pos, pos + len(tok)))
+            pos += len(tok)
+        # 숫자가 든 어절(개수·연도)은 다른 추출기가 담당하므로 제외 — '10개만' ↔ '1일 10회' 오탐 방지
+        toks = q.split()
+        free = [
+            i
+            for i, (a, b) in enumerate(spans)
+            if b - a >= 2 and not any(claimed[a:b]) and not re.search(r"\d", toks[i])
+        ]
+        cands: list[tuple[int, int, str]] = []
+        for k, i in enumerate(free):
+            a, b = spans[i]
+            cands.append((a, b, qc[a:b]))
+            if k + 1 < len(free) and free[k + 1] == i + 1:  # 이웃 어절과 묶은 2어절 구절
+                b2 = spans[i + 1][1]
+                cands.append((a, b2, toks[i] + " " + toks[i + 1]))
+        scored = [
+            (score, a, b, name)
+            for (a, b, _), (name, score) in zip(cands, _semantic_tag_match([c[2] for c in cands]))
+            if score >= threshold
+        ]
+        for score, a, b, name in sorted(scored, reverse=True):
+            if len(found) >= max_tags:
+                break
+            if name in names or any(claimed[a:b]):
+                continue
+            _claim(a, b, name)
+
     if not found:
         return []
     # 질문에 나온 순서로 훑으며 인접 태그 사이의 접속 표현을 보고 OR 그룹을 만든다.
     found.sort()
-    groups: list[list[str]] = [[found[0][1]]]
-    for (prev_idx, prev_name), (idx, name) in zip(found, found[1:]):
-        gap = re.sub(r"\s+", "", q[prev_idx + len(prev_name) : idx])
+    groups: list[list[str]] = [[found[0][2]]]
+    for (_, prev_end, _), (idx, _, name) in zip(found, found[1:]):
+        gap = qc[prev_end:idx]
         if gap and _OR_JOIN_RE.fullmatch(gap):
             groups[-1].append(name)
         else:

@@ -84,6 +84,10 @@ ranking:
   usage_weight:          0.10
   recency_weight:        0.05
   recency_half_life_days: 180
+  # 태그 의미 매칭(router._extract_tags 3단계) 채택 기준: 질문 구절과 태그(이름·별칭)의 bge-m3 코사인.
+  # 실측: 변형 표현 0.82~1.00(전화하면서→통화하면서 0.89, 훔쳐보는→훔쳐보기 0.95),
+  # 무관한 말 최고 0.80(즐기는→웃는 0.78). 낮추면 많이 잡지만 오탐이 늘어난다. 0 이면 끔.
+  tag_semantic_threshold: 0.82
 
 server:
   host:     "ai.kamoru.jk"

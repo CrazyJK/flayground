@@ -46,6 +46,7 @@ K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
 .\.venv\Scripts\python.exe -m pytest -q                            # 전체 테스트
 .\.venv\Scripts\python.exe -m pytest tests/test_rag_ranker.py -q   # 단일 파일
 .\.venv\Scripts\python.exe -m pytest -k ranker -q                  # 이름 필터
+.\.venv\Scripts\python.exe eval/run_eval.py --tag quality --local  # 검색 품질 평가(작업 트리 코드, 재시작 불필요)
 .\.venv\Scripts\python.exe -m ruff check .                         # 파이썬 린트
 .\.venv\Scripts\python.exe -m packages.indexer.cli <stage>         # 인덱서 단계 직접 실행
 cd apps\web ; yarn build ; yarn lint                               # 프론트 빌드·린트

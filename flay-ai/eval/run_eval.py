@@ -1,12 +1,16 @@
 """flayAI 골든셋 평가 러너 (AI_PLAN.md §10 M6, §11.1).
 
-사용:
-    python eval/run_eval.py            # 전체
-    python eval/run_eval.py -v         # verbose (개별 hit 출력)
+사용 (cwd = flay-ai, .venv 파이썬):
+    python eval/run_eval.py              # 전체 (운영 API 호출)
+    python eval/run_eval.py -v           # verbose (실패 사유 출력)
     python eval/run_eval.py --id ocr-001
-    python eval/run_eval.py --tag actress
+    python eval/run_eval.py --tag quality
+    python eval/run_eval.py --local      # API 대신 작업 트리 코드(route_chat)를 이 프로세스에서 실행
+                                         # — 서버 재시작 없이 검색 코드 변경 전후를 비교할 때
+    python eval/run_eval.py --from-log 20  # query_log 에서 완화·0건 질문 20개(골든셋 추가 후보)
 
 각 케이스는 chat API(/api/chat) SSE 호출 후 tool_result.items 를 hits 로 모은다.
+케이스의 limit/kind 는 요청에 그대로 실린다(없으면 API 기본값).
 ocr_search=true 케이스는 /api/search/poster-ocr 호출.
 face_search 케이스는 이미지 존재 여부 확인 후 /api/search/face 호출 (없으면 skip).
 
@@ -26,7 +30,7 @@ from pathlib import Path
 import httpx
 import yaml
 
-BASE = "http://127.0.0.1:8000"
+BASE = "https://ai.kamoru.jk:8000"  # 자체 서명 인증서 — 요청은 verify=False
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = ROOT / "eval" / "golden.yaml"
 RESULTS_DIR = ROOT / "eval" / "results"
@@ -37,13 +41,49 @@ log = logging.getLogger("eval")
 # --------------------------------------------------------------------------
 #  호출
 # --------------------------------------------------------------------------
-def _chat_hits(query: str, timeout: float = 120.0) -> tuple[list[dict], float]:
-    """POST /api/chat (SSE) → 모든 tool_result.items 합본, first_event_sec 반환."""
-    t0 = time.time()
-    first_event: float | None = None
+def _collect(ev: dict, hits: list[dict], calls: list[dict]) -> None:
+    """SSE 이벤트 하나를 hits(모든 tool_result.items 합본)·calls(search_videos 인자·건수)에 반영."""
+    if ev.get("type") == "tool_call" and ev.get("name") == "search_videos":
+        calls.append({"args": ev.get("args") or {}, "n": None})
+    if ev.get("type") == "tool_result":
+        res = ev.get("result")
+        if isinstance(res, list):
+            items = res
+        elif isinstance(res, dict):
+            items = res.get("items") or []
+        else:
+            items = []
+        if ev.get("name") == "search_videos" and calls:
+            calls[-1]["n"] = len(items)
+        hits.extend(it for it in items if isinstance(it, dict) and "opus" in it)
+
+
+def _chat_local(query: str, body: dict) -> tuple[list[dict], list[dict]]:
+    """--local: 작업 트리의 route_chat 을 이 프로세스에서 실행(서버 재시작 없이 코드 변경 평가)."""
+    import asyncio
+
+    sys.path.insert(0, str(ROOT))
+    from packages.rag.router import route_chat
+
     hits: list[dict] = []
+    calls: list[dict] = []
+
+    async def run() -> None:
+        async for ev in route_chat(query, limit=body.get("limit", 10), kind=body.get("kind")):
+            _collect(ev, hits, calls)
+
+    asyncio.run(run())
+    return hits, calls
+
+
+def _chat_hits(query: str, body: dict, timeout: float = 120.0) -> tuple[list[dict], list[dict]]:
+    """POST /api/chat (SSE) → (모든 tool_result.items 합본, search_videos 호출 [{args, n}])."""
+    hits: list[dict] = []
+    calls: list[dict] = []
     try:
-        with httpx.stream("POST", f"{BASE}/api/chat", json={"query": query}, timeout=timeout) as r:
+        with httpx.stream(
+            "POST", f"{BASE}/api/chat", json={"query": query, **body}, timeout=timeout, verify=False
+        ) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if not line or not line.startswith("data:"):
@@ -52,27 +92,19 @@ def _chat_hits(query: str, timeout: float = 120.0) -> tuple[list[dict], float]:
                     ev = json.loads(line[5:].strip())
                 except Exception:
                     continue
-                if first_event is None:
-                    first_event = time.time() - t0
-                if ev.get("type") == "tool_result":
-                    res = ev.get("result")
-                    items = []
-                    if isinstance(res, list):
-                        items = res
-                    elif isinstance(res, dict):
-                        items = res.get("items") or []
-                    for it in items:
-                        if isinstance(it, dict) and "opus" in it:
-                            hits.append(it)
+                _collect(ev, hits, calls)
     except Exception as e:
         log.warning("chat call failed: %s", e)
-    return hits, first_event or (time.time() - t0)
+    return hits, calls
 
 
 def _ocr_hits(query: str, limit: int = 10) -> list[dict]:
     try:
         r = httpx.post(
-            f"{BASE}/api/search/poster-ocr", json={"query": query, "limit": limit}, timeout=60
+            f"{BASE}/api/search/poster-ocr",
+            json={"query": query, "limit": limit},
+            timeout=60,
+            verify=False,
         )
         r.raise_for_status()
         return r.json().get("items", [])
@@ -92,6 +124,7 @@ def _face_hits(image_path: str, limit: int = 5) -> list[dict] | None:
                 files={"image": (p.name, f, "image/jpeg")},
                 data={"limit": str(limit)},
                 timeout=60,
+                verify=False,
             )
         r.raise_for_status()
         return r.json().get("items", [])
@@ -103,9 +136,42 @@ def _face_hits(image_path: str, limit: int = 5) -> list[dict] | None:
 # --------------------------------------------------------------------------
 #  검증
 # --------------------------------------------------------------------------
-def _check(expect: dict, hits: list[dict], all_results: dict[str, list[dict]]) -> list[str]:
-    """반환: 실패 사유 리스트 (빈 리스트 = 통과)."""
+def _applied_tags(args: dict) -> list[str]:
+    """search_videos 인자에 걸린 태그 전부(tag·tags·tag_any·tag_any_groups)."""
+    out: list[str] = []
+    if args.get("tag"):
+        out.append(str(args["tag"]))
+    out += [str(t) for t in args.get("tags") or []]
+    out += [str(t) for t in args.get("tag_any") or []]
+    for g in args.get("tag_any_groups") or []:
+        out += [str(t) for t in g]
+    return list(dict.fromkeys(out))
+
+
+def _check(
+    expect: dict,
+    hits: list[dict],
+    all_results: dict[str, list[dict]],
+    calls: list[dict] | None = None,
+) -> list[str]:
+    """반환: 실패 사유 리스트 (빈 리스트 = 통과). calls = search_videos 호출 [{args, n}](chat 케이스)."""
     fails: list[str] = []
+    calls = calls or []
+    tags = _applied_tags(calls[0]["args"]) if calls else []
+    relaxed = len(calls) > 1 and calls[0]["n"] == 0  # 0건 → 완화 재검색
+
+    for t in expect.get("tags") or []:
+        if t not in tags:
+            fails.append(f"tags: '{t}' not applied (applied={tags})")
+    if expect.get("no_tags") and tags:
+        fails.append(f"no_tags: applied={tags}")
+    if "relaxed" in expect and bool(expect["relaxed"]) != relaxed:
+        fails.append(f"relaxed: expected {expect['relaxed']}, got {relaxed}")
+    if cap := expect.get("caption"):
+        words = [str(w) for w in cap.get("any") or []]
+        hit = sum(1 for h in hits if any(w in (h.get("caption") or "") for w in words))
+        if hit < int(cap.get("min", 1)):
+            fails.append(f"caption: {'/'.join(words)} {hit} < {cap.get('min', 1)}")
 
     if (n := expect.get("min_results")) is not None and len(hits) < n:
         fails.append(f"min_results: {len(hits)} < {n}")
@@ -151,12 +217,22 @@ def main() -> int:
     ap.add_argument("--id", help="단일 케이스 id 실행")
     ap.add_argument("--tag", help="id prefix 필터 (예: actress, ocr)")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--local", action="store_true", help="API 대신 작업 트리 route_chat 을 직접 실행")
+    ap.add_argument("--from-log", type=int, metavar="N", help="query_log 에서 골든셋 후보 N 개 보기")
     args = ap.parse_args()
+    if args.from_log:
+        return _from_log(args.from_log)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s %(message)s",
     )
+    # -v 는 실패 사유를 보려는 것 — HTTP 라이브러리의 연결 단위 DEBUG 로그는 끈다
+    for noisy in ("httpx", "httpcore", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    import warnings
+
+    warnings.filterwarnings("ignore", message="Unverified HTTPS request")  # 자체 서명 인증서(verify=False)
 
     with args.golden.open("r", encoding="utf-8") as f:
         cases = yaml.safe_load(f)
@@ -180,6 +256,7 @@ def main() -> int:
 
         t0 = time.time()
         skipped = False
+        calls: list[dict] = []
         if expect.get("face_search"):
             hits = _face_hits(expect["face_search"])
             if hits is None:
@@ -188,7 +265,8 @@ def main() -> int:
         elif expect.get("ocr_search"):
             hits = _ocr_hits(query)
         else:
-            hits, _first = _chat_hits(query)
+            body = {k: c[k] for k in ("limit", "kind") if k in c}
+            hits, calls = _chat_local(query, body) if args.local else _chat_hits(query, body)
         elapsed = round(time.time() - t0, 2)
 
         all_results[cid] = hits
@@ -197,7 +275,7 @@ def main() -> int:
             status = "SKIP"
             fails: list[str] = ["face image not found"]
         else:
-            fails = _check(expect, hits, all_results)
+            fails = _check(expect, hits, all_results, calls)
             status = "PASS" if not fails else "FAIL"
 
         rows.append(
@@ -245,6 +323,37 @@ def main() -> int:
     print(f"→ {fp.relative_to(ROOT)}")
 
     return 0 if rate >= 85 else 1
+
+
+def _from_log(n: int) -> int:
+    """query_log(API 의 채팅 기록)에서 0건 완화가 일어났거나 0건으로 끝난 최근 질문 → 골든셋 추가 후보."""
+    sys.path.insert(0, str(ROOT))
+    from packages.indexer.db import connect
+
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT ts, query, tool_calls, result_n FROM query_log ORDER BY id DESC LIMIT 500"
+        ).fetchall()
+    finally:
+        conn.close()
+    shown = 0
+    for r in rows:
+        try:
+            calls = [c for c in json.loads(r["tool_calls"] or "[]") if c.get("name") == "search_videos"]
+        except json.JSONDecodeError:
+            calls = []
+        relaxed = len(calls) > 1 and calls[0].get("n") == 0
+        if not relaxed and (r["result_n"] or 0) > 0:
+            continue
+        mark = "완화" if relaxed else "0건"
+        print(f"{datetime.fromtimestamp(r['ts']):%m-%d %H:%M}  [{mark}]  {r['query']}")
+        shown += 1
+        if shown >= n:
+            break
+    if not shown:
+        print("(해당 질문 없음 — query_log 는 API 의 /api/chat 요청마다 쌓인다)")
+    return 0
 
 
 if __name__ == "__main__":

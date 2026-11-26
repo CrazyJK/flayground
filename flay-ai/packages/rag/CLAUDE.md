@@ -40,6 +40,8 @@
 
 ## 검색 / 랭킹
 
+- **검색 관련 변경(태그 매칭·후보 깊이·완화·랭킹 가중치 등) 전후에 `eval/run_eval.py --tag quality --local` 을 돌려 비교한다.** `--local` 은 작업 트리 코드를 직접 실행해 API 재시작 없이 잴 수 있다. 새로 문제가 된 질문은 `quality-*` 케이스로 `eval/golden.yaml` 에 추가하고, 후보는 `--from-log N`(`query_log` 의 완화·0건 질문)으로 찾는다.
+
 - 하이브리드: `semantic_search`(Qdrant `videos`, BGE-M3) + `fts_search`(SQLite FTS5 trigram) → `rrf_merge`(RRF_K=60).
 - 후보 깊이: `search_videos` 는 두 검색기에서 각각 `config.yaml.ranking.candidate_depth`(300)개를 가져와 합친다(요청 건수와 무관). 요청 건수에 묶으면(예: 3배) 키워드로만 정확히 맞는 영상(포스터 캡션 단어 등)이 RRF 에서 밀린다. 정렬 의도 모드는 그 결과의 관련도 상위 `max(limit*5, 50)` 를 풀로 쓴다.
 - FTS 쿼리는 `_fts_query()` 가 토큰을 `"phrase"` 로 감싸 `OR` 결합(CJK 안전).

@@ -232,13 +232,26 @@ GPU 12GB 한정이라 모두 동시 로드 불가. 정책:
 - **BGE-M3, CLIP, InsightFace**: 첫 요청 시 lazy load, 이후 process 종료까지 유지.
 - 야간 인덱싱 단계 사이에는 큰 모델을 unload 하도록 nightly 스크립트가 순서 조정.
 
-## 7. 평가 (M6)
+## 7. 평가
 
-`eval/golden.yaml` 30 케이스를 `eval/run_eval.py` 가 채팅 API 로 자동 검증.
-M6 수락 기준: 정답률 ≥ 85%. 현재 actress 서브셋 6/7 통과 (85.7%).
+`eval/golden.yaml` 의 케이스를 `eval/run_eval.py` 가 채팅 API 로 자동 검증한다. 케이스 종류: 배우·키워드·의미·날짜·
+사용 신호·kind·OCR·얼굴, 그리고 **검색 품질(`quality-*`)** — 태그 매칭(공백·별칭·의미)·포스터 캡션 일치·0건 완화처럼
+실제로 문제가 됐던 질문이다. 통과 기준: 정답률 ≥ 85%.
+
+검사 항목(`expect`): `min_results`·`max_results`·`contains_actress`·`contains_opus`·`all_must_have`·`same_result_as`
+그리고 `tags`(첫 검색에 걸린 태그에 포함)·`no_tags`·`caption: {any, min}`(결과 중 캡션 일치 건수)·`relaxed`(0건 완화 여부).
+케이스 최상위 `limit`·`kind` 는 요청에 그대로 실린다.
 
 ```powershell
-python eval/run_eval.py            # 전체
-python eval/run_eval.py --tag ocr  # 카테고리 필터
-python eval/run_eval.py --id actress-alias-001
+.\.venv\Scripts\python.exe eval/run_eval.py                 # 전체 (운영 API https://ai.kamoru.jk:8000)
+.\.venv\Scripts\python.exe eval/run_eval.py --tag quality -v  # 검색 품질만, 실패 사유 출력
+.\.venv\Scripts\python.exe eval/run_eval.py --local           # API 대신 작업 트리 코드로 — 재시작 없이 변경 전후 비교
+.\.venv\Scripts\python.exe eval/run_eval.py --from-log 20     # 골든셋 추가 후보(아래 query_log)
 ```
+
+검색 코드(`packages/rag/*`, `config.yaml ranking.*`)를 바꿀 때는 바꾸기 전과 후에 `--tag quality --local` 을 돌려 비교한다.
+결과는 `eval/results/{ts}.json`(gitignore).
+
+**질의 기록(`query_log`)**: API 는 채팅마다 질문·도구 호출과 인자·호출별 건수·지연·결과 수를 `query_log` 에 남긴다
+(`apps/api/main.py _log_query`, 0건 완화가 일어나면 `search_videos` 가 두 번 — 첫 건수 0 — 기록된다).
+`--from-log N` 은 그중 완화가 일어났거나 0건으로 끝난 최근 질문을 보여 준다 — 골든셋에 추가할 질문을 실제 사용에서 고른다.

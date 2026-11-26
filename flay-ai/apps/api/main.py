@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -145,6 +146,36 @@ async def _lifespan(app: FastAPI):
         log.warning("shutdown cleanup failed: %s", e)
 
 
+def _log_query(query: str, calls: list[dict], latency_ms: int) -> None:
+    """채팅 한 건을 query_log 에 남긴다(질문·도구 호출과 인자·호출별 건수·지연). 실패해도 채팅엔 영향 없음.
+
+    tool_calls 컬럼 = JSON [{name, args, n}]. 0건 완화가 일어났으면 search_videos 가 두 번(첫 n=0) 남는다.
+    result_n = 화면에 나온 결과 수(모든 호출의 건수 합). 평가 질문 세트(scripts/eval_queries.yaml)를
+    실제 사용에서 고를 때 쓴다 — 예: 완화가 잦거나 0건으로 끝나는 질문.
+    """
+    try:
+        result_n = sum(c["n"] for c in calls if isinstance(c.get("n"), int))
+        conn = connect()
+        try:
+            conn.execute(
+                "INSERT INTO query_log(ts, endpoint, query, tool_calls, latency_ms, result_n) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    int(time.time()),
+                    "/api/chat",
+                    query,
+                    json.dumps(calls, ensure_ascii=False, default=str),
+                    latency_ms,
+                    result_n,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning("query_log 기록 실패: %s", e)
+
+
 def create_app() -> FastAPI:
     cfg = load_config()
     app = FastAPI(title="flayAI", version="0.1.0", lifespan=_lifespan)
@@ -165,10 +196,17 @@ def create_app() -> FastAPI:
     @app.post("/api/chat")
     async def chat(req: ChatRequest):
         async def sse() -> AsyncGenerator[bytes, None]:
+            t0 = time.monotonic()
+            calls: list[dict] = []  # query_log 용: [{name, args, n}] — 0건 완화면 두 번째 호출이 남는다
             try:
                 async for ev in route_chat(
                     req.query, history=req.history, limit=req.limit, kind=req.kind
                 ):
+                    if ev.get("type") == "tool_call":
+                        calls.append({"name": ev.get("name"), "args": ev.get("args"), "n": None})
+                    elif ev.get("type") == "tool_result" and calls:
+                        res = ev.get("result")
+                        calls[-1]["n"] = len(res) if isinstance(res, list) else None
                     line = "data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n"
                     yield line.encode("utf-8")
             except Exception as e:
@@ -178,6 +216,8 @@ def create_app() -> FastAPI:
                     + json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False)
                     + "\n\n"
                 ).encode("utf-8")
+            finally:
+                _log_query(req.query, calls, int((time.monotonic() - t0) * 1000))
 
         return StreamingResponse(
             sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}

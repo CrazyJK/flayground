@@ -17,6 +17,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator
+from itertools import combinations
 from typing import Any
 
 import httpx
@@ -510,8 +511,49 @@ def _extract_count_tags(query: str) -> list[str]:
 _KIND_LABEL = {"instance": "지금 볼 수 있는 것", "archive": "보관 영상"}
 
 
-def _summarize_results(tool_calls: list[dict], results: list[dict]) -> str:
-    """opus 결과(카드)가 목적이므로 LLM 묘사 대신 코드로 '건수 + 적용 필터'만 요약."""
+# --- 0건 완화 재검색 ------------------------------------------------
+# 태그 조건을 모두 만족하는 결과가 없으면 'n 개 중 k 개 이상 만족' 으로 한 단계씩 풀어 다시 찾는다.
+# 예: '사무실에서 몰래 훔쳐보는' → 사무실 AND 몰래 AND 훔쳐보기 = 0건 → 3개 중 2개 이상 = 17건.
+_TAG_ARG_KEYS = ("tag", "tags", "tag_any", "tag_any_groups")
+
+
+def _tag_conditions(args: dict) -> list[list[str]]:
+    """search_videos 인자의 태그 조건을 '조건 목록' 으로. 각 조건은 OR 그룹(단독 태그는 1개짜리)."""
+    conds: list[list[str]] = []
+    if args.get("tag"):
+        conds.append([str(args["tag"])])
+    for t in args.get("tags") or []:
+        conds.append([str(t)])
+    if args.get("tag_any"):
+        conds.append([str(t) for t in args["tag_any"]])
+    for g in args.get("tag_any_groups") or []:
+        conds.append([str(t) for t in g])
+    return [c for c in conds if c]
+
+
+def _relaxed_tag_args(args: dict, conds: list[list[str]], k: int) -> dict:
+    """태그 조건 n 개 중 k 개 이상 만족하도록 바꾼 인자. k=0 이면 태그 조건 없음.
+
+    'n 개 중 k 개 이상' 은 크기 n-k+1 인 모든 조건 조합 각각을 OR 그룹으로 묶어 AND 한 것과 같다
+    (search_videos 의 tag_any_groups = 그룹 내부 OR · 그룹 간 AND 로 그대로 표현된다).
+    예: 조건 A,B,C 에서 k=2 → (A|B) AND (A|C) AND (B|C).
+    """
+    out = {key: v for key, v in args.items() if key not in _TAG_ARG_KEYS}
+    if k <= 0:
+        return out
+    n = len(conds)
+    groups: list[list[str]] = []
+    for combo in combinations(range(n), n - k + 1):
+        groups.append(list(dict.fromkeys(t for i in combo for t in conds[i])))
+    out["tag_any_groups"] = groups
+    return out
+
+
+def _summarize_results(tool_calls: list[dict], results: list[dict], note: str = "") -> str:
+    """opus 결과(카드)가 목적이므로 LLM 묘사 대신 코드로 '건수 + 적용 필터'만 요약.
+
+    note: 0건 완화 재검색이 있었을 때 붙이는 설명(예: '태그 3개 중 2개 이상 일치').
+    """
     total = sum(len(r["result"]) for r in results if isinstance(r.get("result"), list))
     parts: list[str] = []
     for c in tool_calls:
@@ -567,6 +609,8 @@ def _summarize_results(tool_calls: list[dict], results: list[dict]) -> str:
     cond = f" · 조건: {' · '.join(parts)}" if parts else ""
     if total <= 0:
         return f"조건에 맞는 결과가 없어요.{cond}"
+    if note:
+        return f"모든 조건에 맞는 결과가 없어 완화했어요({note}). {total}건을 찾았어요.{cond}"
     return f"{total}건을 찾았어요.{cond}"
 
 
@@ -768,6 +812,7 @@ async def route_chat(
             c["function"] = fn
 
         results_for_history: list[dict] = []
+        relax_note = ""
         for call in tool_calls:
             fn = call.get("function") or {}
             name = fn.get("name") or ""
@@ -781,10 +826,25 @@ async def route_chat(
             result = _exec_tool(name, raw_args)
             yield {"type": "tool_result", "name": name, "result": result}
             results_for_history.append({"name": name, "args": raw_args, "result": result})
+            # 0건이고 태그 조건이 있으면 'n 개 중 k 개 이상' 으로 한 단계씩 풀어 다시 찾는다(k=0 은 태그 없이).
+            # 성공한 완화 검색만 두 번째 tool_call/tool_result 로 보낸다(화면에 '0건 → 완화 N건' 이 그대로 보임).
+            conds = _tag_conditions(raw_args) if name == "search_videos" else []
+            if conds and isinstance(result, list) and not result:
+                n = len(conds)
+                for k in range(n - 1, -1, -1):
+                    relaxed = _relaxed_tag_args(raw_args, conds, k)
+                    r2 = _exec_tool(name, relaxed)
+                    if isinstance(r2, list) and r2:
+                        relax_note = f"태그 {n}개 중 {k}개 이상 일치" if k > 0 else "태그 조건 없이"
+                        log.info("router relax: %s -> %d items", relax_note, len(r2))
+                        yield {"type": "tool_call", "name": name, "args": relaxed}
+                        yield {"type": "tool_result", "name": name, "result": r2}
+                        results_for_history.append({"name": name, "args": relaxed, "result": r2})
+                        break
 
         # 설명문(LLM 2차 생성) 생략 — 사용자 목적은 opus 결과(카드)이고 묘사 문장은 불필요.
         # 코드로 '건수 + 적용 필터' 한 줄만 만들어 중국어 드리프트·재시도·2차 LLM 호출을 모두 제거.
-        summary = _summarize_results(tool_calls, results_for_history)
+        summary = _summarize_results(tool_calls, results_for_history, relax_note)
         yield {"type": "token", "text": summary}
         yield {
             "type": "done",

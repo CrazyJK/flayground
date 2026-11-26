@@ -20,6 +20,7 @@ from packages.indexer.db import connect
 from packages.rag.ranker import _usage_boost
 from packages.rag.ranker import rank as rerank
 from packages.rag.retriever import Filters, hybrid_search
+from packages.settings import load_config
 
 log = logging.getLogger(__name__)
 
@@ -169,12 +170,16 @@ def search_videos(
             max_play=max_play,
         )
         if query.strip():
-            # 정렬 지정 시 후보 풀을 넓혀(관련도 top-N 안에서 시간순/무작위 재정렬) 충분히 확보.
+            # 정렬 지정 시 관련도 상위 풀(pool) 안에서 시간순/무작위/인기순으로 재정렬한다.
             resort = sort in ("recent", "oldest", "random", "popular")
-            top_k = max(limit * 5, 50) if resort else max(limit * 3, 30)
-            cands = hybrid_search(query, top_k=top_k, filters=filt, conn=conn)
+            pool = max(limit * 5, 50) if resort else limit
+            # 후보 깊이: 의미·키워드 검색에서 각각 이만큼 가져와 RRF 로 합친다. 얕으면 한쪽 목록에만
+            # 있는 정확 매칭(예: 포스터 캡션의 '청바지')이 합산에서 밀린다 — 실측 '청바지 입은 영상 보여줘'
+            # 상위 20 중 청바지 포스터: 후보 60 → 6건, 300 → 20건(검색 지연 차이 없음).
+            depth = int(load_config().get("ranking", {}).get("candidate_depth", 300))
+            cands = hybrid_search(query, top_k=max(pool, depth), filters=filt, conn=conn)
             scored = rerank(cands)
-            take = scored if resort else scored[:limit]
+            take = scored[:pool]
             hits: list[dict] = []
             for s in take:
                 h = _video_to_hit(conn, s.opus, scored=s)

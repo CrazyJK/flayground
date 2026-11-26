@@ -134,3 +134,27 @@ def test_extract_tags_semantic_fallback(monkeypatch):
     flat = [p for batch in seen for p in batch]
     assert "온천에서" not in flat and "10개만" not in flat
     assert "전화하면서" in flat and "즐기는" in flat
+
+
+def test_relaxed_tag_args_k_of_n():
+    """0건 완화: 태그 조건 n 개 중 k 개 이상 = 크기 n-k+1 조합의 OR 그룹들(AND)."""
+    args = {"query": "청바지", "tags": ["사무실", "몰래", "훔쳐보기"], "limit": 20, "kind": "instance"}
+    conds = router._tag_conditions(args)
+    assert conds == [["사무실"], ["몰래"], ["훔쳐보기"]]
+    r2 = router._relaxed_tag_args(args, conds, 2)
+    assert r2["tag_any_groups"] == [["사무실", "몰래"], ["사무실", "훔쳐보기"], ["몰래", "훔쳐보기"]]
+    assert "tags" not in r2 and r2["kind"] == "instance" and r2["query"] == "청바지"
+    assert router._relaxed_tag_args(args, conds, 1)["tag_any_groups"] == [["사무실", "몰래", "훔쳐보기"]]
+    r0 = router._relaxed_tag_args(args, conds, 0)
+    assert not any(k in r0 for k in ("tag", "tags", "tag_any", "tag_any_groups"))
+    # 기존 OR 그룹은 하나의 조건으로 센다
+    mixed = {"tags": ["음란"], "tag_any_groups": [["사무실", "온천"]]}
+    assert router._tag_conditions(mixed) == [["음란"], ["사무실", "온천"]]
+    assert router._relaxed_tag_args(mixed, router._tag_conditions(mixed), 1)["tag_any_groups"] == [["음란", "사무실", "온천"]]
+
+
+def test_summary_mentions_relaxation():
+    calls = [{"function": {"name": "search_videos", "arguments": {"tags": ["사무실", "몰래", "훔쳐보기"]}}}]
+    results = [{"result": []}, {"result": [{"opus": "A"}, {"opus": "B"}]}]
+    msg = router._summarize_results(calls, results, "태그 3개 중 2개 이상 일치")
+    assert msg.startswith("모든 조건에 맞는 결과가 없어 완화했어요(태그 3개 중 2개 이상 일치). 2건을 찾았어요.")

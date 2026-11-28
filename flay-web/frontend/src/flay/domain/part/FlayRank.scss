@@ -53,14 +53,19 @@ flay-rank {
   }
 
   &.small {
+    gap: 0.5rem;
+
     .rank-group,
-    .like-btn,
     .play-label,
     .score-label {
       display: none;
     }
     .rank-label {
       display: block;
+    }
+    /* 작은 카드에서도 랭크 옆에 shot 수를 보인다 */
+    .like-btn {
+      min-width: unset;
     }
     label {
       font-size: var(--size-small);

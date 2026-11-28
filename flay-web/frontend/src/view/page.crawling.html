@@ -36,7 +36,18 @@
           <input type="number" id="srcPageNo" min="1" step="1" value="1" />
           <button type="button" id="startBtn">시작</button>
         </div>
-        <small class="hint">스크롤 또는 ← → 키로 카드를 넘깁니다</small>
+        <small class="hint">시작 페이지부터 연속으로 구한 뒤, 보기 버튼으로 카드를 넘겨 봅니다</small>
+      </div>
+    </div>
+    <div id="progress" class="hide">
+      <div>
+        <label id="progressTitle"></label>
+        <ol id="pageSquares"></ol>
+        <small id="progressSummary" class="hint"></small>
+        <div class="buttons">
+          <button type="button" id="continueBtn" class="hide" title="다음 페이지부터 이어서 구하기">계속</button>
+          <button type="button" id="viewBtn" class="hide" title="첫 카드부터 보기 (스크롤 또는 ← → 키로 넘김)">보기</button>
+        </div>
       </div>
     </div>
     <div id="notice" class="hide">

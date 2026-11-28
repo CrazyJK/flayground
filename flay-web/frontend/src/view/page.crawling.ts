@@ -46,7 +46,9 @@ interface CrawlingItem {
  */
 const CONFIG = {
   DOMAIN: 'https://www.nanojav.com',
-  PREFETCH_THRESHOLD: 20, // 남은 항목이 이 값 미만이면 다음 페이지 프리페치(약 2페이지 버퍼)
+  PAGE_INTERVAL: 2000, // 연속 크롤링 시 페이지 사이 대기(ms) — 원본 사이트의 연속 요청 차단 방지
+  STOP_VIEWED_COUNT: 10, // 멈춤 조건: 한 페이지에 본 영상이 이 값 이상이면 연속 크롤링을 끝낸다(검색 모드 제외)
+  ASK_PAGE_COUNT: 30, // 멈춤 조건을 만나지 못한 채 이 페이지 수만큼 구할 때마다 일단 멈추고 계속 여부를 묻는다
   ITEMS_PER_PAGE: 15,
   CACHE_SIZE_LIMIT: 1000,
   ANIMATION_DURATION: 500,
@@ -209,9 +211,10 @@ class Page {
 
   // 크롤링 요청 상태 관리
   #isFetching = false; // 크롤링 요청 진행 중 여부(중복 요청 방지)
+  #autoCrawl = false; // 연속 크롤링 진행 중(멈춤 조건까지 다음 페이지를 이어서 구함)
   #retryCount = 0; // 현재 페이지 자동 재시도 횟수
-  #crawlTimer: ReturnType<typeof setTimeout> | null = null; // 재시도 지연 타이머
-  #firstItemShown = false; // 첫 아이템 표시 완료 여부
+  #crawlTimer: ReturnType<typeof setTimeout> | null = null; // 재시도 지연·다음 페이지 대기 타이머
+  #firstItemShown = false; // 보기 시작 여부(보기 버튼을 누르기 전에는 카드 내비게이션을 받지 않는다)
   #noMoreData = false; // 더 이상 가져올 데이터 없음(마지막 페이지 도달)
   #reloadPageNo: number | null = null; // 다시 요청 중인 소스 페이지 번호(null이면 일반 크롤링)
   #loadedPageNo = 0; // 데이터 수신이 완료된 마지막 소스 페이지(진행 중인 srcPageNo와 구분)
@@ -228,6 +231,10 @@ class Page {
   article: HTMLElement;
   noticeRetryBtn: HTMLButtonElement;
   itemRepository: HTMLElement;
+  progress: HTMLElement;
+  pageSquares: HTMLElement;
+  viewBtn: HTMLButtonElement;
+  continueBtn: HTMLButtonElement;
 
   constructor() {
     console.log(`🚀 [Init] 크롤링 페이지 초기화 시작`);
@@ -249,8 +256,29 @@ class Page {
       console.log(`📄 [Start] 시작 페이지: ${this.#startPageNo}`);
       this.#firstItemShown = false;
       this.#retryCount = 0;
+      this.#autoCrawl = true;
+      this.progress.classList.remove('hide');
       this.#callCrawling();
       document.querySelector('#starter')!.classList.add('hide');
+    });
+
+    // 연속 크롤링 진행 패널: 페이지별 사각형 + 끝나면 보기 버튼
+    this.progress = document.querySelector('#progress')!;
+    this.pageSquares = document.querySelector('#pageSquares')!;
+    this.viewBtn = document.querySelector('#viewBtn')!;
+    this.viewBtn.addEventListener('click', () => {
+      console.log(`👁️ [View] 보기 시작 - 전체 ${this.#paging.itemLength}개`);
+      this.#autoCrawl = false; // 실패로 멈춘 상태에서 보기를 누르면 연속 크롤링을 끝낸다
+      this.progress.classList.add('hide');
+      this.#firstItemShown = true;
+      this.#showItem();
+    });
+    // 계속: ASK_PAGE_COUNT 마다 멈춘 연속 크롤링을 다음 페이지부터 이어 간다
+    this.continueBtn = document.querySelector('#continueBtn')!;
+    this.continueBtn.addEventListener('click', () => {
+      this.#paging.srcPageNo = this.#loadedPageNo + 1;
+      console.log(`⏩ [Auto] 계속 - ${this.#paging.srcPageNo}페이지부터`);
+      this.#callCrawling();
     });
 
     console.log(`🎛️ [Init] 이벤트 리스너 등록 중...`);
@@ -358,12 +386,13 @@ class Page {
   }
 
   #next() {
-    // 마지막으로 로드된 카드를 넘어가려 하면 인덱스를 고정하고 다음 페이지 상태를 안내
+    if (!this.#firstItemShown) return; // 보기 시작 전(연속 크롤링 중)
+
+    // 마지막으로 로드된 카드를 넘어가려 하면 인덱스를 고정하고 상태를 안내
     if (this.#paging.itemIndex >= this.#paging.itemLength - 1) {
-      this.#maybeCrawl();
       if (this.#isFetching) {
         this.#setLoading('다음 페이지 불러오는 중...');
-      } else if (this.#noMoreData) {
+      } else {
         this.#notice('마지막 카드입니다', false, false);
       }
       return;
@@ -373,24 +402,56 @@ class Page {
     ++this.#paging.itemIndex;
     this.#showItem();
     console.groupEnd();
-
-    // 버퍼가 부족하면 다음 페이지를 미리 가져온다(프리페치)
-    this.#maybeCrawl();
   }
 
   /**
-   * 남은 버퍼가 임계값(PREFETCH_THRESHOLD) 미만이면 다음 페이지를 프리페치한다.
-   * 이미 요청 중이거나 마지막 페이지에 도달했으면 아무것도 하지 않는다.
-   * 외부 사이트 응답 지연을 사용자의 읽는 시간 뒤로 숨기는 것이 목적이다.
+   * 진행 패널의 페이지 사각형 상태를 갱신한다(없으면 만든다).
+   * @param pageNo 소스 페이지 번호
+   * @param state wait(다음 차례 대기) | loading(요청 중) | done(구함) | empty(결과 없음) | fail(실패)
+   * @param title 사각형 툴팁
+   * @returns 해당 페이지의 사각형 요소
    */
-  #maybeCrawl(): void {
-    if (this.#isFetching || this.#noMoreData) return;
-    const remaining = this.#paging.itemLength - this.#paging.itemIndex;
-    if (remaining >= CONFIG.PREFETCH_THRESHOLD) return;
+  #setPageSquare(pageNo: number, state: 'wait' | 'loading' | 'done' | 'empty' | 'fail', title: string): HTMLElement {
+    let li = this.pageSquares.querySelector<HTMLElement>(`li[data-page="${pageNo}"]`);
+    if (!li) {
+      li = this.pageSquares.appendChild(document.createElement('li'));
+      li.dataset.page = String(pageNo);
+      li.textContent = String(pageNo);
+    }
+    li.className = state;
+    li.title = title;
+    if (state === 'loading') li.scrollIntoView({ block: 'nearest' }); // 사각형이 많아 스크롤될 때 진행 중인 페이지가 보이게
+    return li;
+  }
 
-    ++this.#paging.srcPageNo;
-    console.log(`🚀 [Prefetch] 버퍼 부족(남은 ${remaining}개) - 다음 페이지 프리페치: ${this.#paging.srcPageNo}`);
-    this.#callCrawling();
+  /**
+   * 구한 페이지의 사각형을 done 으로 바꾸고, 그 페이지에서 이미 본(브라우저 IndexedDB 에 기록이 있는) 영상 수를 표시한다.
+   * 본 영상 비율만큼 사각형 아래쪽이 채워지고, STOP_VIEWED_COUNT 이상이면 강조(stop)한다.
+   * #renderItemList 이후(레코드 캐시가 채워진 뒤)에 호출한다.
+   * @param pageNo 소스 페이지 번호
+   * @param items 그 페이지에서 구한 아이템
+   * @returns 그 페이지의 본 영상 수
+   */
+  #markPageDone(pageNo: number, items: CrawlingItem[]): number {
+    const viewed = items.filter((item) => this.cacheManager.getRecord(item.opus.text)).length;
+    const li = this.#setPageSquare(pageNo, 'done', `${pageNo}페이지: ${items.length}개, 본 영상 ${viewed}개`);
+    li.style.setProperty('--viewed', `${Math.round((viewed / items.length) * 100)}%`);
+    li.classList.toggle('stop', viewed >= CONFIG.STOP_VIEWED_COUNT);
+    document.querySelector('#progressSummary')!.textContent = `${this.pageSquares.querySelectorAll('li.done').length}페이지 · ${this.#paging.itemLength}개`;
+    return viewed;
+  }
+
+  /**
+   * 연속 크롤링을 끝내고, 구한 아이템이 있으면 보기 버튼을 노출한다.
+   * @param message 진행 패널에 표시할 종료 메시지
+   */
+  #finishAutoCrawl(message: string): void {
+    console.log(`🏁 [Auto] 연속 크롤링 종료: ${message} - 전체 ${this.#paging.itemLength}개`);
+    this.#autoCrawl = false;
+    this.#isFetching = false;
+    this.#setLoading(null);
+    document.querySelector('#progressTitle')!.textContent = message;
+    this.viewBtn.classList.toggle('hide', this.#paging.itemLength === 0);
   }
 
   /**
@@ -400,7 +461,7 @@ class Page {
    * 크롤링 요청이 진행 중이거나 표시된 카드가 없으면 무시한다.
    */
   #reloadCurrentPage(): void {
-    if (this.#isFetching) return;
+    if (this.#isFetching || !this.#firstItemShown) return;
     const current = this.#itemList[this.#paging.itemIndex];
     if (!current) return;
 
@@ -446,6 +507,13 @@ class Page {
       this.#crawlTimer = setTimeout(() => this.#callCrawling(), delay);
     } else {
       console.error(`❌ [Crawling] 재시도 모두 실패(${reason})`);
+      const failedPageNo = this.#reloadPageNo ?? this.#paging.srcPageNo;
+      this.#setPageSquare(failedPageNo, 'fail', `${failedPageNo}페이지: 실패(${reason})`);
+      if (this.#autoCrawl) {
+        // 연속 크롤링 중 실패: 재시도 버튼으로 이어 가거나, 이미 구한 것이 있으면 보기로 넘어갈 수 있다
+        document.querySelector('#progressTitle')!.textContent = `${failedPageNo}페이지에서 멈춤 — 재시도하거나 구한 데이터를 볼 수 있습니다`;
+        this.viewBtn.classList.toggle('hide', this.#paging.itemLength === 0);
+      }
       this.#setLoading(null); // footer 로딩 종료
       this.#notice('데이터를 구하지 못함', false, true); // 알림을 보이게 표시
       this.noticeRetryBtn.classList.remove('hide'); // 수동 재시도 버튼 노출
@@ -456,6 +524,7 @@ class Page {
   }
 
   #prev() {
+    if (!this.#firstItemShown) return; // 보기 시작 전(연속 크롤링 중)
     console.group(`⬅️ [Prev] 이전 아이템으로 이동: ${this.#paging.itemIndex} → ${this.#paging.itemIndex - 1}`);
     --this.#paging.itemIndex;
 
@@ -830,10 +899,13 @@ class Page {
         return;
       }
       console.log(`🔚 [Parse] 추가 데이터 없음`);
+      this.#setPageSquare(this.#paging.srcPageNo, 'empty', `${this.#paging.srcPageNo}페이지: 결과 없음`);
       this.#noMoreData = true;
       this.#retryCount = 0;
       this.#isFetching = false;
-      if (this.#firstItemShown) {
+      if (this.#autoCrawl && this.#paging.itemLength > 0) {
+        this.#finishAutoCrawl('마지막 페이지까지 구했습니다');
+      } else if (this.#firstItemShown) {
         this.#notice('마지막 페이지입니다', true);
       } else {
         this.#notice('결과가 없습니다', false, true);
@@ -896,6 +968,7 @@ class Page {
     if (this.#reloadPageNo !== null) {
       console.log(`🔁 [Reload] ${srcPageNo}페이지 아이템 ${itemList.length}개로 교체`);
       await this.#replacePageItems(srcPageNo, itemList);
+      this.#markPageDone(srcPageNo, itemList);
       this.#reloadPageNo = null;
       this.#isFetching = false;
       return;
@@ -911,20 +984,40 @@ class Page {
     await this.#renderItemList(itemList);
 
     console.log(`✅ [Complete] 크롤링 및 렌더링 완료`);
+    const viewed = this.#markPageDone(srcPageNo, itemList);
     this.#notice('', true); // Hide notice
     this.#updateFootMessage();
 
-    // 소비 완료: 다음 프리페치가 가능하도록 플래그 해제
-    this.#isFetching = false;
-
-    if (!this.#firstItemShown) {
-      console.log(`🏠 [Init] 첫 번째 아이템 표시`);
-      this.#firstItemShown = true;
-      this.#showItem();
+    // 연속 크롤링: 멈춤 조건 전이면 시간차를 두고 다음 페이지를 이어서 구한다
+    if (this.#autoCrawl) {
+      // 멈춤 조건: 이 페이지에 본 영상이 STOP_VIEWED_COUNT 이상 = 여기부터는 이미 본 구간.
+      // 검색 모드는 결과 전체가 목적이라 적용하지 않는다(결과 없는 페이지에서 끝남).
+      if (!this.#isSearchMode && viewed >= CONFIG.STOP_VIEWED_COUNT) {
+        this.#finishAutoCrawl(`크롤링 완료 — ${srcPageNo}페이지에서 본 영상 ${viewed}개`);
+        return;
+      }
+      // 멈춤 조건을 만나지 못한 채 ASK_PAGE_COUNT 페이지를 구할 때마다 일단 멈추고 계속 여부를 묻는다
+      const crawledPages = this.#loadedPageNo - this.#startPageNo + 1;
+      if (crawledPages % CONFIG.ASK_PAGE_COUNT === 0) {
+        console.log(`⏸️ [Auto] ${crawledPages}페이지 도달 - 계속 여부 확인`);
+        this.#isFetching = false;
+        document.querySelector('#progressTitle')!.textContent = `${crawledPages}페이지를 구했습니다. 계속할까요?`;
+        this.continueBtn.classList.remove('hide');
+        this.viewBtn.classList.remove('hide');
+        return;
+      }
+      // 대기 중에도 #isFetching 을 유지해 중복 요청을 막는다
+      const nextPageNo = this.#paging.srcPageNo + 1;
+      this.#setPageSquare(nextPageNo, 'wait', `${nextPageNo}페이지: 대기 중`);
+      this.#crawlTimer = setTimeout(() => {
+        this.#paging.srcPageNo = nextPageNo;
+        this.#callCrawling();
+      }, CONFIG.PAGE_INTERVAL);
+      return;
     }
 
-    // 버퍼가 여전히 부족하면 다음 페이지를 이어서 프리페치(2페이지 버퍼 유지)
-    this.#maybeCrawl();
+    // 소비 완료: 다음 요청이 가능하도록 플래그 해제
+    this.#isFetching = false;
   }
 
   /**
@@ -961,6 +1054,8 @@ class Page {
     this.#searchQuery = query;
     this.#firstItemShown = false;
     this.#retryCount = 0;
+    this.#autoCrawl = true;
+    this.progress.classList.remove('hide');
     this.#callCrawling();
     document.querySelector('#starter')!.classList.add('hide');
 
@@ -974,6 +1069,12 @@ class Page {
     console.group(`🚀 [Crawling] 크롤링 시작 - 모드: ${this.#isSearchMode ? '검색' : '일반'}, 페이지: ${pageNo}`);
     this.#clearCrawlTimer();
     this.#isFetching = true;
+    this.#setPageSquare(pageNo, 'loading', `${pageNo}페이지: 요청 중`);
+    if (this.#autoCrawl) {
+      document.querySelector('#progressTitle')!.textContent = `${this.#startPageNo}페이지부터 연속 크롤링 중...`;
+      this.viewBtn.classList.add('hide'); // 실패 후 재시도·계속으로 이어 갈 때 다시 숨김
+      this.continueBtn.classList.add('hide');
+    }
     if (this.#reloadPageNo === null) this.#noMoreData = false; // 다시 요청은 목록 확장이 아니므로 마지막 페이지 상태 유지
     this.#crawlingStartTime = performance.now();
 

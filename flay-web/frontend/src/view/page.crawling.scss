@@ -194,7 +194,8 @@ body {
   }
 
   #notice,
-  #starter {
+  #starter,
+  #progress {
     position: fixed;
     inset: 0;
     z-index: 9;
@@ -245,6 +246,93 @@ body {
       font-size: var(--size-small);
       opacity: 0.7;
     }
+  }
+}
+
+/* 연속 크롤링 진행 패널: 페이지별 사각형 + 보기 버튼 */
+#progress > div {
+  align-items: center;
+  gap: 0.75rem;
+  max-width: min(90vw, 34rem);
+
+  #pageSquares {
+    --square: 2rem;
+    display: grid;
+    grid-template-columns: repeat(10, var(--square)); /* 한 줄 = 10페이지 */
+    gap: 0.375rem;
+    margin: 0;
+    padding: 0.125rem;
+    list-style: none;
+    /* 페이지가 많으면 패널이 화면을 넘지 않게 스크롤(진행 중인 사각형은 스크립트가 보이게 맞춘다) */
+    max-height: 50vh;
+    overflow-y: auto;
+
+    /* 4줄을 넘으면 작은 사각형으로 한 줄 20페이지 */
+    &:has(> li:nth-child(41)) {
+      --square: 1.25rem;
+      grid-template-columns: repeat(20, var(--square));
+      gap: 0.25rem;
+
+      > li {
+        font-size: 0.5625rem;
+      }
+    }
+
+    > li {
+      --viewed: 0%; /* 그 페이지에서 이미 본 영상 비율(아래쪽부터 채움) */
+      width: var(--square);
+      height: var(--square);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      border: 1px solid var(--color-border);
+      border-radius: 0.125rem;
+      font-size: var(--size-small);
+      opacity: 0.5;
+
+      &.loading {
+        opacity: 1;
+        border-color: var(--color-orange);
+        animation: crawling-pulse 0.8s ease-in-out infinite alternate;
+      }
+      &.done {
+        opacity: 1;
+        background: linear-gradient(to top, color-mix(in srgb, var(--color-green) 45%, transparent) var(--viewed), transparent var(--viewed));
+      }
+      /* 본 영상이 멈춤 기준 이상인 페이지 */
+      &.done.stop {
+        border-color: var(--color-green);
+      }
+      &.empty {
+        border-style: dashed;
+      }
+      &.fail {
+        opacity: 1;
+        border-color: var(--color-red);
+        color: var(--color-red);
+      }
+    }
+  }
+
+  .hint {
+    font-size: var(--size-small);
+    opacity: 0.7;
+  }
+
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+
+    > button {
+      padding: 0.25rem 1.5rem;
+      cursor: pointer;
+    }
+  }
+}
+
+@keyframes crawling-pulse {
+  to {
+    background-color: color-mix(in srgb, var(--color-orange) 40%, transparent);
   }
 }
 

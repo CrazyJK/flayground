@@ -9,7 +9,6 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:6333:6333"
-      - "127.0.0.1:6334:6334"   # gRPC (선택)
     volumes:
       # Docker 네임드 볼륨 사용 — Windows 바인드마운트(grpcfuse)는 옵티마이저의 세그먼트
       # 디렉토리 rename 을 못 해 "Permission denied"로 컬렉션이 red 가 됨. 네임드 볼륨은

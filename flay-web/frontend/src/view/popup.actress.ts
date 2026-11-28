@@ -28,6 +28,7 @@ class PopupActress {
   comment!: HTMLInputElement;
   saveBtn!: HTMLButtonElement;
   likeFilter!: HTMLElement;
+  sortByShot!: HTMLInputElement;
   tagList!: HTMLSelectElement;
   toggleArchive!: HTMLButtonElement;
 
@@ -67,6 +68,7 @@ class PopupActress {
     this.comment = document.querySelector('#comment')!;
     this.saveBtn = document.querySelector('#saveBtn')!;
     this.likeFilter = document.querySelector('.like-filter')!;
+    this.sortByShot = document.querySelector('#sortByShot')!;
     this.tagList = document.querySelector('.tag-list')!;
     this.toggleArchive = document.querySelector('#toggleArchive')!;
 
@@ -92,6 +94,8 @@ class PopupActress {
     this.tagList.addEventListener('change', () => {
       this.#toggleFlayCard();
     });
+    // 정렬 토글
+    this.sortByShot.addEventListener('change', () => this.#applySort());
     // 검색 이벤트
     this.searchAvdbsBtn.addEventListener('click', () => FlaySearch.Avdbs(this.localName.value));
     this.searchMinnanoBtn.addEventListener('click', () => FlaySearch.actress.Minnano(this.localName.value));
@@ -208,6 +212,7 @@ class PopupActress {
 
     void this.#renderFlayCardList(opusList)
       .then(() => this.#renderRankCount())
+      .then(() => this.#applySort()) // 카드 로딩 중에 정렬을 켠 경우 나머지 카드에도 반영
       .then(() => this.rankFilter.dispatchEvent(new Event('change')))
       .then(() => this.toggleArchive.dispatchEvent(new Event('click')));
   }
@@ -225,6 +230,17 @@ class PopupActress {
 
   #flayCardList(): FlayCard[] {
     return Array.from(this.flayCardMap.values());
+  }
+
+  /**
+   * 정렬 토글 반영: 켜면 shot(video.likes) 많은 순, 끄면 기본(발매일 최신순).
+   * DOM 순서(발매일 최신순)는 그대로 두고 CSS order 만 바꾼다 — shot 수가 같으면 발매일 최신순이 유지된다.
+   */
+  #applySort(): void {
+    const byShot = this.sortByShot.checked;
+    this.#flayCardList().forEach((flayCard) => {
+      flayCard.style.order = byShot ? String(-(flayCard.flay.video.likes?.length ?? 0)) : '';
+    });
   }
 
   /** 선택된 랭크 목록(복수 선택). 비어 있으면 전체 */

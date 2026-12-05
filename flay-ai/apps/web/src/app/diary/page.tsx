@@ -90,6 +90,16 @@ function timeLabel(created?: string | null): string {
 }
 
 // "YYYY-MM-DD" → "2025년 3월 21일" (이전 일기 날짜 구분선)
+/**
+ * 맞장구·요약을 한 문장씩 줄바꿈 — 문장 끝(.!?) 뒤 공백을 줄바꿈으로 바꾼다.
+ * 글자 뒤의 문장부호만 끊는다(숫자 뒤 마침표 '3. 5', 말줄임표 '...' 는 그대로).
+ * @param text 한 덩어리로 온 글
+ * @returns 문장마다 줄을 나눈 글(표시 쪽에서 whitespace-pre-wrap 로 보여준다)
+ */
+function breakSentences(text: string): string {
+  return text.replace(/([가-힣ㄱ-ㅎㅏ-ㅣ)"'’”](?:\.|[!?]+))[ \t]+/g, "$1\n");
+}
+
 function dateLabel(date?: string | null): string {
   if (!date) return "";
   const d = new Date(date + "T00:00:00");
@@ -201,7 +211,7 @@ function DateDivider({ label }: { label: string }) {
   );
 }
 
-// AI 응답 = 여백의 동행 노트(보조 톤) — 좌측 거터에 작은 강조점 + 세리프 이탤릭
+// AI 응답 = 동행 노트 — 좌측 거터에 강조점 + 강조색 바탕 말풍선(본문과 구분되면서 또렷하게)
 // 미디어 확대 보기 — 일기 안의 사진/영상을 클릭하면 화면에 맞게 최대화(영상은 바로 재생).
 // 열기 함수는 컨텍스트로 내려보내 raw_html(innerHTML) 안의 <img>/<video> 도 위임 클릭으로 잡는다.
 type MediaViewer = { kind: "image" | "video"; src: string };
@@ -272,10 +282,10 @@ function Lightbox({ viewer, onClose }: { viewer: MediaViewer | null; onClose: ()
 function Companion({ children }: { children: ReactNode }) {
   return (
     <div className="flex gap-3.5 pl-1 pr-0.5 py-0.5">
-      <div className="shrink-0 w-[22px] flex justify-center pt-[7px]">
-        <span className="w-1.5 h-1.5 rounded-full bg-[var(--diary-accent)] opacity-80" />
+      <div className="shrink-0 w-[22px] flex justify-center pt-[26px]">
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--diary-accent)]" />
       </div>
-      <div className="italic text-base leading-[1.7] text-muted-foreground max-w-[560px]">
+      <div className="rounded-[18px] bg-[var(--diary-accent-soft)] px-4 py-3 text-[20px] leading-[1.75] text-foreground whitespace-pre-wrap max-w-[560px]">
         {children}
       </div>
     </div>
@@ -586,7 +596,9 @@ function TagChips({
   );
 }
 
-// '반응' 버튼 — 누를 때만 LLM 맞장구를 받아 동행 노트로 보여준다(자동 생성 없음). 최종본은 서버가 저장.
+// 맞장구 — 처음엔 버튼만 있다가 누르면 패널로 펼쳐진다(자동 생성 없음, 비저장).
+// 받은 맞장구가 없으면 생성하고 있으면 보여 주기만 한다. 패널 왼쪽 위 '맞장구' = 하나 더
+// (앞의 것은 그대로 두고 아래에 쌓인다), 오른쪽 아래 '닫기' = 접기.
 function ReactButton({
   sessionId,
   below,
@@ -597,11 +609,12 @@ function ReactButton({
   extra?: ReactNode; // 액션 줄에 함께 둘 버튼(요약)
 }) {
   const [streaming, setStreaming] = useState(false);
-  const [note, setNote] = useState<string | null>(null); // 휘발성 — 요약처럼 요청 때만 받고 저장하지 않는다
+  // 이 화면에서 받은 맞장구(휘발성, 받은 순서) — '더' 를 누르면 최근 것을 서버로 보내 다른 대목을 짚게 한다
+  const [notes, setNotes] = useState<string[]>([]);
   const [live, setLive] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [open, setOpen] = useState(false); // 요약처럼 기본은 접힘 — 버튼으로 펼치고 닫는다
-  const [runId, setRunId] = useState(0); // 요청마다 증가 → Reveal 이 다시 마운트되어 스크롤
+  const [open, setOpen] = useState(false); // 기본은 접힘 — 버튼으로 펼치고 '닫기' 로 접는다
+  const [runId, setRunId] = useState(0); // 요청마다 증가 → Reveal 이 다시 마운트되어 새 글 위치로 스크롤
 
   const run = async () => {
     setRunId((n) => n + 1);
@@ -613,7 +626,8 @@ function ReactButton({
     try {
       const r = await fetch(`${API_BASE}/api/diary/sessions/${sessionId}/react`, {
         method: "POST",
-        headers: { accept: "text/event-stream" },
+        headers: { accept: "text/event-stream", "content-type": "application/json" },
+        body: JSON.stringify({ previous: notes.slice(-3) }),
       });
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       await readSse(r.body, (ev) => {
@@ -626,7 +640,7 @@ function ReactButton({
           setErr(String(ev.message ?? "unknown error"));
         }
       });
-      if (text) setNote(text);
+      if (text) setNotes((p) => [...p, text]);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -635,51 +649,76 @@ function ReactButton({
     }
   };
 
+  // 패널의 '맞장구'·'닫기' 와 접힌 버튼 공통 모양(모서리만 자리마다 다르게)
+  const tabCls =
+    "font-sans inline-flex cursor-pointer items-center px-3.5 py-1.5 text-xs font-semibold text-[var(--diary-accent)] bg-[var(--diary-accent)]/15 hover:bg-[var(--diary-accent)]/25 disabled:cursor-default disabled:opacity-60";
+  // 맞장구 한 건 — TypingDots 와 같은 거터(강조점) + 일기 본문과 같은 크기의 글
+  const row = (text: string, key?: number) => (
+    <div key={key} className="flex gap-3.5 pl-1 pr-0.5 py-0.5">
+      <div className="shrink-0 w-[22px] flex justify-center pt-[12px]">
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--diary-accent)]" />
+      </div>
+      <div className="whitespace-pre-wrap text-[20px] leading-[1.5] text-foreground">
+        {breakSentences(text)}
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex flex-col gap-3">
-      {streaming ? (
-        // 요청 즉시 100px 자리를 잡고 보이는 위치로 스크롤 → 글이 오면 그 자리에 채워진다
-        <Reveal key={runId} minH>
-          {live ? <Companion>{live}</Companion> : <TypingDots />}
+      {open && (
+        <Reveal>
+          <div className="overflow-hidden rounded-[18px] bg-[var(--diary-accent-soft)]">
+            <button
+              type="button"
+              onClick={() => void run()}
+              disabled={streaming}
+              title="맞장구 하나 더"
+              className={tabCls + " rounded-br-[10px]"}
+            >
+              {streaming ? "맞장구 치는 중…" : "맞장구"}
+            </button>
+            <div className="flex flex-col gap-3 px-3 pt-2 pb-1">
+              {notes.map((n, i) => row(n, i))}
+              {streaming && (
+                // 새 글 자리(보이는 위치로 스크롤) — 첫 글자가 오기 전엔 점 3개
+                <Reveal key={runId}>{live ? row(live) : <TypingDots />}</Reveal>
+              )}
+              {err && <div className="font-sans px-2 text-xs text-destructive">⚠ {err}</div>}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                disabled={streaming}
+                title="맞장구 닫기"
+                className={tabCls + " rounded-tl-[10px]"}
+              >
+                닫기
+              </button>
+            </div>
+          </div>
         </Reveal>
-      ) : (
-        open &&
-        note && (
-          <Reveal key={`n-${runId}`}>
-            <Companion>{note}</Companion>
-          </Reveal>
-        )
       )}
-      {open && err && <div className="font-sans text-xs text-destructive">⚠ {err}</div>}
       {below}
-      {/* 액션은 한 줄에 모아 우측 정렬(반응 · 요약 …) */}
-      <div className="flex items-center justify-end gap-4">
-        {open && note && !streaming && (
+      {/* 접혀 있을 땐 왼쪽에 맞장구 버튼, 오른쪽엔 나머지 액션(요약 …) */}
+      <div className="flex items-center justify-between gap-4">
+        {open ? (
+          <span />
+        ) : (
           <button
             type="button"
-            onClick={() => void run()}
-            className="font-sans text-xs text-muted-foreground opacity-70 hover:opacity-100 hover:text-[var(--diary-accent)]"
+            onClick={() => {
+              if (notes.length)
+                setOpen(true); // 받은 맞장구가 있으면 보여 주기만
+              else void run(); // 없으면 생성
+            }}
+            className={tabCls + " rounded-lg"}
           >
             맞장구
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            if (streaming) return;
-            if (open)
-              setOpen(false); // 닫기
-            else if (note)
-              setOpen(true); // 저장된 노트가 있으면 펼치기만
-            else void run(); // 없으면 생성
-          }}
-          disabled={streaming}
-          className="font-sans inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-[var(--diary-accent)] disabled:opacity-50"
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--diary-accent)] opacity-80" />
-          {streaming ? "맞장구 치는 중…" : open ? "맞장구 닫기" : "맞장구"}
-        </button>
-        {extra}
+        <div className="flex items-center gap-4">{extra}</div>
       </div>
     </div>
   );
@@ -875,13 +914,13 @@ function SessionActions({ sessionId }: { sessionId: number }) {
         ) : sumOpen && sumText ? (
           <Reveal key={sumText}>
             <div className="flex gap-3.5 pl-1 pr-0.5 py-0.5">
-              <div className="shrink-0 w-[22px] flex justify-center pt-[8px]">
+              <div className="shrink-0 w-[22px] flex justify-center pt-[10px]">
                 <span className="font-sans text-[10px] tracking-[0.06em] text-[var(--diary-accent)]">
                   요약
                 </span>
               </div>
-              <div className="text-base leading-[1.7] text-foreground/90 whitespace-pre-wrap max-w-[560px]">
-                {sumText}
+              <div className="text-[20px] leading-[1.75] text-foreground/90 whitespace-pre-wrap max-w-[560px]">
+                {breakSentences(sumText)}
               </div>
             </div>
           </Reveal>
@@ -896,7 +935,7 @@ function SessionActions({ sessionId }: { sessionId: number }) {
             type="button"
             onClick={() => void toggleSummary()}
             disabled={sumLoading}
-            className="font-sans inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-[var(--diary-accent)] disabled:opacity-50"
+            className="font-sans inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground hover:text-[var(--diary-accent)] disabled:cursor-default disabled:opacity-50"
           >
             <svg
               width="12"

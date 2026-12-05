@@ -6,7 +6,7 @@ flayAI 의 로컬 인프라를 재활용한 **일상 대화이자 영구 일기*
 ## 무엇인가
 
 - **수동적 경청자**: 챗봇이 먼저 말 걸지 않는다. 내 말에 공감·맞장구·동의만 한다.
-  훈계·거부가 없도록 **무검열(abliterated) 한국어 모델**(EXAONE 3.5)을 쓴다.
+  훈계·거부가 없도록 **무검열(abliterated) 모델**(Gemma 4 12B, 생각 단계 끔)을 쓴다.
 - **영구 저장**: 모든 글을 영구 보관. **세션 = 일기 한 편** — 첫 작성 시각부터
   `diary.entry_hours`(기본 1h) 안에 엔터로 보낸 글은 같은 일기에 누적(user 행 1개로 병합)
   되고, LLM 노트는 엔터마다 답하되 **일기 전체에 대한 최종 답 하나만** 저장된다.
@@ -34,8 +34,8 @@ apps/web /diary  ──SSE──▶  POST /api/diary/chat
    Qdrant: diary_messages 컬렉션(bge-m3 1024d) — user 발화만 임베딩
 ```
 
-**회상 의도 감지는 코드(정규식)로 한다.** diary_llm(EXAONE 3.5)은 Ollama tool-calling 을
-지원하지 않아(`tools` 인자에 400) tool-call 라우팅이 불가능하다. `_looks_like_recall` 이
+**회상 의도 감지는 코드(정규식)로 한다.** tool-call 라우팅을 쓰지 않으므로 Ollama tool-calling 을
+지원하지 않는 모델도 diary_llm 으로 쓸 수 있다. `_looks_like_recall` 이
 검색/조회 명령·기억/시점 질문·명시적 회상어("보여줘/찾아줘/기억나?/언제였지?/회상")를 잡고,
 `_recall_search_query` 가 명령어를 떼어 주제만 검색어로 만든다. 표현 판정은 **짧은 한 줄(80자 이하)** 에만
 적용한다 — 여러 줄이거나 긴 글은 서술문(일기)이다('작년에 … 했던' 같은 표현이 일기 본문에 흔해서,
@@ -193,6 +193,12 @@ JSON 모드)으로 뽑는다. 범주 없이 평면 `#태그`. 사람 이름만 `
 맞장구를 생성해 스트리밍만 한다(`route_diary_chat` 의 `history` = 본문). 화면은 결과를 컴포넌트
 상태에만 두고 새로고침하면 사라진다. 일기 저장 응답은 대신 태그(`tags` 이벤트)를 돌려준다.
 
+**다시 맞장구**: 같은 일기로 다시 요청하면 화면이 이미 받은 맞장구(최근 3개)를 본문
+`{"previous": [...]}` 로 보낸다. 서버는 그 답들을 assistant 턴으로 잇고 `react_again` 지시
+(다른 대목을 짚어라)를 user 턴으로 붙여, 같은 대목을 되풀이하지 않게 한다. 같은 입력이면 모델이
+매번 같은 대목을 고르기 때문에 둔 장치다 — 이미 한 답을 system 에 목록으로 붙이면 모델이 그대로
+베끼므로 반드시 대화 턴으로 넣는다. 첫 요청(`previous` 없음)은 일기 본문만 들어간다.
+
 ## 일기 병합 마이그레이션
 
 엔터마다 행이 따로 쌓인 라이브 세션을 위 모델(user 1행 + 노트 1행)로 맞추는 일회성 도구.
@@ -249,7 +255,7 @@ LLM 페르소나/말투/사진묘사 지시는 **`diary_prompts.yaml`(repo 루�
 
 - 코드(`packages/diary/prompts.py`)에는 **점잖은 기본값**만 있고(공개 저장소엔 순화본),
   `diary_prompts.yaml` 이 있으면 그 값으로 키별 덮어쓴다(없으면 기본값 → 신규 클론도 동작).
-- 키: `system`(페르소나) · `recall_system` · `recall_answer`(회상 답변 지시) · `recall_not_found` ·
+- 키: `system`(페르소나) · `react_again`(다시 맞장구 지시) · `recall_system` · `recall_answer`(회상 답변 지시) · `recall_not_found` ·
   `vision_describe` · `summarize` · `tags`(태그 추출 지시) · `person_subs`.
 - 시작 틀은 `diary_prompts.example.yaml` 복사 → `diary_prompts.yaml` 로 저장 후 수정.
 - `diary_prompts.yaml` 은 저장하면 **다음 대화부터 자동 반영**(mtime 감지, 재시작 불필요).
@@ -260,8 +266,8 @@ LLM 페르소나/말투/사진묘사 지시는 **`diary_prompts.yaml`(repo 루�
 
 ## 설정 (config.yaml)
 
-- `models.diary_llm`: `huihui_ai/exaone3.5-abliterated:7.8b` (영상 채팅 `llm` 과 분리)
+- `models.diary_llm`: `huihui_ai/gemma-4-abliterated:12b` (영상 채팅 `llm` 과 분리. 대화·요약·태그 추출 모두 `think=False` 로 호출)
 - `data.diary_dir` / `data.diary_assets`
 - `diary.entry_hours`(일기 한 편의 시간 창) / `diary.recall_top_k`
 
-모델은 사용자가 직접 받는다: `ollama pull huihui_ai/exaone3.5-abliterated:7.8b`.
+모델은 사용자가 직접 받는다: `ollama pull huihui_ai/gemma-4-abliterated:12b`.

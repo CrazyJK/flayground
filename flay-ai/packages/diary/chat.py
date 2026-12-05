@@ -35,8 +35,8 @@ from packages.settings import load_config, repo_path
 
 log = logging.getLogger(__name__)
 
-# 회상 의도 감지(코드 레벨) — diary_llm(EXAONE)이 Ollama tool-calling 을 지원하지 않아
-# (tools 인자에 400) tool-call 라우팅 대신 정규식으로 '과거를 떠올려 달라'는 요청을 잡는다.
+# 회상 의도 감지(코드 레벨) — tool-call 라우팅 대신 정규식으로 '과거를 떠올려 달라'는 요청을 잡는다
+# (Ollama tool-calling 을 지원하지 않는 모델도 diary_llm 으로 쓸 수 있게).
 # 검색/조회 명령·기억 질문·시점 질문·명시적 회상어에 한정(일상 회고 서술엔 안 걸리게).
 _RECALL_RE = re.compile(
     r"보여\s*줘|보여\s*줄래|찾아\s*줘|찾아\s*봐|찾아\s*줄래|알려\s*줘|꺼내\s*줘|"
@@ -220,7 +220,7 @@ _SENT_RE = re.compile(r"[^.!?…]*[.!?…]")
 
 
 def _clip_sentences(text: str, n: int) -> str:
-    """앞에서 n문장만 남긴다(EXAONE 이 길게 채우고 꼬리 질문을 다는 걸 잘라 짧게 유지).
+    """앞에서 n문장만 남긴다(모델이 길게 채우고 꼬리 질문을 다는 걸 잘라 짧게 유지).
     문장 경계(.!?…)로 자르므로 중간에 끊기지 않고, 미완성 꼬리는 버려진다. n<=0 이면 그대로.
     """
     if n <= 0:
@@ -367,6 +367,7 @@ async def summarize_session(conn: sqlite3.Connection, session_id: int) -> dict[s
             {"role": "user", "content": text},
         ],
         "stream": False,
+        "think": False,  # 생각 단계가 있는 모델은 꺼야 바로 답한다(없는 모델은 무시)
         "options": {
             "temperature": 0.5,  # 사실 유지하되 원문 어투 재현이 굳지 않을 정도
             "top_p": 0.9,
@@ -405,6 +406,7 @@ async def _chat(
         "model": _diary_model(),
         "messages": messages,
         "stream": stream,
+        "think": False,  # 생각 단계가 있는 모델은 꺼야 바로 답한다(없는 모델은 무시)
         "options": {
             "temperature": float(d.get("temperature", 0.9)),
             "top_p": float(d.get("top_p", 0.95)),
@@ -472,11 +474,15 @@ async def route_diary_chat(
     user_query: str,
     history: list[dict] | None = None,
     exclude_message_id: int | None = None,
+    avoid: list[str] | None = None,
 ) -> AsyncIterator[dict]:
     """async generator. event dict 시리즈를 yield.
 
     history: 이 일기(세션)에 지금까지 쓴 글 [{role:'user', content}] — 맞장구 답은 이 본문 +
     user_query 를 합친 일기 전체에 대해 생성한다(일기 단위 누적 답변). 회상 판정은 user_query 만.
+    avoid: 이 일기에 이미 한 맞장구(재요청 시 화면이 보냄) — 있으면 그 답들을 assistant 턴으로
+    잇고, 다른 대목을 짚으라는 지시를 user 턴으로 붙인다. 같은 입력이면 모델이 매번 같은 대목을
+    고르기 때문에, 다시 눌렀을 때 내용이 달라지게 하는 장치다(system 에 목록으로 붙이면 베낀다).
     이벤트: {"type":"recall","sessions":[...]} / {"type":"token","text":...}
            / {"type":"done","message":...}
     """
@@ -548,6 +554,9 @@ async def route_diary_chat(
                 {"role": "system", "content": prompts.system_prompt()},
                 {"role": "user", "content": body},
             ]
+            for said in avoid or []:
+                answer_msgs.append({"role": "assistant", "content": said})
+                answer_msgs.append({"role": "user", "content": prompts.react_again_prompt()})
 
         # 공통: 스트리밍 응답(라이브 토큰) + 종료 시 정리된 최종본 전달
         full = ""

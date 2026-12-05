@@ -191,6 +191,7 @@ async def extract_tags_llm(
             {"role": "user", "content": text},
         ],
         "stream": False,
+        "think": False,  # 생각 단계가 있는 모델은 꺼야 바로 답한다(없는 모델은 무시)
         "format": "json",
         "options": {"temperature": 0.2, "top_p": 0.9, "num_predict": 400},
     }

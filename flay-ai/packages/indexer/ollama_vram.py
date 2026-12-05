@@ -51,7 +51,7 @@ def unload_resident_llm() -> None:
 def unload_all_models() -> None:
     """현재 Ollama 에 적재된 **모든** 모델을 VRAM 에서 내림(인덱싱 VRAM 최대 확보).
 
-    OLLAMA_KEEP_ALIVE=-1 전역 설정 시 채팅 qwen 뿐 아니라 caption 의 비전 모델(gemma)도
+    OLLAMA_KEEP_ALIVE=-1 전역 설정 시 채팅 qwen 뿐 아니라 caption 의 비전 모델도
     영구 상주하므로, GPU 중량 단계 진입 전 전부 비운다. best-effort.
     """
     cfg = load_config()

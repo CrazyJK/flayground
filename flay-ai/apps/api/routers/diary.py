@@ -204,12 +204,21 @@ def _sse_bytes(ev: dict[str, Any]) -> bytes:
     return ("data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n").encode()
 
 
+class DiaryReactRequest(BaseModel):
+    previous: list[str] = Field(
+        default_factory=list,
+        description="이 일기에 이미 받은 맞장구(재요청 시) — 같은 대목을 되풀이하지 않게 한다. 최근 3개만 쓴다",
+    )
+
+
 @router.post("/api/diary/sessions/{session_id}/react")
-async def diary_session_react(session_id: int):
+async def diary_session_react(session_id: int, req: DiaryReactRequest | None = None):
     """(SSE) 그 일기에 대한 LLM 맞장구 — 화면의 '맞장구' 버튼. 요약처럼 요청 때만 만들고 저장하지 않는다.
 
+    본문은 선택. previous 를 보내면 그 맞장구와 다른 대목을 짚는다.
     이벤트: token / done(정리된 최종본) / error.
     """
+    avoid = [p.strip()[:1000] for p in (req.previous if req else []) if p.strip()][-3:]
     conn = connect()
     entry = store.session_entry(conn, session_id)
     if not entry or not (entry.get("content") or "").strip():
@@ -219,7 +228,7 @@ async def diary_session_react(session_id: int):
 
     async def sse() -> AsyncGenerator[bytes, None]:
         try:
-            async for ev in route_diary_chat(conn, "", history=history):
+            async for ev in route_diary_chat(conn, "", history=history, avoid=avoid):
                 yield _sse_bytes(ev)
         except Exception as e:
             log.exception("diary react error: %s", e)

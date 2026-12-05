@@ -59,7 +59,9 @@ models:
   clip_model:     "ViT-L-14"
   clip_pretrained: "laion2b_s32b_b82k"
   ocr_lang:       ["ch", "en", "japan"]   # (레거시) PaddleOCR 시절 언어 설정. 현재 OCR 은 RapidOCR(onnxruntime) — 이 값 미사용
-  translator:     "facebook/nllb-200-distilled-600M"   # JP(jpn_Jpan) -> KO(kor_Hang)
+  # 제목·설명·/api/translate 번역(JP -> KO)의 주 엔진(Ollama). 실패·검증 탈락 시 translator(NLLB)로 폴백.
+  translator_llm: "huihui_ai/gemma-4-abliterated:12b"
+  translator:     "facebook/nllb-200-distilled-600M"   # NLLB: JP(jpn_Jpan) -> KO(kor_Hang). 번역 폴백 + 자막 nllb 모드
   face_model:     "buffalo_l"
 
 indexing:

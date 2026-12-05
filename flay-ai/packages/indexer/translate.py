@@ -1,10 +1,12 @@
 """JP -> KO 번역.
 
 AI_PLAN.md §6.1 [4], §7.4.
-- facebook/nllb-200-distilled-600M (jpn_Jpan -> kor_Hang)
-- 결과 캐시: translations 테이블 (hash = sha1(model|src|tgt|text))
+- 주 엔진: Ollama LLM (config.models.translator_llm). 실패·검증 탈락 시 NLLB 로 폴백
+- NLLB: facebook/nllb-200-distilled-600M (jpn_Jpan -> kor_Hang). translator_llm 이 비어 있거나
+  nllb_only=True 면 NLLB 가 주 엔진
+- 결과 캐시: translations 테이블 (hash = sha1(model|src|tgt|text), model = 주 엔진 모델명)
 - 품질 필터: 결과/원문 길이 비율이 [translate_min_ratio, translate_max_ratio]
-  벗어나면 Ollama LLM 폴백
+  벗어나거나 반복·언어 오염이면 탈락. NLLB 결과가 탈락하면 채팅 LLM(models.llm) 폴백
 - title 통째로, desc 는 문장 단위 분할 -> 번역 -> 결합
 - run() : videos.title_ko / desc_ko 채움 + state.translate.completed 갱신
 """
@@ -137,20 +139,35 @@ def _translate_batch(texts: list[str], target: str = "ko") -> list[str]:
     return [_TOKENIZER.decode(t, skip_special_tokens=True) for t in out]
 
 
-# --- LLM 폴백 -----------------------------------------------------
+# --- LLM 번역 -----------------------------------------------------
 
 
-def _llm_translate(text: str, target: str = "ko") -> str | None:
-    """Ollama generate 로 번역 폴백. 실패 시 None.
+def _llm_translate(text: str, target: str = "ko", model: str | None = None) -> str | None:
+    """Ollama generate 로 번역. 실패 시 None.
 
     Qwen 의 중국어 관성 때문에 영어 프롬프트로 "into Korean" 만 지시하면
     중국어로 응답하는 사례 발견. 프롬프트를 한국어로 강하게 작성하고,
     응답 후 _looks_corrupted 로 한 번 더 검증.
+
+    Args:
+        text: 일본어 원문.
+        target: 대상 언어 코드("ko" | "en").
+        model: Ollama 모델명. None 이면 채팅 LLM(config.models.llm).
+
+    Returns:
+        번역문. 호출 실패·빈 응답·오염 감지 시 None.
     """
     cfg = load_config()
     try:
         url = cfg["server"]["ollama"].rstrip("/") + "/api/generate"
-        if target == "ko":
+        if target == "ko" and model:
+            # 번역 LLM(주 엔진)용. 아래 Qwen 폴백용 프롬프트는 제약이 많아 번역이 직역투가 된다.
+            prompt = (
+                "다음 일본어 텍스트를 자연스러운 한국어로 번역해주세요. "
+                "번역문만 출력하고 다른 설명은 하지 마세요:\n\n"
+                f"{text}"
+            )
+        elif target == "ko":
             prompt = (
                 "다음 일본어 문장을 한국어(한글)로만 번역하세요. "
                 "중국어 한자(简体/繁体), 영어 문장, 설명 금지. "
@@ -167,9 +184,10 @@ def _llm_translate(text: str, target: str = "ko") -> str | None:
         r = httpx.post(
             url,
             json={
-                "model": cfg["models"]["llm"],
+                "model": model or cfg["models"]["llm"],
                 "prompt": prompt,
                 "stream": False,
+                "think": False,  # gemma 4 등 생각 단계가 기본으로 켜진 모델은 꺼야 빠르고 번역문만 나온다
                 "options": {
                     "temperature": 0.1,
                     "repeat_penalty": 1.2,
@@ -218,13 +236,26 @@ def translate_text(
     *,
     target: str = "ko",
     sentencewise: bool = False,
+    nllb_only: bool = False,
 ) -> str:
-    """캐시 -> opus-mt -> (필요시) LLM 폴백. 빈 입력은 그대로 반환."""
+    """캐시 -> 번역 LLM -> (실패·검증 탈락 시) NLLB -> (필요시) 채팅 LLM 폴백.
+
+    Args:
+        conn: SQLite 연결(translations 캐시 읽기/쓰기).
+        text: 일본어 원문. 빈 입력은 그대로 반환.
+        target: 대상 언어 코드("ko" | "en").
+        sentencewise: True 면 문장 단위로 나눠 번역 후 결합.
+        nllb_only: True 면 번역 LLM 을 건너뛰고 NLLB 를 주 엔진으로 쓴다.
+
+    Returns:
+        번역문.
+    """
     text = (text or "").strip()
     if not text:
         return ""
     cfg = load_config()
-    model_name = cfg["models"]["translator"]
+    llm_model = None if nllb_only else cfg["models"].get("translator_llm")
+    model_name = llm_model or cfg["models"]["translator"]  # 캐시 키 = 주 엔진
     lo = float(cfg["indexing"]["translate_min_ratio"])
     hi = float(cfg["indexing"]["translate_max_ratio"])
 
@@ -240,6 +271,18 @@ def translate_text(
             out_chunks[i] = cached
         else:
             todo.append((i, c))
+
+    # 번역 LLM 우선. 실패하거나 길이 비율이 이상한 조각만 NLLB 로 넘긴다.
+    if todo and llm_model:
+        rest: list[tuple[int, str]] = []
+        for i, src in todo:
+            out = _llm_translate(src, target, model=llm_model)
+            if out and _ratio_ok(src, out, lo, hi):
+                out_chunks[i] = out
+                _cache_put(conn, _hash(model_name, "ja", target, src), src, out, "ja", target)
+            else:
+                rest.append((i, src))
+        todo = rest
 
     if todo:
         translations = _translate_batch([c for _, c in todo], target=target)

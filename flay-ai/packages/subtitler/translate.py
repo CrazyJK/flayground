@@ -75,7 +75,7 @@ def _translate_nllb(
     out: list[str] = []
     n = len(texts)
     for i, t in enumerate(texts, 1):
-        out.append(translate_text(conn, t, target=target, sentencewise=False))
+        out.append(translate_text(conn, t, target=target, sentencewise=False, nllb_only=True))
         if progress_cb:
             progress_cb(i, n)
     conn.commit()

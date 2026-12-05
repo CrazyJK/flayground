@@ -8,7 +8,7 @@ keep_alive(5분 유휴 후 해제)를 따라 첫 사용 시 로드되고 안 쓰
 
 - unload_all_models(): 인덱싱 진입 훅(cli) 에서 호출 — 자동.
 - warm_resident_llm(): keep_alive=-1 로 핀. **자동 호출 안 함** — cli warm-llm 수동 전용.
-모두 best-effort. 번역(translate)은 LLM 폴백에 qwen 을 쓰므로 언로드 대상에서 제외.
+모두 best-effort. 번역(translate)은 Ollama 번역 LLM 을 쓰므로 언로드 대상에서 제외.
 """
 
 from __future__ import annotations

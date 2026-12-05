@@ -8,7 +8,7 @@
   all           -- load → scan → history → fts 순차 실행
   refresh       -- 증분 갱신: load → scan → history → fts → sync-payload (파생 데이터 보존)
   rebuild       -- 전체 재구축: load --rebuild → scan → history → fts → sync-payload (파생 데이터 초기화)
-  translate     -- JP→KO 번역 (NLLB-200)
+  translate     -- JP→KO 번역 (Ollama LLM, NLLB 폴백)
   embed         -- bge-m3 → Qdrant videos
   embed-clip    -- OpenCLIP ViT-L/14 → Qdrant posters_clip
   extract-faces -- InsightFace buffalo_l → poster_faces + Qdrant faces

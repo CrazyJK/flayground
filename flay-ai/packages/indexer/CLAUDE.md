@@ -18,7 +18,8 @@ AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미�
 | 이미지 임베딩 | OpenCLIP `ViT-L-14` (`laion2b_s32b_b82k`) | 768d, `posters_clip` |
 | 얼굴 | InsightFace `buffalo_l` | 512d, `faces` |
 | OCR | RapidOCR (`rapidocr_onnxruntime`) | ONNX. PaddleOCR DLL 충돌 회피 |
-| 번역 JP→KO | `facebook/nllb-200-distilled-600M` | `src_lang=jpn_Jpan`, `forced_bos_token_id`→`kor_Hang` |
+| 번역 JP→KO | `config.yaml.models.translator_llm` (Ollama LLM) | 주 엔진. `think=False` 로 호출 |
+| 번역 폴백 | `facebook/nllb-200-distilled-600M` | `src_lang=jpn_Jpan`, `forced_bos_token_id`→`kor_Hang`. LLM 실패·검증 탈락 시, 자막 nllb 모드 |
 | 캡션 | `config.yaml.models.vision` (Ollama VLM) | 배치 캡션 전용 |
 
 `config.yaml.models.ocr_lang` 은 PaddleOCR 시절 레거시 값(현재 미사용) — [docs/flay-ai/TODO.md](../../../docs/flay-ai/TODO.md).

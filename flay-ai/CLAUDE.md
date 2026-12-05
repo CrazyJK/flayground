@@ -89,7 +89,7 @@ cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
 - **Qdrant v1.18+**: `collection.search()` 삭제 → `client.query_points(collection_name, query=vec, limit=N, with_payload=True)`, 결과는 `resp.points`.
 - **FTS5(trigram)**: 토큰을 `"phrase"` 로 감싸 `OR` 결합(`packages/rag/retriever.py._fts_query`). 생 키워드는 CJK/짧은 토큰에서 `syntax error near "?"`.
 - **Qdrant 포인트 ID**: opus 의 SHA1 앞 8바이트(uint63) — 컬렉션 공통(`embed_text.opus_to_id`). 직접 만들지 말 것.
-- **번역 모델**: `facebook/nllb-200-distilled-600M`, `src_lang=jpn_Jpan`, `forced_bos_token_id` → `kor_Hang`.
+- **번역 모델**: 주 엔진 `config.yaml.models.translator_llm`(Ollama, `think=False`), 폴백·자막 nllb 모드는 `facebook/nllb-200-distilled-600M`(`src_lang=jpn_Jpan`, `forced_bos_token_id` → `kor_Hang`). 캐시 키에 주 엔진 모델명이 들어가 엔진별로 분리된다.
 - **스튜디오 alias**: DB 에 `"S1"` 대신 `"sone"`, `"s1no1style"` 등으로 저장될 수 있음 → alias 없는 필터는 0건.
 - **GPU 12GB**: LLM·CLIP·InsightFace 동시 로드 금지. 야간 스크립트가 단계 사이 unload 를 조정.
 - 코드 변경 후 FastAPI 는 새 라우터/모듈을 자동 반영하지 않는다 → 재시작 필요. 변경 후 **어떤 프로세스를 재시작할지** 알려준다(`bin\ai\api.ps1 restart` 등).

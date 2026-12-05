@@ -18,7 +18,7 @@
         ┌────────────────┼────────────────┬────────────────┬────────────────┐
         ▼                ▼                ▼                ▼                ▼
    translate         embed (text)    embed-clip      extract-faces      ocr-posters
-   (JP→KO, NLLB)     BGE-M3 → Q      CLIP → Q        InsightFace → Q    RapidOCR → Q
+   (JP→KO, LLM)      BGE-M3 → Q      CLIP → Q        InsightFace → Q    RapidOCR → Q
         │                │                │                │                │
         └─→ title_ko     └─→ videos       └─→ posters_clip│                └─→ poster_ocr
             desc_ko          (1024d)          (768d)      ▼                    (1024d)
@@ -65,8 +65,9 @@
 
 ### 5. `translate` — JP → KO 번역 (M2)
 
-- 모델: `facebook/nllb-200-distilled-600M` (`jpn_Jpan` → `kor_Hang`)
-- 길이 비율 필터 (0.30 ~ 3.00) 벗어나면 LLM 폴백.
+- 주 엔진: `config.yaml.models.translator_llm` (Ollama LLM, 생각 단계는 끄고 호출).
+- 폴백: LLM 호출 실패·오염·길이 비율 필터(0.30 ~ 3.00) 탈락 시 NLLB(`facebook/nllb-200-distilled-600M`, `jpn_Jpan` → `kor_Hang`). NLLB 결과도 탈락하면 채팅 LLM(`models.llm`) 재번역.
+- 이미 번역된 영상(`title_ko`/`desc_ko` 가 있는 행)은 건너뛴다. 다시 번역하려면 `--force`.
 - 결과: `videos.title_ko`, `videos.desc_ko`. 결과 사본은 `translations` 테이블에 캐싱.
 
 ### 6. `embed` — 영상 텍스트 임베딩 (M2)

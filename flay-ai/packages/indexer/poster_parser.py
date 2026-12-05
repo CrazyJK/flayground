@@ -2,6 +2,7 @@
 
 AI_PLAN.md §5.5.
 파일명 패턴: `[studio][opus][title][actresses][YYYY.MM.DD].ext`
+- 날짜 묶음 뒤에 숫자가 붙을 수 있다(`...[YYYY.MM.DD]1.jpg`) — 영상이 여러 편으로 나뉜 작품의 편 번호.
 - title 은 ',', '....' 등 특수문자 포함 가능 → greedy
 - actresses 는 공백 separated (예: "Akari Hoshino Ren Serizawa")
   → 파일명만으로는 정확한 분리 불가 → 일단 raw 보관, alias_map 매칭은 호출측이
@@ -16,13 +17,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-# title 은 greedy. 마지막 [actresses][date] 두 묶음을 끝에서 anchor.
+# title 은 greedy. 마지막 [actresses][date] 두 묶음을 끝에서 anchor(뒤따르는 편 번호 숫자는 허용).
 _PATTERN = re.compile(
     r"^\[(?P<studio>[^\[\]]+)\]"
     r"\[(?P<opus>[^\[\]]+)\]"
     r"\[(?P<title>.+)\]"
     r"\[(?P<actresses>[^\[\]]*)\]"
-    r"\[(?P<release>\d{4}\.\d{2}\.\d{2})\]$"
+    r"\[(?P<release>\d{4}\.\d{2}\.\d{2})\]\d*$"
 )
 
 POSTER_EXTS_DEFAULT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}

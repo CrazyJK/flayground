@@ -49,6 +49,15 @@ def test_parse_japanese_studio():
     assert p.opus == "GHI-003"
 
 
+def test_parse_part_number_after_date():
+    # 여러 편으로 나뉜 작품: 커버·영상 파일명 끝에 편 번호가 붙는다
+    p = parse_filename("[X][AB-1][title][Alice][2024.07.23]1.jpg")
+    assert p is not None
+    assert p.opus == "AB-1"
+    assert p.release_date == "2024-07-23"
+    assert parse_filename("[X][AB-1][title][Alice][2024.07.23]a.jpg") is None
+
+
 def test_parse_invalid_returns_none():
     assert parse_filename("not_a_poster.jpg") is None
     assert parse_filename("[only][two].jpg") is None

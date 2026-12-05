@@ -36,7 +36,7 @@ AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미�
 ## 배우 별칭 / 파일명
 
 - 배우는 `actress_merge.normalize_actress()` 로 정규화 후 `actress_aliases` → `canonical_name` 으로 수렴(`Alice`/`Alice S.`/`앨리스` 동일 인물).
-- 포스터 파일명 `[studio][opus][title][actressList][release].ext` 는 `poster_parser.py` 가 파싱. 4번째 `[]`(actressList) 가 video↔actress 연결의 source of truth.
+- 포스터 파일명 `[studio][opus][title][actressList][release].ext` 는 `poster_parser.py` 가 파싱(`[release]` 뒤 편 번호 숫자 허용). 4번째 `[]`(actressList) 가 video↔actress 연결의 source of truth.
 - `kind` 판정: `K:\Crazy\Archive\` 하위 → `archive`, 그 외 → `instance`(영상 동반 시 `video_path` 채움).
 
 ## 얼굴 클러스터링 주의

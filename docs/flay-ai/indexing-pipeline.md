@@ -50,7 +50,7 @@
 - `kind` 판정:
   - `K:\Crazy\Archive\...` 하위 → `archive` (메타만 보존, 영상 파일 없음)
   - 그 외 + 같은 폴더에 영상 파일이 있으면 → `instance` (지금 볼 수 있음)
-- 파일명 `[Studio][OPUS][제목][배우][날짜].jpg` 패턴을 `poster_parser.py` 가 파싱.
+- 파일명 `[Studio][OPUS][제목][배우][날짜].jpg` 패턴을 `poster_parser.py` 가 파싱. 날짜 뒤에 편 번호 숫자가 붙은 이름(`...[날짜]1.jpg`, 영상이 여러 편인 작품)도 인식하며, 이때 같은 이름의 영상(`...[날짜]1.mp4`)이 `video_path` 가 된다.
 
 ### 3. `history` — 시청 기록 (M1)
 

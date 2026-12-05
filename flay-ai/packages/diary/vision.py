@@ -1,7 +1,7 @@
 """첨부 이미지 분석(VLM). 일기 챗에 올린 사진을 비전 모델로 한국어 묘사.
 
-일기 챗 모델(diary_llm, EXAONE)은 텍스트 전용이라, 이미지가 붙은 턴은 여기서
-config.models.vision(gemma-4-abliterated, 무검열 멀티모달)으로 묘사를 만든다.
+일기 챗 모델(diary_llm)에는 이미지를 직접 넣지 않고, 이미지가 붙은 턴은 여기서
+config.models.vision(무검열 멀티모달)으로 묘사를 만든다.
 그 묘사는 ① 검색용 content('[사진: ...]')에 합류해 회상 가능하게 하고,
 ② 일기 텍스트 모델이 사진에 공감하는 답을 하도록 컨텍스트로 쓰인다.
 """
@@ -9,12 +9,14 @@ config.models.vision(gemma-4-abliterated, 무검열 멀티모달)으로 묘사�
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import subprocess
 import tempfile
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from packages.diary.htmlutil import to_base64_payload
 from packages.diary.prompts import vision_describe_prompt
@@ -22,9 +24,14 @@ from packages.settings import load_config
 
 log = logging.getLogger(__name__)
 
+# 비전 모델은 사진 해상도만큼 토큰을 쓴다(원본 한 장이 4천 토큰을 넘기도 함) — 긴 변을 이만큼으로
+# 줄여 보내고(장당 약 600토큰), 여러 장이 한 번에 들어가도록 컨텍스트를 넉넉히 잡는다.
+_MAX_SIDE = 896
+_NUM_CTX = 8192
+
 
 def describe_images(images: list[str], prompt: str | None = None) -> str:
-    """첨부 이미지(여러 장)를 한 번에 보고 한국어 묘사 텍스트 반환. 실패 시 ''.
+    """첨부 이미지(여러 장)를 한 번에 보고 한국어 묘사 텍스트(한 줄) 반환. 실패 시 ''.
 
     images: data URL 또는 순수 base64 문자열 리스트.
     prompt 미지정 시 prompts.vision_describe_prompt()(=diary_prompts.yaml override) 사용.
@@ -38,7 +45,20 @@ def describe_images(images: list[str], prompt: str | None = None) -> str:
         log.warning("config.models.vision 미설정 — 이미지 묘사 생략")
         return ""
     url = cfg["server"]["ollama"].rstrip("/") + "/api/chat"
-    b64s = [to_base64_payload(img) for img in images if img]
+    b64s: list[str] = []
+    for img in images:
+        if not img:
+            continue
+        payload = to_base64_payload(img)
+        try:
+            im = Image.open(io.BytesIO(base64.b64decode(payload))).convert("RGB")
+            im.thumbnail((_MAX_SIDE, _MAX_SIDE))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=90)
+            payload = base64.b64encode(buf.getvalue()).decode()
+        except (OSError, ValueError) as e:  # PIL 이 못 여는 형식은 원본 그대로 보낸다
+            log.warning("이미지 축소 실패(원본 전송): %s", e)
+        b64s.append(payload)
     try:
         with httpx.Client() as hc:
             r = hc.post(
@@ -47,14 +67,15 @@ def describe_images(images: list[str], prompt: str | None = None) -> str:
                     "model": model,
                     "messages": [{"role": "user", "content": prompt, "images": b64s}],
                     "stream": False,
-                    "think": False,  # gemma 계열은 thinking 을 꺼야 빠르게 답함
-                    "options": {"temperature": 0.3, "num_predict": 256},
+                    "think": False,  # 생각 단계를 꺼야 빠르게 답함
+                    "options": {"temperature": 0.3, "num_predict": 256, "num_ctx": _NUM_CTX},
                 },
                 timeout=180.0,
             )
             r.raise_for_status()
             msg = r.json().get("message") or {}
-            return (msg.get("content") or "").strip()
+            # 줄바꿈을 공백으로 — 묘사는 '[사진: …]' 마커와 title 속성에 한 줄로 들어간다
+            return " ".join((msg.get("content") or "").split())
     except Exception as e:
         log.warning("이미지 묘사 실패: %s", e)
         return ""

@@ -73,10 +73,17 @@ def test_to_base64_payload_strips_prefix():
 
 
 def test_build_message_html_escapes_text_and_appends_img():
-    html = build_message_html("위험<태그> & 줄1\n줄2", ["/static/diary-assets/x.png"])
+    html = build_message_html(
+        "위험<태그> & 줄1\n줄2",
+        [("/static/diary-assets/x.png", ""), ("/static/diary-assets/y.png", '서 있는 "사람"')],
+        [("/static/diary-assets/z.mp4", "걷는 사람")],
+    )
     assert "&lt;태그&gt;" in html and "&amp;" in html  # 이스케이프
     assert "줄1<br>줄2" in html  # 줄바꿈 → <br>
-    assert '<img src="/static/diary-assets/x.png">' in html
+    assert '<img src="/static/diary-assets/x.png">' in html  # 묘사 없으면 title 없음
+    # 묘사는 title 속성(화면 툴팁)으로 — 따옴표는 이스케이프
+    assert '<img src="/static/diary-assets/y.png" title="서 있는 &quot;사람&quot;">' in html
+    assert 'src="/static/diary-assets/z.mp4" title="걷는 사람"></video>' in html
 
 
 # --- 세션/메시지 -------------------------------------------------

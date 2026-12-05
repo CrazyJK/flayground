@@ -89,12 +89,17 @@ apps/web /diary  ──SSE──▶  POST /api/diary/chat
 
 대화에 사진을 첨부할 수 있고, 비전 모델이 그 사진을 분석해 반응한다.
 
-- 일기 챗 모델(EXAONE)은 텍스트 전용이라, **이미지가 붙은 턴은 비전 모델**
-  (`config.models.vision` = gemma-4-abliterated, 무검열 멀티모달)로 라우팅한다.
+- 일기 챗 모델(diary_llm)에는 이미지를 직접 넣지 않고, **이미지가 붙은 턴은 비전 모델**
+  (`config.models.vision`, 무검열 멀티모달)로 라우팅한다.
 - 흐름(`packages/diary/vision.describe_images` + 라우터 `_prepare_media`):
   1. 첨부 이미지를 `data/diary_assets/`로 추출(raw_html 의 `<img>`).
-  2. 비전 모델이 한국어로 1~2문장 **사실 묘사**(caption) 생성.
-  3. caption 을 검색용 `content` 에 `[사진: …]`로 합류 → **나중에 사진 내용으로도 회상** 가능.
+  2. 비전 모델이 **사진마다 따로** 한국어 **사실 묘사**(caption) 생성 — 여러 장을 한 번에
+     넣으면 일부만 묘사하거나 한 장면으로 뭉뚱그린다. 사진은 긴 변 896px 로 줄여
+     보낸다 — 비전 모델은 해상도만큼 토큰을 쓰므로 원본 그대로면 컨텍스트를 넘겨 묘사가 빈다
+     (`num_ctx` 8192, 장당 약 600토큰).
+  3. caption 을 검색용 `content` 에 사진마다 `[사진: …]`로 합류 → **나중에 사진 내용으로도 회상** 가능.
+     같은 caption 을 `raw_html` 의 `<img>`/`<video>` `title` 속성에도 넣어, 일기 화면에서 미디어에
+     마우스를 올리면 묘사가 툴팁으로 보인다.
   4. 일기 텍스트 모델이 caption 을 컨텍스트로 받아 사진에 **공감하는 답**을 한다.
 - 전송: 프론트가 base64 data URL 을 `POST /api/diary/chat` 의 `images[]`(최대 8장,
   장당 10MB)로 실어 보낸다. 비전 호출은 블로킹이라 `asyncio.to_thread` 로 처리.
@@ -232,7 +237,7 @@ user 행은 첫 행에 이어 붙이고(FTS·Qdrant 재색인, 나머지 행·�
 | 메서드 | 경로 | 설명 |
 |--------|------|------|
 | POST | `/api/diary/chat` | (SSE) 일기 쓰기 + 회상 + 첨부. `{query, images?[], videos?[], as_entry?}` (세션은 서버가 결정, `as_entry` 면 회상 판정 없이 일기로 저장) |
-| POST | `/api/diary/sessions/{id}/react` | (SSE) 그 일기에 대한 LLM 맞장구 — 화면 '맞장구' 버튼. 요청 때만 생성, 비저장 |
+| POST | `/api/diary/sessions/{id}/react` | (SSE) 그 일기에 대한 LLM 맞장구 — 화면 '맞장구' 버튼. 요청 때만 생성, 비저장. 본문 `{"previous": [...]}`(선택)을 보내면 그 답과 다른 대목을 짚는다 |
 | GET | `/api/diary/sessions` | 세션 목록(히스토리) |
 | GET | `/api/diary/sessions/{id}` | 세션 transcript |
 | GET | `/api/diary/history?limit&offset&tag=` | 이전 일기 열람(user 메시지에 `tags` 포함, `tag` 로 필터) |

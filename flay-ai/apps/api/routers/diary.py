@@ -88,41 +88,34 @@ async def _prepare_media(
 ) -> tuple[str, str | None, str]:
     """첨부 이미지/동영상 처리 → (저장용 content, raw_html, 응답 컨텍스트용 query).
 
-    - 이미지: data/diary_assets 로 추출(raw_html 의 <img>) + 비전 묘사 '[사진: ...]'.
-    - 동영상: 업로드된 asset URL 검증 → raw_html 의 <video> + 키프레임 묘사 '[동영상: ...]'.
-    - 묘사는 content 에 합류해 회상(임베딩·FTS) 가능 + 응답 컨텍스트로도 사용.
+    - 이미지: data/diary_assets 로 추출(raw_html 의 <img>) + 사진마다 비전 묘사.
+    - 동영상: 업로드된 asset URL 검증 → raw_html 의 <video> + 키프레임 묘사.
+    - 묘사는 raw_html 의 title(화면 툴팁)과 content 의 '[사진: ...]'/'[동영상: ...]' 마커
+      (회상용 임베딩·FTS + 응답 컨텍스트) 양쪽에 들어간다.
     """
-    imgs = images[:MAX_IMAGES]
     assets_dir = repo_path(cfg["data"].get("diary_assets", "data/diary_assets"))
-    urls: list[str] = []
-    for img in imgs:
+    # 사진은 한 장씩 묘사한다 — 여러 장을 한 번에 넣으면 일부만 묘사하거나 한 장면으로 뭉뚱그린다.
+    # 비전 묘사는 블로킹 httpx → 이벤트 루프 막지 않게 스레드로
+    photos: list[tuple[str, str]] = []  # (URL, 묘사) — 묘사 실패는 ''
+    for img in images[:MAX_IMAGES]:
         u = save_upload_image(img, assets_dir)
         if u:
-            urls.append(u)
-    video_urls = _valid_video_urls(cfg, videos)
-    raw_html = build_message_html(text, urls, video_urls) if (urls or video_urls) else None
-
-    # 비전 묘사는 블로킹 httpx → 이벤트 루프 막지 않게 스레드로
-    caption = await asyncio.to_thread(describe_images, imgs) if imgs else ""
+            photos.append((u, await asyncio.to_thread(describe_images, [img])))
     # 동영상은 키프레임 추출(ffmpeg) 후 같은 VLM 으로 묘사. 지연을 묶기 위해 앞 2개만.
-    video_markers: list[str] = []
-    for vu in video_urls:
-        vpath = assets_dir / vu.rsplit("/", 1)[-1]
+    clips: list[tuple[str, str]] = []
+    for vu in _valid_video_urls(cfg, videos):
         vcap = ""
-        if len(video_markers) < 2:
-            vcap = await asyncio.to_thread(describe_video, vpath)
-        video_markers.append(f"[동영상: {vcap}]" if vcap else "[동영상]")
+        if len(clips) < 2:
+            vcap = await asyncio.to_thread(describe_video, assets_dir / vu.rsplit("/", 1)[-1])
+        clips.append((vu, vcap))
+    raw_html = build_message_html(text, photos, clips) if (photos or clips) else None
 
-    photo = f"[사진: {caption}]" if caption else ("[사진]" if urls else "")
-    parts = [p for p in (text, photo, *video_markers) if p]
-    store_content = "\n".join(parts) or ("[동영상]" if video_urls else "[사진]")
+    markers = [f"[사진: {c}]" if c else "[사진]" for _, c in photos]
+    markers += [f"[동영상: {c}]" if c else "[동영상]" for _, c in clips]
+    store_content = "\n".join(p for p in (text, *markers) if p) or "[사진]"
 
-    media_notes: list[str] = []
-    if caption:
-        media_notes.append(f"사진 내용: {caption}")
-    for m in video_markers:
-        if m != "[동영상]":
-            media_notes.append(f"동영상 내용: {m[6:-1]}")
+    media_notes = [f"사진 내용: {c}" for _, c in photos if c]
+    media_notes += [f"동영상 내용: {c}" for _, c in clips if c]
     if media_notes:
         note = " / ".join(media_notes)
         reply_query = f"{text}\n(방금 첨부: {note})" if text else f"(방금 사진/동영상을 올렸어. {note})"

@@ -136,18 +136,23 @@ def asset_names_from_html(html: str) -> list[str]:
 
 
 def build_message_html(
-    text: str, image_urls: list[str], video_urls: list[str] | None = None
+    text: str, images: list[tuple[str, str]], videos: list[tuple[str, str]] | None = None
 ) -> str:
-    """사용자 텍스트 + 첨부 이미지/동영상 → 표시용 HTML(raw_html)."""
+    """사용자 텍스트 + 첨부 이미지/동영상 → 표시용 HTML(raw_html).
+
+    images·videos: (URL, 묘사) 쌍. 묘사가 있으면 title 속성으로 넣어 화면에서 툴팁으로 보인다.
+    """
     parts: list[str] = []
     if text.strip():
         safe = _html.escape(text).replace("\n", "<br>")
         parts.append(f"<p>{safe}</p>")
-    for u in image_urls:
-        parts.append(f'<img src="{_html.escape(u, quote=True)}">')
-    for u in video_urls or []:
+    for u, cap in images:
+        title = f' title="{_html.escape(cap, quote=True)}"' if cap else ""
+        parts.append(f'<img src="{_html.escape(u, quote=True)}"{title}>')
+    for u, cap in videos or []:
+        title = f' title="{_html.escape(cap, quote=True)}"' if cap else ""
         # preload=metadata: 목록에 여러 개 있어도 첫 프레임/길이만 받아오게(대역 절약)
         parts.append(
-            f'<video controls preload="metadata" src="{_html.escape(u, quote=True)}"></video>'
+            f'<video controls preload="metadata" src="{_html.escape(u, quote=True)}"{title}></video>'
         )
     return "".join(parts)

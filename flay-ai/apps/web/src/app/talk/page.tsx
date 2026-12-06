@@ -228,6 +228,7 @@ export default function TalkPage() {
   const [showSummary, setShowSummary] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
+  const [editing, setEditing] = useState<{ id: number; title: string } | null>(null); // 목록에서 제목을 고치는 중인 대화
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>("");
@@ -321,9 +322,10 @@ export default function TalkPage() {
     }
   }
 
-  async function renameSession(s: SessionItem) {
-    const title = window.prompt("대화 제목", s.title);
-    if (title === null) return;
+  /** 목록에서 고친 제목을 저장하고 편집을 끝낸다(바뀐 게 없으면 서버를 부르지 않는다). */
+  async function renameSession(s: SessionItem, title: string) {
+    setEditing(null);
+    if (title === s.title) return;
     try {
       await api(`/api/talk/sessions/${s.id}`, "PUT", { title });
       setSessions((prev) => prev.map((x) => (x.id === s.id ? { ...x, title } : x)));
@@ -605,31 +607,51 @@ export default function TalkPage() {
                     : "hover:bg-card"
                 }`}
               >
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => openSession(s.id)}
-                  className="min-w-0 flex-1 truncate text-left"
-                  title={s.title || "새 대화"}
-                >
-                  {s.title || "새 대화"}
-                </button>
-                <button
-                  type="button"
-                  aria-label="제목 수정"
-                  onClick={() => renameSession(s)}
-                  className="hidden text-xs text-muted-foreground hover:text-foreground group-hover:block"
-                >
-                  수정
-                </button>
-                <button
-                  type="button"
-                  aria-label="삭제"
-                  onClick={() => deleteSession(s)}
-                  className="hidden text-xs text-muted-foreground hover:text-red-500 group-hover:block"
-                >
-                  삭제
-                </button>
+                {editing?.id === s.id ? (
+                  // 제목 고치기 — Enter·바깥 클릭으로 저장, Esc 로 취소
+                  <input
+                    autoFocus
+                    aria-label="대화 제목"
+                    value={editing.title}
+                    onChange={(e) => setEditing({ id: s.id, title: e.target.value })}
+                    onFocus={(e) => e.target.select()}
+                    onBlur={() => renameSession(s, editing.title.trim())}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") e.currentTarget.blur();
+                      else if (e.key === "Escape") setEditing(null);
+                    }}
+                    className="min-w-0 flex-1 rounded-md border border-[var(--diary-accent)] bg-background px-1.5 py-0.5 font-normal text-foreground outline-none"
+                  />
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openSession(s.id)}
+                      className="min-w-0 flex-1 truncate text-left"
+                      title={s.title || "새 대화"}
+                    >
+                      {s.title || "새 대화"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="제목 수정"
+                      onClick={() => setEditing({ id: s.id, title: s.title })}
+                      className="hidden text-xs text-muted-foreground hover:text-foreground group-hover:block"
+                    >
+                      수정
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="삭제"
+                      onClick={() => deleteSession(s)}
+                      className="hidden text-xs text-muted-foreground hover:text-red-500 group-hover:block"
+                    >
+                      삭제
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>

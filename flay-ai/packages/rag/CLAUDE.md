@@ -1,6 +1,6 @@
 # flay-ai/packages/rag — 지침
 
-`packages/rag/` = 검색기 + 랭커 + LLM 라우터. 채팅 한 줄이 답이 되기까지의 핵심.
+`packages/rag/` = 검색기 + 랭커 + LLM 라우터. 검색 한 줄이 답이 되기까지의 핵심.
 
 ## 구성
 
@@ -50,4 +50,4 @@
 
 ## SSE 이벤트 계약 (프론트와 공유)
 
-`tool_call {name,args}` → `tool_result {name,result}` → `token {text}` × N → `done {message,...}` / `error {message}`. 이벤트 타입 이름/구조를 바꾸면 `apps/web` 의 채팅 파서도 함께 수정해야 한다.
+`tool_call {name,args}` → `tool_result {name,result}` → `token {text}` × N → `done {message,...}` / `error {message}`. 이벤트 타입 이름/구조를 바꾸면 `apps/web` 의 검색 파서도 함께 수정해야 한다.

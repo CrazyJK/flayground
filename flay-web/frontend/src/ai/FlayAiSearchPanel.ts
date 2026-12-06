@@ -1,10 +1,10 @@
-import { chat, extractHits } from '@ai/flayAiChat';
+import { search, extractHits } from '@ai/flayAiSearch';
 import GroundFlay from '@base/GroundFlay';
 import FlayCard from '@flay/domain/FlayCard';
 import FlayStorage from '@lib/storage/FlayStorage';
-import './FlayAiChatPanel.scss';
+import './FlayAiSearchPanel.scss';
 
-const LIMIT_STORAGE_KEY = 'flay-ai-chat.limit';
+const LIMIT_STORAGE_KEY = 'flay-ai-search.limit';
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100; // flay-ai API 허용 범위 1..100
 
@@ -13,15 +13,15 @@ const SVG_SEND = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const SVG_STOP = `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
 
 /**
- * FlayAiChatPanel - flay-ai RAG 채팅 패널
+ * FlayAiSearchPanel - flay-ai RAG 검색 패널
  *
- * 자연어 질의를 flay-ai(POST /api/chat, SSE)로 보내고,
+ * 자연어 질의를 flay-ai(POST /api/search, SSE)로 보내고,
  * 결과 hit 의 opus 를 FlayCard 로 렌더한다(상세는 flay-web backend 가 로드).
  *
  * @example
- * document.querySelector('main').appendChild(new FlayAiChatPanel());
+ * document.querySelector('main').appendChild(new FlayAiSearchPanel());
  */
-export default class FlayAiChatPanel extends GroundFlay {
+export default class FlayAiSearchPanel extends GroundFlay {
   #logEl: HTMLElement;
   #inputEl: HTMLInputElement;
   #limitEl: HTMLInputElement;
@@ -30,11 +30,11 @@ export default class FlayAiChatPanel extends GroundFlay {
 
   constructor() {
     super();
-    this.classList.add('flay-ai-chat-panel');
+    this.classList.add('flay-ai-search-panel');
 
     this.innerHTML = `
-      <div class="chat-log">
-        <div class="chat-intro"></div>
+      <div class="search-log">
+        <div class="search-intro"></div>
       </div>
       <form class="composer">
         <div class="composer-box">
@@ -45,7 +45,7 @@ export default class FlayAiChatPanel extends GroundFlay {
       </form>
     `;
 
-    this.#logEl = this.querySelector('.chat-log')!;
+    this.#logEl = this.querySelector('.search-log')!;
     this.#inputEl = this.querySelector<HTMLInputElement>('input[type="text"]')!;
     this.#limitEl = this.querySelector<HTMLInputElement>('input[type="number"]')!;
     this.#sendEl = this.querySelector('button')!;
@@ -94,7 +94,7 @@ export default class FlayAiChatPanel extends GroundFlay {
     this.#setBusy(true);
 
     // 대화 한 회차: 질문 말풍선 + 답변(카드 그리드 + 요약 한 줄)
-    this.querySelector('.chat-intro')?.remove();
+    this.querySelector('.search-intro')?.remove();
     const exchangeEl = this.#logEl.appendChild(document.createElement('div'));
     exchangeEl.classList.add('exchange');
     exchangeEl.innerHTML = `
@@ -113,7 +113,7 @@ export default class FlayAiChatPanel extends GroundFlay {
     FlayStorage.local.set(LIMIT_STORAGE_KEY, String(limit));
     this.#abortController = new AbortController();
     try {
-      await chat(query, {
+      await search(query, {
         limit,
         signal: this.#abortController.signal,
         onEvent: (ev) => {
@@ -159,4 +159,4 @@ export default class FlayAiChatPanel extends GroundFlay {
   }
 }
 
-customElements.define('flay-ai-chat-panel', FlayAiChatPanel);
+customElements.define('flay-ai-search-panel', FlayAiSearchPanel);

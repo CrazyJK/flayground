@@ -5,8 +5,8 @@
 ```
  ┌──────────────────────┐
  │  Next.js 16 (web)    │  포트 3000
- │  - 채팅 / 이미지 / 얼굴 / 라벨링 페이지
- │  - SSE 로 /api/chat 구독
+ │  - 검색 / 이미지 / 얼굴 / 라벨링 페이지
+ │  - SSE 로 /api/search 구독
  └──────────┬───────────┘
             │ HTTPS (ai.kamoru.jk, CORS 화이트리스트)
  ┌──────────▼───────────┐
@@ -90,7 +90,7 @@ BGE-M3 / OpenCLIP / InsightFace / RapidOCR 모델 파일. 첫 실행 시 자동 
 flayAI/
 ├── apps/
 │   ├── api/                     ← FastAPI
-│   │   ├── main.py              ← 채팅·검색·관리 엔드포인트
+│   │   ├── main.py              ← 검색·관리 엔드포인트
 │   │   └── routers/
 │   │       ├── image.py         ← CLIP·얼굴 검색·라벨링
 │   │       └── ocr.py           ← 포스터 OCR 검색

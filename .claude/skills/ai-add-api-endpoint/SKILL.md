@@ -10,9 +10,9 @@ description: 'flay-ai FastAPI 엔드포인트 추가. Use when: flay-ai/apps/api
 ## 체크리스트
 
 1. **위치 결정**
-   - 채팅/검색/번역/상세 등 핵심 흐름 → `main.py` 의 `create_app()` 내부.
+   - 검색/번역/상세 등 핵심 흐름 → `main.py` 의 `create_app()` 내부.
    - 이미지/얼굴/OCR/관리/잡 등 도메인 묶음 → `apps/api/routers/` 의 `APIRouter` (또는 새 라우터 파일 → `main.create_app()` 에서 `include_router`).
-2. **요청/응답 모델** — pydantic `BaseModel` (`main.py` 의 `ChatRequest`/`SearchVideosRequest` 패턴). 응답 영상은 표준 `hit` dict.
+2. **요청/응답 모델** — pydantic `BaseModel` (`main.py` 의 `SearchRequest`/`SearchVideosRequest` 패턴). 응답 영상은 표준 `hit` dict.
 3. **DB/검색 재사용** — `packages/indexer/db.connect()`, `packages/rag/*` 의 기존 함수. 새로 만들지 말 것.
 4. **보안**
    - 메서드는 GET/POST 만(CORS `allow_methods`).

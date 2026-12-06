@@ -1,7 +1,7 @@
 /**
- * flay-ai RAG 채팅 API 클라이언트 (SSE)
+ * flay-ai RAG 검색 API 클라이언트 (SSE)
  *
- * flay-ai(FastAPI, ai.kamoru.jk:8000)의 POST /api/chat 을 호출하고
+ * flay-ai(FastAPI, ai.kamoru.jk:8000)의 POST /api/search 를 호출하고
  * SSE 스트림 이벤트(tool_call / tool_result / token / done / error)를 콜백으로 전달한다.
  * POST 라서 EventSource 를 쓸 수 없어 fetch + ReadableStream 으로 파싱한다.
  * 이벤트 계약은 flay-ai/packages/rag/router.py 와 공유 — 한쪽만 바꾸지 말 것.
@@ -20,7 +20,7 @@ export interface VideoHit {
 }
 
 /** SSE 이벤트 (flay-ai 계약) */
-export type ChatEvent =
+export type SearchEvent =
   | { type: 'tool_call'; name?: string; args?: Record<string, unknown> }
   | { type: 'tool_result'; name?: string; result?: unknown }
   | { type: 'token'; text?: string }
@@ -41,16 +41,16 @@ export function extractHits(result: unknown): VideoHit[] {
 }
 
 /**
- * flay-ai 채팅 질의 (SSE 스트리밍)
+ * flay-ai 검색 질의 (SSE 스트리밍)
  *
  * @param query 사용자 자연어 질의
  * @param options limit(결과 최대 개수), signal(중단), onEvent(이벤트 콜백)
  * @returns 스트림 종료 시 resolve. HTTP 오류·네트워크 오류는 throw (중단은 AbortError)
  */
-export async function chat(query: string, options: { limit: number; signal?: AbortSignal; onEvent: (ev: ChatEvent) => void }): Promise<void> {
+export async function search(query: string, options: { limit: number; signal?: AbortSignal; onEvent: (ev: SearchEvent) => void }): Promise<void> {
   const { limit, signal, onEvent } = options;
 
-  const response = await fetch(`${API_BASE}/api/chat`, {
+  const response = await fetch(`${API_BASE}/api/search`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: JSON.stringify({ query, limit, kind: 'instance' }), // flay-web 은 instance 만 대상 (확정)
@@ -79,7 +79,7 @@ export async function chat(query: string, options: { limit: number; signal?: Abo
         .trim();
       if (!payload) continue;
       try {
-        onEvent(JSON.parse(payload) as ChatEvent);
+        onEvent(JSON.parse(payload) as SearchEvent);
       } catch {
         // JSON 이 아닌 조각은 무시
       }

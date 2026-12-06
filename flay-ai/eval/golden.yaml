@@ -2,7 +2,7 @@
 #
 # 평가 형식
 # ---------
-# 각 케이스는 chat API(POST /api/chat) 의 SSE 결과를 평가한다.
+# 각 케이스는 검색 API(POST /api/search) 의 SSE 결과를 평가한다.
 # eval/run_eval.py 가 모든 tool_result.items 를 수집해 `hits` 리스트로 만들고,
 # 아래 expect 조건들을 검증한다.
 #
@@ -18,14 +18,14 @@
 #     month: int
 #     playable: true|false
 #   same_result_as: id      : 다른 케이스 결과와 top-3 opus 교집합 >= 1
-#   ocr_search: bool        : chat 대신 /api/search/poster-ocr 호출
+#   ocr_search: bool        : 검색 대신 /api/search/poster-ocr 호출
 #   face_search: str        : 이미지 path → /api/search/face (얼굴 케이스, 수동)
 #   tags: [str]             : 첫 search_videos 에 걸린 태그(tags·tag_any·tag_any_groups)에 모두 포함
 #   no_tags: true           : 태그가 하나도 걸리지 않아야 함(일반 요청이 엉뚱한 태그로 잡히지 않는지)
 #   caption: {any: [..], min: n} : hits 중 포스터 캡션에 단어가 하나라도 있는 것이 n 건 이상
 #   relaxed: bool           : 0건 완화 재검색이 일어나야(true) / 일어나지 말아야(false) 함
 #
-# 케이스 최상위 limit/kind 는 chat 요청에 그대로 실린다(화면의 개수·Instance/Archive 선택과 같음).
+# 케이스 최상위 limit/kind 는 검색 요청에 그대로 실린다(화면의 개수·Instance/Archive 선택과 같음).
 # 검색 품질(quality-*) 케이스는 실제로 문제가 됐던 질문이다 — 새 후보는 run_eval.py --from-log 로 찾는다.
 #
 # 통과 기준 (M6): 정답률 ≥ 85%

@@ -4,7 +4,7 @@ AI_PLAN.md §8.1, §9.1.
 - 127.0.0.1 only (binding 검증)
 - CORS 화이트리스트
 - 엔드포인트:
-    POST /api/chat               (SSE 스트리밍)
+    POST /api/search             (SSE 스트리밍)
     POST /api/search/videos      (필터 + 검색)
     POST /api/translate          (단일 텍스트)
     GET  /api/videos/{opus}
@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from packages.indexer.db import connect
 from packages.indexer.translate import translate_text
-from packages.rag.router import route_chat
+from packages.rag.router import route_search
 from packages.rag.tools import (
     get_actress,
     get_video,
@@ -48,7 +48,7 @@ log = logging.getLogger(__name__)
 # --- 모델 --------------------------------------------------------
 
 
-class ChatRequest(BaseModel):
+class SearchRequest(BaseModel):
     query: str = Field(..., description="사용자 자연어 질의")
     history: list[dict] = Field(default_factory=list)
     limit: int = Field(10, ge=1, le=100, description="검색 결과 최대 개수")
@@ -135,7 +135,7 @@ async def _lifespan(app: FastAPI):
     _admin_events.bind_loop()
     # 백그라운드 워밍업 — 기동을 막지 않음
     asyncio.create_task(_warmup_face_model())
-    # 채팅 LLM(qwen)은 상주시키지 않는다 — 첫 사용 시 로드되고 Ollama 기본(5분) 유휴 후 해제.
+    # 검색 LLM(qwen)은 상주시키지 않는다 — 첫 사용 시 로드되고 Ollama 기본(5분) 유휴 후 해제.
     # (영상 시청 등 다른 GPU 작업에 VRAM 양보. 인덱싱 진입 시엔 ollama_vram 훅이 언로드.)
     yield
     # 종료 정리 — SSE 샘플러 태스크·캐시 클라이언트
@@ -147,7 +147,7 @@ async def _lifespan(app: FastAPI):
 
 
 def _log_query(query: str, calls: list[dict], latency_ms: int) -> None:
-    """채팅 한 건을 query_log 에 남긴다(질문·도구 호출과 인자·호출별 건수·지연). 실패해도 채팅엔 영향 없음.
+    """검색 한 건을 query_log 에 남긴다(질문·도구 호출과 인자·호출별 건수·지연). 실패해도 검색엔 영향 없음.
 
     tool_calls 컬럼 = JSON [{name, args, n}]. 0건 완화가 일어났으면 search_videos 가 두 번(첫 n=0) 남는다.
     result_n = 화면에 나온 결과 수(모든 호출의 건수 합). 평가 질문 세트(scripts/eval_queries.yaml)를
@@ -162,7 +162,7 @@ def _log_query(query: str, calls: list[dict], latency_ms: int) -> None:
                 "VALUES(?,?,?,?,?,?)",
                 (
                     int(time.time()),
-                    "/api/chat",
+                    "/api/search",
                     query,
                     json.dumps(calls, ensure_ascii=False, default=str),
                     latency_ms,
@@ -192,14 +192,14 @@ def create_app() -> FastAPI:
     def healthz():
         return {"status": "ok"}
 
-    # ---- chat (SSE) ----
-    @app.post("/api/chat")
-    async def chat(req: ChatRequest):
+    # ---- search (SSE) ----
+    @app.post("/api/search")
+    async def search(req: SearchRequest):
         async def sse() -> AsyncGenerator[bytes, None]:
             t0 = time.monotonic()
             calls: list[dict] = []  # query_log 용: [{name, args, n}] — 0건 완화면 두 번째 호출이 남는다
             try:
-                async for ev in route_chat(
+                async for ev in route_search(
                     req.query, history=req.history, limit=req.limit, kind=req.kind
                 ):
                     if ev.get("type") == "tool_call":
@@ -210,7 +210,7 @@ def create_app() -> FastAPI:
                     line = "data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n"
                     yield line.encode("utf-8")
             except Exception as e:
-                log.exception("chat error: %s", e)
+                log.exception("search error: %s", e)
                 yield (
                     "data: "
                     + json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False)

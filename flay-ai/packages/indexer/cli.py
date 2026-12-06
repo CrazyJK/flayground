@@ -274,7 +274,7 @@ def caption_posters(
 
 @app.command(name="warm-llm")
 def warm_llm(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
-    """상주 채팅 LLM(config.models.llm)을 VRAM 에 다시 적재(keep_alive=-1).
+    """상주 검색 LLM(config.models.llm)을 VRAM 에 다시 적재(keep_alive=-1).
 
     인덱싱(embed/caption 등)이 GPU 확보를 위해 언로드한 뒤, 작업이 끝나면 호출해
     재상주시킨다. 관리자 파이프라인은 종료 시 자동 호출. CLI/bat 는 끝에 이 명령을 둔다.

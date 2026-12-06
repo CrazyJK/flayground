@@ -88,8 +88,8 @@ yarn dev          # https://ai.kamoru.jk:3000 (자체 TLS)
 # 헬스 체크
 Invoke-RestMethod http://127.0.0.1:8000/healthz
 
-# 채팅 (간단 폼)
-Invoke-RestMethod -Uri http://127.0.0.1:8000/api/chat -Method Post `
+# 검색 (간단 폼)
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/search -Method Post `
   -ContentType application/json -Body '{"query":"Alice 출연작"}'
 
 # 포스터 OCR 검색
@@ -153,7 +153,7 @@ schtasks /Create /SC DAILY /ST 03:00 /TN flayAI-Nightly `
 | `_smoke_bge.py` | BGE-M3 임베딩 동작 smoke |
 | `diag_cosine.py` | 임의 두 영상 코사인 유사도 출력 |
 | `diag_metadata.py` | SQLite 통계 (FK 위반·널 비율) |
-| `m2_chat_scenarios.py` | M2 수락 시나리오 7건 자동 |
+| `m2_search_scenarios.py` | M2 수락 시나리오 7건 자동 |
 | `m4_clip_recall.py` | M4 CLIP self-search recall |
 
 ## 자주 만나는 함정

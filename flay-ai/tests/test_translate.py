@@ -6,7 +6,7 @@ from packages.indexer import translate
 from packages.indexer.db import connect, init_schema
 
 _CFG = {
-    "models": {"translator": "nllb-test", "translator_llm": "llm-test", "llm": "chat-test"},
+    "models": {"translator": "nllb-test", "translator_llm": "llm-test", "llm": "search-test"},
     "indexing": {"translate_min_ratio": 0.3, "translate_max_ratio": 3.0},
 }
 _SRC = "今年も帰ってきた義姉さん"

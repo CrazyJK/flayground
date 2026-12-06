@@ -1,17 +1,17 @@
-flay-ai-chat-panel {
+flay-ai-search-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
   overflow: hidden;
 
-  .chat-log {
+  .search-log {
     flex: 1 1 auto;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
     padding: 1rem;
 
-    .chat-intro {
+    .search-intro {
       margin: auto; // 첫 화면에서 수직·수평 중앙
       color: var(--color-gray);
       font-size: var(--size-large);
@@ -50,7 +50,7 @@ flay-ai-chat-panel {
         text-align: center;
 
         &.streaming {
-          animation: flay-ai-chat-pulse 1.2s ease-in-out infinite;
+          animation: flay-ai-search-pulse 1.2s ease-in-out infinite;
         }
 
         &.error {
@@ -115,7 +115,7 @@ flay-ai-chat-panel {
   }
 }
 
-@keyframes flay-ai-chat-pulse {
+@keyframes flay-ai-search-pulse {
   50% {
     opacity: 0.4;
   }

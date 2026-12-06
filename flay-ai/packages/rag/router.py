@@ -6,7 +6,7 @@ AI_PLAN.md §7.1.
 - 결과를 LLM 에 다시 넣어 자연어 응답 생성 (스트리밍)
 
 사용:
-    async for chunk in route_chat(messages):
+    async for chunk in route_search(messages):
         yield chunk
 """
 
@@ -667,7 +667,7 @@ async def _call_chat(
     return gen()
 
 
-async def route_chat(
+async def route_search(
     user_query: str,
     history: list[dict] | None = None,
     limit: int = 10,

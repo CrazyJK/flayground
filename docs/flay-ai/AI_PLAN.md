@@ -615,7 +615,7 @@ stats(actress: str | None, tag: str | None, year: int | None) -> dict
 ### 8.1 REST 엔드포인트
 
 ```
-POST /api/chat                  # 자유 질의 (라우터 + SSE 스트리밍)
+POST /api/search                # 자유 질의 (라우터 + SSE 스트리밍)
 POST /api/search/videos         # { query, filters }
 POST /api/search/by-face        # multipart 이미지
 POST /api/search/by-poster      # CLIP text/image → 포스터
@@ -634,7 +634,7 @@ OpenAPI 스펙은 `/docs` 자동 생성, 외부 웹앱이 그대로 호출.
 
 ### 8.2 챗봇 UI (Next.js, Phase 3)
 
-- 채팅 페이지 (SSE 스트리밍, abort 가능)
+- 검색 페이지 (SSE 스트리밍, abort 가능)
 - 검색 결과 카드: 포스터 썸네일 + 메타 + `kind` 뱃지(instance/archive) + 액션(좋아요, 비슷한 거)
 - 얼굴 라벨링 페이지: 미매핑 클러스터 9-grid + 배우 후보 드롭다운
 - 모바일 LAN 접근 차단 (127.0.0.1 only)
@@ -731,7 +731,7 @@ Copy-Item data/state.json,config.yaml "$dst/"
 
 - 번역 100건 사람 검토 통과율 ≥ 80%
 - 전체 임베딩 → Qdrant `videos` 점수 분포 정상 (top-1 cosine ≥ 0.5 비율 > 70%)
-- `POST /api/chat` 다음 7개 시나리오 ≥ 6/7:
+- `POST /api/search` 다음 7개 시나리오 ≥ 6/7:
   1. "Alice Smith 출연작 5개"
   2. "Alice 출연작" / "Alice S. 출연작" 동일 결과 확인
   3. "회사 배경의 일상 영상"
@@ -744,7 +744,7 @@ Copy-Item data/state.json,config.yaml "$dst/"
 
 ### M3 — 챗봇 UI
 
-**산출물**: `apps/web/` (Next.js + Tailwind), 채팅 + SSE + 결과 카드 (kind 뱃지 포함)
+**산출물**: `apps/web/` (Next.js + Tailwind), 검색 + SSE + 결과 카드 (kind 뱃지 포함)
 **수락**: M2 7개 시나리오를 UI에서 동작, abort 가능, LAN 차단 확인
 
 ### M4 — 이미지 검색 (CLIP + Face)

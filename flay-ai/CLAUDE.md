@@ -2,7 +2,7 @@
 
 로컬 비디오 컬렉션(`K:\Crazy\*`)의 메타데이터·포스터를 로컬 LLM 챗봇으로 자연어 검색하는 **완전 로컬** 서브프로젝트. Python 3.11(FastAPI + 인덱서 + RAG) + Next.js 16 프론트. **모든 명령은 `flay-ai/` 를 cwd 로** 실행한다.
 
-동작 설명서: `docs/flay-ai/` ([README](../docs/flay-ai/README.md) · overview · architecture · indexing-pipeline · chat-and-rag · api-reference · dev-guide · admin). 미해결 작업: [docs/flay-ai/TODO.md](../docs/flay-ai/TODO.md). 실제 모델/컬렉션/포트 값은 추정하지 말고 **`config.yaml` 과 코드에서 확인**한다(문서마다 표기가 엇갈릴 수 있음).
+동작 설명서: `docs/flay-ai/` ([README](../docs/flay-ai/README.md) · overview · architecture · indexing-pipeline · search-and-rag · api-reference · dev-guide · admin). 미해결 작업: [docs/flay-ai/TODO.md](../docs/flay-ai/TODO.md). 실제 모델/컬렉션/포트 값은 추정하지 말고 **`config.yaml` 과 코드에서 확인**한다(문서마다 표기가 엇갈릴 수 있음).
 
 ## 컴포넌트 및 포트
 
@@ -18,7 +18,7 @@
 
 ## 아키텍처 (빅 픽처)
 
-원본 데이터 → **인덱서 파이프라인**이 검색 인덱스(데이터 저장소들)를 구축 → **RAG/API** 가 그 위에서 채팅·검색을 서빙 → **웹**이 표시. 두 서브시스템은 데이터 저장소를 통해서만 연결된다.
+원본 데이터 → **인덱서 파이프라인**이 검색 인덱스(데이터 저장소들)를 구축 → **RAG/API** 가 그 위에서 검색을 서빙 → **웹**이 표시. 두 서브시스템은 데이터 저장소를 통해서만 연결된다.
 
 ```
 K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
@@ -30,14 +30,14 @@ K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
 │   videos(1024d,bge-m3) posters_clip(768d,CLIP)│
 │   faces(512d,InsightFace) poster_ocr(1024d)   │
 │   poster_caption(1024d)                       │
-│ Ollama: chat LLM + vision(캡션) 모델          │  ← 생성/캡션 (외부 프로세스)
+│ Ollama: 검색 LLM + vision(캡션) 모델          │  ← 생성/캡션 (외부 프로세스)
 └──────────────────────────────────────────────┘
         │  packages/rag (검색·라우팅)  →  apps/api (FastAPI)
         ▼  apps/web (Next.js)
 ```
 
 - **인덱서 파이프라인** (`packages/indexer`, 상세 지침 `packages/indexer/CLAUDE.md`): 12단계 순차 실행 `load → scan → history → fts → translate → caption-posters → embed → embed-clip → extract-faces → cluster-faces → ocr-posters → sync-payload`. 순서가 중요(`caption-posters` 가 `embed` 보다 먼저라야 캡션이 videos 임베딩 `[장면]` 블록에 합류). 관리자 일괄 버튼은 **각 단계를 별도 서브프로세스**(`cli <stage>`)로 띄운다(단계 사이 VRAM 해제). 거의 모든 단계가 **증분·멱등**(완료분 skip)이고 SQLite 는 **WAL + 배치 단위 commit** → 중단/강제종료해도 재실행 시 이어진다. 임베딩 단계도 `embed_state(collection,opus,sig)` 시그니처로 증분(`--force` 로 전량). 가변 payload 는 `sync-payload` 가 따로 갱신. 상세: [indexing-pipeline.md](../docs/flay-ai/indexing-pipeline.md).
-- **RAG 채팅** (`packages/rag`, 상세 지침 `packages/rag/CLAUDE.md`): **2차 LLM 답변 생성을 쓰지 않는다.** ① 1회 LLM tool-call(라우팅) → ② `router._extract_meta`(정규식 메타 필터) + `_extract_tags`(DB 태그명 복수 사전 매칭 → OR 그룹 목록, 그룹 내부 OR·그룹 간 AND) + `_extract_count_tags`(남녀 명수 → 카운트 태그 `M:N`, OR 그룹) 를 `search_videos` args 에 주입 → ③ `retriever.hybrid_search` = Qdrant bge-m3 의미검색 + SQLite FTS5(BM25) → RRF 결합 → ④ `ranker.rank` 가중치 정렬 → ⑤ 코드가 "건수+필터" 한 줄 요약. 결과는 SSE 스트리밍. 상세: [chat-and-rag.md](../docs/flay-ai/chat-and-rag.md).
+- **RAG 검색** (`packages/rag`, 상세 지침 `packages/rag/CLAUDE.md`): **2차 LLM 답변 생성을 쓰지 않는다.** ① 1회 LLM tool-call(라우팅) → ② `router._extract_meta`(정규식 메타 필터) + `_extract_tags`(DB 태그명 복수 사전 매칭 → OR 그룹 목록, 그룹 내부 OR·그룹 간 AND) + `_extract_count_tags`(남녀 명수 → 카운트 태그 `M:N`, OR 그룹) 를 `search_videos` args 에 주입 → ③ `retriever.hybrid_search` = Qdrant bge-m3 의미검색 + SQLite FTS5(BM25) → RRF 결합 → ④ `ranker.rank` 가중치 정렬 → ⑤ 코드가 "건수+필터" 한 줄 요약. 결과는 SSE 스트리밍. 상세: [search-and-rag.md](../docs/flay-ai/search-and-rag.md).
 - **관리자/모니터링** (`apps/api/routers/admin.py`·`admin_events.py` + `apps/web/src/app/admin/page.tsx`): 갱신은 **SSE push** — 프론트가 `GET /api/admin/events` 하나를 구독하면 서버 샘플러가 `monitor`(1초)·`services`(5초/작업중 2초) 이벤트를 push. 샘플러는 구독자 있을 때만 동작. enhance·stabilize·showcase·subtitle 도 같은 방식(공용 `apps/api/sse.py` 의 `poll_stream`). 파이프라인 일시정지/재개(`/jobs/{job}/pause|resume`) 지원. 상세: [admin.md](../docs/flay-ai/admin.md).
 
 ## 자주 쓰는 명령 (cwd = `flay-ai/`)

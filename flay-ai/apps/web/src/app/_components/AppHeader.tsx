@@ -3,11 +3,11 @@
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
-// 전 페이지 공용 네비게이션 항목 (채팅 헤더 기준) — 컬렉션 검색·관리 기능만.
+// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 컬렉션 검색·관리 기능만.
 // 영상·이미지 도구(안정화·화질·연출·ICO)는 별도 영역 "스튜디오"(/studio, StudioHeader)로 분리.
 // 일기는 컬렉션 도구가 아니라 사적 공간이라 NAV 에서 빼고 구분선 뒤에 따로 그린다.
 const NAV = [
-  { key: "chat", href: "/", label: "채팅" },
+  { key: "search", href: "/", label: "검색" },
   { key: "image", href: "/image", label: "이미지" },
   { key: "face", href: "/face", label: "얼굴" },
   { key: "labels", href: "/labels", label: "라벨링" },
@@ -20,7 +20,7 @@ export type NavKey = (typeof NAV)[number]["key"] | "diary";
 
 /**
  * 모든 페이지 공통 상단 헤더.
- * 채팅 화면과 동일하게 상단 중앙에 900px 고정폭으로 고정(shrink-0).
+ * 검색 화면과 동일하게 상단 중앙에 900px 고정폭으로 고정(shrink-0).
  * actions: 제목과 네비게이션 사이에 들어가는 페이지별 추가 버튼(예: 관리자 새로고침).
  */
 export default function AppHeader({

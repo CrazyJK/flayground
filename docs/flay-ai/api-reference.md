@@ -2,9 +2,9 @@
 
 베이스 URL: `https://ai.kamoru.jk:8000` (자체 서명 TLS). 모든 엔드포인트는 로컬 전용 (127.0.0.1 / localhost / ::1 / ai.kamoru.jk) — 공용 인터넷 노출 금지.
 
-## 채팅
+## 검색
 
-### `POST /api/chat`
+### `POST /api/search`
 
 SSE 스트리밍. RAG + LLM 응답. UI 의 메인 흐름.
 
@@ -59,7 +59,7 @@ SSE 스트리밍. RAG + LLM 응답. UI 의 메인 흐름.
 
 ### `POST /api/search/videos`
 
-채팅을 거치지 않고 직접 도구 호출.
+자연어 검색(`/api/search`)의 LLM 라우팅을 거치지 않고 직접 도구 호출.
 
 ```json
 {
@@ -198,9 +198,9 @@ multipart/form-data:
 ## 클라이언트 코드 예시
 
 ```ts
-// 채팅 스트리밍
-async function* chat(query: string) {
-  const r = await fetch("https://ai.kamoru.jk:8000/api/chat", {
+// 검색 스트리밍
+async function* search(query: string) {
+  const r = await fetch("https://ai.kamoru.jk:8000/api/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query }),

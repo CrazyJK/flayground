@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "flayAI Chat",
+  title: "flayAI",
   description: "로컬 비디오 컬렉션 검색 챗봇",
   manifest: "/manifest.webmanifest",
 };

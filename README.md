@@ -116,7 +116,7 @@ Google Gemini · 외부 OpenAI 호환 API(OpenRouter 등) · 로컬 Ollama 를 �
 | 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`, `:3000`) |
 | 벡터 DB | Qdrant (Docker, `:6333`) — videos / posters_clip / faces / poster_ocr / poster_caption |
 | 관계 DB | SQLite (`data/sqlite/flay.db`) + FTS5(trigram) |
-| LLM | Ollama (`config.yaml.models.*`, `:11434`) — 채팅·일기·비전 캡션 |
+| LLM | Ollama (`config.yaml.models.*`, `:11434`) — 검색·일기·비전 캡션 |
 | 임베딩 | BGE-M3 (1024d), OpenCLIP ViT-L/14 (768d), InsightFace buffalo_l (512d), RapidOCR, NLLB-200 |
 
 디렉토리: `apps/`(API + 웹), `packages/`(indexer · rag · diary · enhancer · stabilizer · subtitler · icogen · settings), `config.yaml`(경로·모델·포트), `data/`(SQLite·Qdrant·잡 산출물, gitignore), `tests/`, `eval/`, `scripts/`(파이썬 진단 스크립트).
@@ -129,7 +129,7 @@ Google Gemini · 외부 OpenAI 호환 API(OpenRouter 등) · 로컬 Ollama 를 �
 cd apps\web ; yarn build ; yarn lint                          # 프론트
 ```
 
-문서: [`docs/flay-ai/README.md`](docs/flay-ai/README.md) (overview · architecture · indexing-pipeline · chat-and-rag · api-reference · dev-guide · admin · diary · translate-api), 설계 명세 [`docs/flay-ai/AI_PLAN.md`](docs/flay-ai/AI_PLAN.md), 미해결 [`docs/flay-ai/TODO.md`](docs/flay-ai/TODO.md).
+문서: [`docs/flay-ai/README.md`](docs/flay-ai/README.md) (overview · architecture · indexing-pipeline · search-and-rag · api-reference · dev-guide · admin · diary · translate-api), 설계 명세 [`docs/flay-ai/AI_PLAN.md`](docs/flay-ai/AI_PLAN.md), 미해결 [`docs/flay-ai/TODO.md`](docs/flay-ai/TODO.md).
 
 ---
 

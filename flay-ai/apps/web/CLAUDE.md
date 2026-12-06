@@ -6,7 +6,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 
 | 경로 | 파일 | 내용 |
 | --- | --- | --- |
-| `/` | `src/app/page.tsx` | 채팅 (SSE 스트리밍) |
+| `/` | `src/app/page.tsx` | 검색 (SSE 스트리밍) |
 | `/image` | `src/app/image/page.tsx` | CLIP 텍스트/이미지 → 포스터 검색 |
 | `/face` | `src/app/face/page.tsx` | 얼굴 사진 → 배우 매칭 → 출연작 |
 | `/labels` | `src/app/labels/page.tsx` | 얼굴 클러스터 수동 라벨링 |
@@ -39,7 +39,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 ## API 연동
 
 - 백엔드 베이스 URL 은 `process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000"` 패턴을 따른다(기존 페이지 참고). 절대 URL 을 새로 하드코딩하지 말 것.
-- 채팅은 `POST /api/chat` SSE: `data:` 줄마다 JSON 1건, 이벤트 타입 `tool_call`/`tool_result`/`token`/`done`/`error`. 이 계약은 `packages/rag/router.py` 와 공유 — 한쪽만 바꾸지 말 것.
+- 검색은 `POST /api/search` SSE: `data:` 줄마다 JSON 1건, 이벤트 타입 `tool_call`/`tool_result`/`token`/`done`/`error`. 이 계약은 `packages/rag/router.py` 와 공유 — 한쪽만 바꾸지 말 것.
 - 검색 결과 카드는 `hit` 구조(opus, title(ko 우선), studio, release_date, kind, actresses[], poster_path, playable, score?). 포스터 이미지는 `GET /static/posters/{opus}`.
 - 관리자·잡 화면 갱신은 SSE push(`useEventStream.ts`) — `/dashboard` 는 초기·수동 전용.
 

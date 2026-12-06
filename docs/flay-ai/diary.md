@@ -271,7 +271,7 @@ LLM 페르소나/말투/사진묘사 지시는 **`diary_prompts.yaml`(repo 루�
 
 ## 설정 (config.yaml)
 
-- `models.diary_llm`: `huihui_ai/gemma-4-abliterated:12b` (영상 채팅 `llm` 과 분리. 대화·요약·태그 추출 모두 `think=False` 로 호출)
+- `models.diary_llm`: `huihui_ai/gemma-4-abliterated:12b` (영상 검색 `llm` 과 분리. 대화·요약·태그 추출 모두 `think=False` 로 호출)
 - `data.diary_dir` / `data.diary_assets`
 - `diary.entry_hours`(일기 한 편의 시간 창) / `diary.recall_top_k`
 

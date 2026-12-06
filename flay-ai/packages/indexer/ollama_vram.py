@@ -1,6 +1,6 @@
-"""Ollama 채팅 LLM 의 VRAM 적재/해제 — 인덱싱과 GPU 공존 조율.
+"""Ollama 검색 LLM 의 VRAM 적재/해제 — 인덱싱과 GPU 공존 조율.
 
-정책: 채팅 LLM(config.models.llm, 예: qwen)은 **상주시키지 않는다**. Ollama 기본
+정책: 검색 LLM(config.models.llm, 예: qwen)은 **상주시키지 않는다**. Ollama 기본
 keep_alive(5분 유휴 후 해제)를 따라 첫 사용 시 로드되고 안 쓰면 자동 하차한다 →
 영상 시청 등 다른 GPU 작업에 VRAM 을 양보. 단 GPU 를 크게 쓰는 인덱싱 단계
 (embed/embed-clip/extract-faces/ocr-posters/caption-posters) 진입 시 적재된 Ollama
@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 
 def resident_models() -> list[str]:
-    """상주시킬 채팅 모델 목록. config.models.resident_llm(문자열|리스트) 우선, 없으면 models.llm."""
+    """상주시킬 검색 모델 목록. config.models.resident_llm(문자열|리스트) 우선, 없으면 models.llm."""
     m = load_config().get("models", {})
     r = m.get("resident_llm") or m.get("llm")
     if not r:
@@ -42,7 +42,7 @@ def _set_keep_alive(model: str, keep_alive: int) -> None:
 
 
 def unload_resident_llm() -> None:
-    """상주 채팅 모델을 VRAM 에서 내림(인덱싱 VRAM 확보). best-effort."""
+    """상주 검색 모델을 VRAM 에서 내림(인덱싱 VRAM 확보). best-effort."""
     for m in resident_models():
         log.info("VRAM 양보: 상주 LLM 언로드 %s", m)
         _set_keep_alive(m, 0)
@@ -51,7 +51,7 @@ def unload_resident_llm() -> None:
 def unload_all_models() -> None:
     """현재 Ollama 에 적재된 **모든** 모델을 VRAM 에서 내림(인덱싱 VRAM 최대 확보).
 
-    OLLAMA_KEEP_ALIVE=-1 전역 설정 시 채팅 qwen 뿐 아니라 caption 의 비전 모델도
+    OLLAMA_KEEP_ALIVE=-1 전역 설정 시 검색 qwen 뿐 아니라 caption 의 비전 모델도
     영구 상주하므로, GPU 중량 단계 진입 전 전부 비운다. best-effort.
     """
     cfg = load_config()
@@ -72,7 +72,7 @@ def unload_all_models() -> None:
 
 
 def warm_resident_llm() -> None:
-    """상주 채팅 모델을 keep_alive=-1 로 다시 적재. best-effort."""
+    """상주 검색 모델을 keep_alive=-1 로 다시 적재. best-effort."""
     for m in resident_models():
         log.info("상주 LLM 재워밍 %s", m)
         _set_keep_alive(m, -1)

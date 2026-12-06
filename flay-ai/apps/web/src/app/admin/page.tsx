@@ -1347,7 +1347,7 @@ export default function AdminPage() {
 
   return (
     <main className="flex-1 flex flex-col w-full min-h-0">
-      {/* 상단 고정 헤더 (채팅과 동일한 공용 헤더) */}
+      {/* 상단 고정 헤더 (검색과 동일한 공용 헤더) */}
       <AppHeader
         active="admin"
         actions={

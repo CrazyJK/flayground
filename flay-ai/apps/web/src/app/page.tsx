@@ -6,15 +6,15 @@ import examples from "./examples.json";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const LIMIT_OPTIONS = [5, 10, 20, 30, 50];
-const LIMIT_STORAGE_KEY = "flayai-chat-limit";
+const LIMIT_STORAGE_KEY = "flayai-search-limit";
 // instance(지금 볼 수 있는) / archive(보관) 필터. "" = 전체
 const KIND_OPTIONS = [
   { value: "", label: "전체" },
   { value: "instance", label: "instance" },
   { value: "archive", label: "archive" },
 ] as const;
-const KIND_STORAGE_KEY = "flayai-chat-kind";
-const RECENT_STORAGE_KEY = "flayai-chat-recent";
+const KIND_STORAGE_KEY = "flayai-search-kind";
+const RECENT_STORAGE_KEY = "flayai-search-recent";
 // 첫 화면 제안: examples.json + 최근 질의를 합쳐 최대 9개 (json 우선)
 const MAX_SUGGESTIONS = 9;
 
@@ -422,7 +422,7 @@ function AssistantBlock({ msg }: { msg: Message }) {
   );
 }
 
-export default function ChatPage() {
+export default function SearchPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -499,7 +499,7 @@ export default function ChatPage() {
       const ac = new AbortController();
       abortRef.current = ac;
       try {
-        const r = await fetch(`${API_BASE}/api/chat`, {
+        const r = await fetch(`${API_BASE}/api/search`, {
           method: "POST",
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({ query, limit, kind: kind || undefined }),
@@ -852,7 +852,7 @@ export default function ChatPage() {
 
   return (
     <main className="flex-1 flex flex-col w-full min-h-0">
-      <AppHeader active="chat" />
+      <AppHeader active="search" />
 
       {empty ? (
         // 첫 로딩: 구글처럼 입력창을 화면 중앙에 크고 밝게 배치

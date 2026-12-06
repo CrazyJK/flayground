@@ -8,7 +8,7 @@ import { useEffect, useRef } from "react";
  * - url 이 null 이면 연결하지 않는다(조건부 구독·종료 상태에서 close 용).
  *   EventSource 는 서버가 스트림을 닫아도 자동 재연결하므로, 종료 이벤트를 받으면
  *   호출부가 url 을 null 로 바꿔 닫는 것이 재연결 루프의 1차 방어다.
- * - 서버 프레임은 "data: <JSON>" 한 줄, 타입은 JSON 안 type 필드(기존 채팅 SSE 컨벤션).
+ * - 서버 프레임은 "data: <JSON>" 한 줄, 타입은 JSON 안 type 필드(기존 검색 SSE 컨벤션).
  *   하트비트 코멘트(": ping")는 브라우저가 자동 무시한다.
  * - 재연결은 EventSource 네이티브에 위임(서버 다운 → 복구 시 자동 재구독).
  * - 탭이 숨겨지면 연결을 닫아 서버 샘플러를 쉬게 하고(구독자 0 이면 수집 정지),

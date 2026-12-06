@@ -1,7 +1,7 @@
 """VLM(비전언어모델) 포스터 캡션 -> posters.caption + Qdrant poster_caption.
 
 비전 모델이 커버(포스터) 오른쪽 절반을 보고 한국어 '검색용 장면 설명'을 생성한다. 결과는 두 곳에 쓰인다:
-- SQLite posters.caption -> embed_text 의 [장면] 블록으로 videos 임베딩에 합류(채팅 검색).
+- SQLite posters.caption -> embed_text 의 [장면] 블록으로 videos 임베딩에 합류(검색).
 - Qdrant poster_caption -> bge-m3 임베딩(이미지 화면 텍스트->포스터 CLIP+캡션 하이브리드 검색).
 
 - 모델: config.models.vision (예: huihui_ai/qwen3.5-abliterated:9b). Ollama /api/chat.

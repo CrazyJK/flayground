@@ -161,7 +161,7 @@ localhost-only + 자체 TLS, `packages/settings`(config 로더), SQLite(WAL)·`d
 | 모니터 4개 데스크톱 | ~0.5–1.5GB | 상시 |
 | 영상 시청(디코딩·브라우저) | ~0.5–2GB | 사용자 행동에 따라 변동 |
 | flayAI 인덱싱 GPU 단계 | 수 GB | **안정화와 동시 금지**(상호배제) |
-| Ollama 채팅 LLM(qwen 7B) | ~5–6GB | 유휴 5분 후 해제. GPU 단계 진입 시 `unload_all_models()` 로 비움 |
+| Ollama 검색 LLM(qwen 7B) | ~5–6GB | 유휴 5분 후 해제. GPU 단계 진입 시 `unload_all_models()` 로 비움 |
 | **RAFT(raft_large)** | **추정 ~2–4GB** | **배경 모드 한정.** 저해상도(긴 변 512–720)에서 추정 → VRAM·속도 절감 |
 | **세그멘테이션(YOLO11-seg)** | **추정 ~1–2GB** | SAM2 선택 시 ~4–6GB+ (메모리 뱅크가 클립 길이에 비례 증가) |
 

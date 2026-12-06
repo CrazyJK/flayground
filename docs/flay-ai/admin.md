@@ -121,7 +121,7 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
 
 ### SSE 이벤트 형식
 
-프레임은 채팅 SSE 와 동일한 `data: <JSON>\n\n` (타입은 JSON 안 `type` 필드), 유휴 시 15초 간격 코멘트 하트비트(`: ping`):
+프레임은 검색 SSE 와 동일한 `data: <JSON>\n\n` (타입은 JSON 안 `type` 필드), 유휴 시 15초 간격 코멘트 하트비트(`: ping`):
 
 ```json
 { "type": "monitor",  "ts": 1786100000.0, "system": { "cpu_percent": 12.3, "...": "..." } }

@@ -226,7 +226,7 @@ nori 형태소 + 한국어 리랭커 + **HWP/HWPX 파싱** + 사번·직급·부
 |--------|------|--------------------|
 | OS | Ubuntu Server LTS · RHEL/Rocky | **Ubuntu Server LTS** (드라이버/생태계, 사내 표준 우선) `[TBD]` |
 | LLM 서빙 | **vLLM** · TGI · Ollama | **vLLM** — continuous batching 으로 동시 요청 처리량 높음, OpenAI 호환 API |
-| 채팅 LLM | Qwen2.5-Instruct(7B/14B/32B) · EXAONE · Llama 등 | 한국어 강한 **정식 instruct 모델**, 크기는 GPU 예산에 맞춰 §11 |
+| 검색 LLM | Qwen2.5-Instruct(7B/14B/32B) · EXAONE · Llama 등 | 한국어 강한 **정식 instruct 모델**, 크기는 GPU 예산에 맞춰 §11 |
 | 임베딩 | bge-m3 등 다국어 모델 + 전용 임베딩 서버(예: TEI) | **bge-m3**(다국어·한국어 강함) + 고처리량 임베딩 서버 |
 | 리랭커 | bge-reranker-v2-m3 등 cross-encoder | **추가** — 정확도 향상, RAG 표준 |
 | 벡터 DB | Qdrant · Milvus · pgvector · OpenSearch kNN | **Qdrant**(운영 쉬움·복제·페이로드 필터) 또는 데이터가 PG 중심이면 **pgvector** |

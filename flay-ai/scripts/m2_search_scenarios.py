@@ -1,4 +1,4 @@
-"""M2 acceptance: 7 chat scenarios via /api/chat (SSE)."""
+"""M2 acceptance: 7 search scenarios via /api/search (SSE)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ SCENARIOS = [
 ]
 
 
-def stream_chat(query: str) -> tuple[float, dict]:
+def stream_search(query: str) -> tuple[float, dict]:
     """Returns (first_token_sec, summary_dict)."""
     t0 = time.time()
     first_token_t: float | None = None
@@ -33,7 +33,7 @@ def stream_chat(query: str) -> tuple[float, dict]:
     err: str | None = None
 
     try:
-        with httpx.stream("POST", f"{BASE}/api/chat", json={"query": query}, timeout=120.0) as r:
+        with httpx.stream("POST", f"{BASE}/api/search", json={"query": query}, timeout=120.0) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if not line:
@@ -89,7 +89,7 @@ def main() -> int:
     rows = []
     for q in SCENARIOS:
         print(f"\n>>> {q}")
-        ftt, summary = stream_chat(q)
+        ftt, summary = stream_search(q)
         rows.append({"query": q, "ftt": ftt, **summary})
         print(json.dumps(summary, ensure_ascii=False, indent=2))
 

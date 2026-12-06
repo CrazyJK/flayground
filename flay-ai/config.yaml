@@ -50,10 +50,10 @@ data:
 models:
   llm:            "huihui_ai/qwen2.5-abliterate:7b"
   # 일기형 대화(일상 챗)·요약·태그 추출 전용 LLM. Gemma 4 12B 의 무검열(abliterated) 판 — 생각 단계는 끄고 호출.
-  # 영상 검색 채팅(llm)과 분리 — 페르소나(수동적 경청자)와 도구셋이 전혀 다름.
+  # 영상 검색(llm)과 분리 — 페르소나(수동적 경청자)와 도구셋이 전혀 다름.
   diary_llm:      "huihui_ai/gemma-4-abliterated:12b"
   # 포스터 캡션·일기 이미지 묘사용 비전(VLM) 모델. think 를 끌 수 있는 무검열 모델 사용.
-  # 배치 캡션 전용 — 채팅엔 미사용. 교체 시 이 한 줄만 변경(파이프라인은 모델 비종속).
+  # 배치 캡션 전용 — 검색엔 미사용. 교체 시 이 한 줄만 변경(파이프라인은 모델 비종속).
   vision:         "huihui_ai/qwen3.5-abliterated:9b"
   embedding:      "BAAI/bge-m3"
   clip_model:     "ViT-L-14"
@@ -109,7 +109,7 @@ server:
     - "http://ai.kamoru.jk:3000"
     - "http://localhost:3000"
     - "https://localhost:3000"
-    - "https://flay.kamoru.jk"      # flay-web (page.flay-ai 채팅)
+    - "https://flay.kamoru.jk"      # flay-web (page.flay-ai 검색)
   # 업로드 제한
   upload_max_bytes: 10485760   # 10MB
   upload_allowed_extensions:

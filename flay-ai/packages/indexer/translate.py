@@ -6,7 +6,7 @@ AI_PLAN.md §6.1 [4], §7.4.
   nllb_only=True 면 NLLB 가 주 엔진
 - 결과 캐시: translations 테이블 (hash = sha1(model|src|tgt|text), model = 주 엔진 모델명)
 - 품질 필터: 결과/원문 길이 비율이 [translate_min_ratio, translate_max_ratio]
-  벗어나거나 반복·언어 오염이면 탈락. NLLB 결과가 탈락하면 채팅 LLM(models.llm) 폴백
+  벗어나거나 반복·언어 오염이면 탈락. NLLB 결과가 탈락하면 검색 LLM(models.llm) 폴백
 - title 통째로, desc 는 문장 단위 분할 -> 번역 -> 결합
 - run() : videos.title_ko / desc_ko 채움 + state.translate.completed 갱신
 """
@@ -152,7 +152,7 @@ def _llm_translate(text: str, target: str = "ko", model: str | None = None) -> s
     Args:
         text: 일본어 원문.
         target: 대상 언어 코드("ko" | "en").
-        model: Ollama 모델명. None 이면 채팅 LLM(config.models.llm).
+        model: Ollama 모델명. None 이면 검색 LLM(config.models.llm).
 
     Returns:
         번역문. 호출 실패·빈 응답·오염 감지 시 None.
@@ -238,7 +238,7 @@ def translate_text(
     sentencewise: bool = False,
     nllb_only: bool = False,
 ) -> str:
-    """캐시 -> 번역 LLM -> (실패·검증 탈락 시) NLLB -> (필요시) 채팅 LLM 폴백.
+    """캐시 -> 번역 LLM -> (실패·검증 탈락 시) NLLB -> (필요시) 검색 LLM 폴백.
 
     Args:
         conn: SQLite 연결(translations 캐시 읽기/쓰기).

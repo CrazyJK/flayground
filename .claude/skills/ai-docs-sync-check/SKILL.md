@@ -19,7 +19,7 @@ description: 'flay-ai 문서 ↔ 구현 동기화 점검. Use when: docs/flay-ai
 | OCR/임베딩/번역/캡션 모델 | `config.yaml.models`, `packages/indexer/*.py` import | architecture, indexing-pipeline |
 | 의존성 | `pyproject.toml` / `uv.lock` vs 실제 import | 미선언/미사용 패키지 |
 | CLI 커맨드 | `packages/indexer/cli.py`, admin `ALLOWED_JOBS` | indexing-pipeline, admin |
-| RAG 도구 | `packages/rag/tools.py` `TOOL_DISPATCH` | chat-and-rag, overview |
+| RAG 도구 | `packages/rag/tools.py` `TOOL_DISPATCH` | search-and-rag, overview |
 | API 엔드포인트 | `apps/api/main.py` + routers | api-reference, admin |
 | 스크립트 경로 | `bin/ai/*`, `bin/backup/*` 실제 파일 | dev-guide, README 의 명령 |
 | 상대 링크 | 실제 파일 위치 | docs 내부 링크(`docs/flay-ai/` ↔ `flay-ai/` ↔ `bin/`) |

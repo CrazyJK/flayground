@@ -59,7 +59,7 @@ flayground/
     ├── design/  references.md  private-memo.md(gitignore)
     ├── flay-web/             # FlayPIP.md, TODO.md, plans/{codef,financial.note,web-push,dashboard,adaptiveBitrateStreaming}
     ├── flay-mcp/             # (필요 시 생성)
-    └── flay-ai/              # flayAI 문서 전체 (README, TODO, indexing-pipeline, chat-and-rag, admin, api-reference, dev-guide, …)
+    └── flay-ai/              # flayAI 문서 전체 (README, TODO, indexing-pipeline, search-and-rag, admin, api-reference, dev-guide, …)
 ```
 
 **분류 기준**: 실행 스크립트(`.bat/.ps1/.sh`)는 `bin/`, 문서(`.md`)는 `docs/`. 단 `flay-ai/scripts/*.py` 는 `packages` 를 import 하는 개발용 진단 스크립트라 `flay-ai/` 안에 남긴다(파이썬 cwd 전제).

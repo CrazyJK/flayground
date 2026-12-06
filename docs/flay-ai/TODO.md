@@ -76,18 +76,18 @@
 
 ---
 
-## ✅ 완료 (3차 처리, 2026-05-23) — 채팅 LLM 평가 + RAG 단순화 + 의존성 정리(A5)
+## ✅ 완료 (3차 처리, 2026-05-23) — 검색 LLM 평가 + RAG 단순화 + 의존성 정리(A5)
 
-Ollama 가 구동되어 채팅 LLM 후보를 실측 비교했다. 결론과 근거:
+Ollama 가 구동되어 검색 LLM 후보를 실측 비교했다. 결론과 근거:
 
-- **채팅 모델 = `qwen2.5-abliterate:7b` 확정.** 12GB VRAM + 앱이 GPU ~3.7GB 점유 → LLM 은 ~5GB 이하(≈7~8B Q4)라야 100% GPU 로 들어감.
+- **검색 모델 = `qwen2.5-abliterate:7b` 확정.** 12GB VRAM + 앱이 GPU ~3.7GB 점유 → LLM 은 ~5GB 이하(≈7~8B Q4)라야 100% GPU 로 들어감.
   - 14b(9GB): 26% CPU 오프로드 + 콜드 로드 시 CUDA init 간헐 실패 → 부적합.
-  - qwen3-vl:8b: thinking 을 끌 수 없어(`think:false`·`/no_think` 무시) 도구호출 ~37초 → 채팅·캡션 모두 부적합.
+  - qwen3-vl:8b: thinking 을 끌 수 없어(`think:false`·`/no_think` 무시) 도구호출 ~37초 → 검색·캡션 모두 부적합.
   - EXAONE 3.5 7.8B(한국어 네이티브): Ollama tools API 미지원(400) + tool 결과를 못 읽어 환각 → RAG 부적합.
 - **RAG 단순화(refactor `3c914fc`):** 2차 LLM 답변 생성을 제거하고 코드 요약(`_summarize_results`)으로 대체. 사용자 목적은 opus 결과(카드)이고 묘사 문장은 불필요. 7B 의 중국어 드리프트 방어 로직 일체 제거. `_extract_meta` 가 min_rank/kind/playable 까지 코드 추출 → 응답 LLM 1회로 단축(워밍 후 1~2초).
 - **포스터 캡션 기능 구현(`1d0f36b`):** VLM 이 포스터 → 한국어 장면설명/태그 → `posters.caption` → embed_text `[장면]` 블록으로 videos 임베딩에 합류(시각 검색 강화). 모델 = `gemma-4-abliterated:e4b` (gemma 계열은 `think:false` 가 먹혀 ~1초/장; qwen2.5-vl 은 비전 인코더가 느려 27~79초/장이라 탈락). 전체 배치 후 `embed` 재실행 필요. 상세 [`indexing-pipeline.md`](indexing-pipeline.md) §11.
 - **개인문서 M5(향후):** `gemma4`(검열 거부 불요 영역 + 128K 멀티모달).
-- **미사용 모델 정리:** `qwen2.5-vl-abliterated:7b`(캡션 느림) · `qwen3-vl-abliterated:8b`(thinking) · `qwen2.5-abliterate:14b`(채팅 7b 확정 + 설명문 제거로 불필요) 삭제. 캡션 경량 대안 `gemma-4-abliterated:e2b` 는 백업 유지.
+- **미사용 모델 정리:** `qwen2.5-vl-abliterated:7b`(캡션 느림) · `qwen3-vl-abliterated:8b`(thinking) · `qwen2.5-abliterate:14b`(검색 7b 확정 + 설명문 제거로 불필요) 삭제. 캡션 경량 대안 `gemma-4-abliterated:e2b` 는 백업 유지.
 - **A5 — scikit-learn 직접 의존성 제거:** 코드 어디서도 `sklearn` 직접 import 없음(얼굴 클러스터링은 numpy+torch 자작). 단 `insightface`·`sentence-transformers` 가 transitive 로 요구하므로 [`pyproject.toml`](../../flay-ai/pyproject.toml) 의 **직접 선언만** 제거 → `uv lock` 재생성. 설치물 불변(scikit-learn 은 transitive 로 잔류), lock diff 는 flayai 의 requires-dist/dependencies 2줄만 정리, `uv lock --check` 통과(142 packages).
 
 ---

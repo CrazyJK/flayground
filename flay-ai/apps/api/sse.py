@@ -1,6 +1,6 @@
 """공용 SSE(Server-Sent Events) 유틸.
 
-프레임 컨벤션은 기존 채팅 SSE(main.py POST /api/chat)와 동일:
+프레임 컨벤션은 기존 검색 SSE(main.py POST /api/search)와 동일:
   - "data: <JSON>\\n\\n" 한 줄, 이벤트 타입은 JSON 안 "type" 필드
   - event:/id:/retry: 필드는 쓰지 않는다
 하트비트는 SSE 코멘트 프레임(": ping\\n\\n") — EventSource 가 자동 무시하므로

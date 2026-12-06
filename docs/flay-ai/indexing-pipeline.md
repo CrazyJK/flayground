@@ -66,7 +66,7 @@
 ### 5. `translate` — JP → KO 번역 (M2)
 
 - 주 엔진: `config.yaml.models.translator_llm` (Ollama LLM, 생각 단계는 끄고 호출).
-- 폴백: LLM 호출 실패·오염·길이 비율 필터(0.30 ~ 3.00) 탈락 시 NLLB(`facebook/nllb-200-distilled-600M`, `jpn_Jpan` → `kor_Hang`). NLLB 결과도 탈락하면 채팅 LLM(`models.llm`) 재번역.
+- 폴백: LLM 호출 실패·오염·길이 비율 필터(0.30 ~ 3.00) 탈락 시 NLLB(`facebook/nllb-200-distilled-600M`, `jpn_Jpan` → `kor_Hang`). NLLB 결과도 탈락하면 검색 LLM(`models.llm`) 재번역.
 - 이미 번역된 영상(`title_ko`/`desc_ko` 가 있는 행)은 건너뛴다. 다시 번역하려면 `--force`.
 - 결과: `videos.title_ko`, `videos.desc_ko`. 결과 사본은 `translations` 테이블에 캐싱.
 
@@ -128,7 +128,7 @@
   - SQLite `posters.caption` (실패/빈 결과도 빈 문자열로 저장 → 재시도 방지).
   - Qdrant `poster_caption` (bge-m3 임베딩) — 이미지 화면 텍스트→포스터 하이브리드 검색용. (생성과 동시에 인라인 임베딩)
 - **검색 반영**:
-  - **채팅**: 캡션은 이후 `embed` 단계에서 videos 임베딩 문서의 `[장면]` 블록으로 합류 → "해변/교실/야외/분위기" 시각 질의를 잡게 됨. **caption-posters 후 `embed` 재실행 필요.**
+  - **검색**: 캡션은 이후 `embed` 단계에서 videos 임베딩 문서의 `[장면]` 블록으로 합류 → "해변/교실/야외/분위기" 시각 질의를 잡게 됨. **caption-posters 후 `embed` 재실행 필요.**
   - **이미지 화면(텍스트→포스터)**: `poster_caption` 컬렉션은 즉시 사용됨 — `/api/image/search/text` 가 CLIP(`posters_clip`) + 캡션(`poster_caption`)을 RRF 로 결합. CLIP 의 약한 한국어를 bge-m3 캡션이 보완.
 - 성능: 장당 평균 약 1.9초(워밍 후, GPU) → 20K 포스터 약 11시간. 야간/백그라운드용. 증분(이미 캡션된 것 skip, `--force` 로 전체).
 

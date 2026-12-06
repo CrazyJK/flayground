@@ -5,11 +5,11 @@
     python eval/run_eval.py -v           # verbose (실패 사유 출력)
     python eval/run_eval.py --id ocr-001
     python eval/run_eval.py --tag quality
-    python eval/run_eval.py --local      # API 대신 작업 트리 코드(route_chat)를 이 프로세스에서 실행
+    python eval/run_eval.py --local      # API 대신 작업 트리 코드(route_search)를 이 프로세스에서 실행
                                          # — 서버 재시작 없이 검색 코드 변경 전후를 비교할 때
     python eval/run_eval.py --from-log 20  # query_log 에서 완화·0건 질문 20개(골든셋 추가 후보)
 
-각 케이스는 chat API(/api/chat) SSE 호출 후 tool_result.items 를 hits 로 모은다.
+각 케이스는 검색 API(/api/search) SSE 호출 후 tool_result.items 를 hits 로 모은다.
 케이스의 limit/kind 는 요청에 그대로 실린다(없으면 API 기본값).
 ocr_search=true 케이스는 /api/search/poster-ocr 호출.
 face_search 케이스는 이미지 존재 여부 확인 후 /api/search/face 호출 (없으면 skip).
@@ -58,31 +58,31 @@ def _collect(ev: dict, hits: list[dict], calls: list[dict]) -> None:
         hits.extend(it for it in items if isinstance(it, dict) and "opus" in it)
 
 
-def _chat_local(query: str, body: dict) -> tuple[list[dict], list[dict]]:
-    """--local: 작업 트리의 route_chat 을 이 프로세스에서 실행(서버 재시작 없이 코드 변경 평가)."""
+def _search_local(query: str, body: dict) -> tuple[list[dict], list[dict]]:
+    """--local: 작업 트리의 route_search 를 이 프로세스에서 실행(서버 재시작 없이 코드 변경 평가)."""
     import asyncio
 
     sys.path.insert(0, str(ROOT))
-    from packages.rag.router import route_chat
+    from packages.rag.router import route_search
 
     hits: list[dict] = []
     calls: list[dict] = []
 
     async def run() -> None:
-        async for ev in route_chat(query, limit=body.get("limit", 10), kind=body.get("kind")):
+        async for ev in route_search(query, limit=body.get("limit", 10), kind=body.get("kind")):
             _collect(ev, hits, calls)
 
     asyncio.run(run())
     return hits, calls
 
 
-def _chat_hits(query: str, body: dict, timeout: float = 120.0) -> tuple[list[dict], list[dict]]:
-    """POST /api/chat (SSE) → (모든 tool_result.items 합본, search_videos 호출 [{args, n}])."""
+def _search_hits(query: str, body: dict, timeout: float = 120.0) -> tuple[list[dict], list[dict]]:
+    """POST /api/search (SSE) → (모든 tool_result.items 합본, search_videos 호출 [{args, n}])."""
     hits: list[dict] = []
     calls: list[dict] = []
     try:
         with httpx.stream(
-            "POST", f"{BASE}/api/chat", json={"query": query, **body}, timeout=timeout, verify=False
+            "POST", f"{BASE}/api/search", json={"query": query, **body}, timeout=timeout, verify=False
         ) as r:
             r.raise_for_status()
             for line in r.iter_lines():
@@ -94,7 +94,7 @@ def _chat_hits(query: str, body: dict, timeout: float = 120.0) -> tuple[list[dic
                     continue
                 _collect(ev, hits, calls)
     except Exception as e:
-        log.warning("chat call failed: %s", e)
+        log.warning("search call failed: %s", e)
     return hits, calls
 
 
@@ -154,7 +154,7 @@ def _check(
     all_results: dict[str, list[dict]],
     calls: list[dict] | None = None,
 ) -> list[str]:
-    """반환: 실패 사유 리스트 (빈 리스트 = 통과). calls = search_videos 호출 [{args, n}](chat 케이스)."""
+    """반환: 실패 사유 리스트 (빈 리스트 = 통과). calls = search_videos 호출 [{args, n}](검색 케이스)."""
     fails: list[str] = []
     calls = calls or []
     tags = _applied_tags(calls[0]["args"]) if calls else []
@@ -217,7 +217,7 @@ def main() -> int:
     ap.add_argument("--id", help="단일 케이스 id 실행")
     ap.add_argument("--tag", help="id prefix 필터 (예: actress, ocr)")
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--local", action="store_true", help="API 대신 작업 트리 route_chat 을 직접 실행")
+    ap.add_argument("--local", action="store_true", help="API 대신 작업 트리 route_search 를 직접 실행")
     ap.add_argument("--from-log", type=int, metavar="N", help="query_log 에서 골든셋 후보 N 개 보기")
     args = ap.parse_args()
     if args.from_log:
@@ -266,7 +266,7 @@ def main() -> int:
             hits = _ocr_hits(query)
         else:
             body = {k: c[k] for k in ("limit", "kind") if k in c}
-            hits, calls = _chat_local(query, body) if args.local else _chat_hits(query, body)
+            hits, calls = _search_local(query, body) if args.local else _search_hits(query, body)
         elapsed = round(time.time() - t0, 2)
 
         all_results[cid] = hits
@@ -326,7 +326,7 @@ def main() -> int:
 
 
 def _from_log(n: int) -> int:
-    """query_log(API 의 채팅 기록)에서 0건 완화가 일어났거나 0건으로 끝난 최근 질문 → 골든셋 추가 후보."""
+    """query_log(API 의 검색 기록)에서 0건 완화가 일어났거나 0건으로 끝난 최근 질문 → 골든셋 추가 후보."""
     sys.path.insert(0, str(ROOT))
     from packages.indexer.db import connect
 
@@ -352,7 +352,7 @@ def _from_log(n: int) -> int:
         if shown >= n:
             break
     if not shown:
-        print("(해당 질문 없음 — query_log 는 API 의 /api/chat 요청마다 쌓인다)")
+        print("(해당 질문 없음 — query_log 는 API 의 /api/search 요청마다 쌓인다)")
     return 0
 
 

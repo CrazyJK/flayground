@@ -1,4 +1,4 @@
-# Chat & RAG — 사용자의 한 줄이 답으로 돌아오기까지
+# Search & RAG — 사용자의 한 줄이 답으로 돌아오기까지
 
 ## 0. 사전 지식 (이미 안다면 스킵)
 
@@ -44,10 +44,10 @@ flayAI 는 이 모든 걸 한다.
 ```
 User: "회사 배경의 일상 영상"
    │
-   ▼ POST /api/chat (SSE)
+   ▼ POST /api/search (SSE)
 ┌──────────────────────────────────────────────────┐
-│ apps/api/main.py @app.post("/api/chat")          │
-│ → route_chat(messages)  (packages/rag/router.py) │
+│ apps/api/main.py @app.post("/api/search")        │
+│ → route_search(messages) (packages/rag/router.py)│
 └──────────────────────────────────────────────────┘
    │
    ▼ 1차 LLM 호출 (Ollama, stream=false, tools=[...])
@@ -88,7 +88,7 @@ User 화면: 카드(opus 결과) + 코드 요약 한 줄
 
 ## 2. SSE 이벤트 종류
 
-`/api/chat` 는 다음 4종을 흘려보낸다:
+`/api/search` 는 다음 4종을 흘려보낸다:
 
 | event type | 페이로드 | 의미 |
 |------------|----------|------|
@@ -100,7 +100,7 @@ User 화면: 카드(opus 결과) + 코드 요약 한 줄
 JS 클라이언트 코드 형태:
 
 ```ts
-const r = await fetch("/api/chat", { method: "POST", body: JSON.stringify({ query }) });
+const r = await fetch("/api/search", { method: "POST", body: JSON.stringify({ query }) });
 const reader = r.body!.getReader();
 const decoder = new TextDecoder();
 for (;;) {
@@ -201,7 +201,7 @@ RRF (Reciprocal Rank Fusion) = `Σ 1 / (k + rank_i)`. 점수 스케일이 다른
 
 ## 5. 이미지/얼굴 검색 흐름
 
-채팅(`/api/chat`) 이 아니라 **별도 엔드포인트**.
+자연어 검색(`/api/search`) 이 아니라 **별도 엔드포인트**.
 
 ### 이미지 한 장 → 비슷한 포스터 (`/api/image/search`)
 
@@ -234,7 +234,7 @@ GPU 12GB 한정이라 모두 동시 로드 불가. 정책:
 
 ## 7. 평가
 
-`eval/golden.yaml` 의 케이스를 `eval/run_eval.py` 가 채팅 API 로 자동 검증한다. 케이스 종류: 배우·키워드·의미·날짜·
+`eval/golden.yaml` 의 케이스를 `eval/run_eval.py` 가 검색 API 로 자동 검증한다. 케이스 종류: 배우·키워드·의미·날짜·
 사용 신호·kind·OCR·얼굴, 그리고 **검색 품질(`quality-*`)** — 태그 매칭(공백·별칭·의미)·포스터 캡션 일치·0건 완화처럼
 실제로 문제가 됐던 질문이다. 통과 기준: 정답률 ≥ 85%.
 
@@ -252,6 +252,6 @@ GPU 12GB 한정이라 모두 동시 로드 불가. 정책:
 검색 코드(`packages/rag/*`, `config.yaml ranking.*`)를 바꿀 때는 바꾸기 전과 후에 `--tag quality --local` 을 돌려 비교한다.
 결과는 `eval/results/{ts}.json`(gitignore).
 
-**질의 기록(`query_log`)**: API 는 채팅마다 질문·도구 호출과 인자·호출별 건수·지연·결과 수를 `query_log` 에 남긴다
+**질의 기록(`query_log`)**: API 는 검색마다 질문·도구 호출과 인자·호출별 건수·지연·결과 수를 `query_log` 에 남긴다
 (`apps/api/main.py _log_query`, 0건 완화가 일어나면 `search_videos` 가 두 번 — 첫 건수 0 — 기록된다).
 `--from-log N` 은 그중 완화가 일어났거나 0건으로 끝난 최근 질문을 보여 준다 — 골든셋에 추가할 질문을 실제 사용에서 고른다.

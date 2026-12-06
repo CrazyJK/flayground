@@ -7,7 +7,7 @@
 | 1 | [overview.md](overview.md) | 무엇을 만드는가, 왜 만드는가, 큰 그림 |
 | 2 | [architecture.md](architecture.md) | 컴포넌트 구조와 저장소 (SQLite / Qdrant / Ollama) |
 | 3 | [indexing-pipeline.md](indexing-pipeline.md) | 데이터 → 검색 가능한 인덱스로 만드는 단계 (M1~M5) |
-| 4 | [chat-and-rag.md](chat-and-rag.md) | "회사 배경 영상" 한 줄이 답으로 돌아오기까지 |
+| 4 | [search-and-rag.md](search-and-rag.md) | "회사 배경 영상" 한 줄이 답으로 돌아오기까지 |
 | 5 | [api-reference.md](api-reference.md) | REST 엔드포인트 목록 |
 | 6 | [dev-guide.md](dev-guide.md) | 로컬 실행, 자주 쓰는 명령 |
 | 7 | [admin.md](admin.md) | 관리자 모니터링 페이지 + 인덱서 작업 트리거 |
@@ -53,11 +53,11 @@
 ## 흐름 한 장 요약
 
 ```
-사용자가 채팅
+사용자가 검색
    ↓
 Next.js (SSE)
    ↓
-FastAPI /api/chat
+FastAPI /api/search
    ↓
 RAG 라우터 → Ollama LLM 에 "tool 써서 답해" 라고 요청
    ↓
@@ -70,4 +70,4 @@ SQLite + Qdrant 하이브리드 검색 (FTS5 + 벡터)
 SSE 로 토큰 단위 전송
 ```
 
-자세한 건 [chat-and-rag.md](chat-and-rag.md).
+자세한 건 [search-and-rag.md](search-and-rag.md).

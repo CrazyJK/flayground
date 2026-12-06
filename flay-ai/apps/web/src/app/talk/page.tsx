@@ -606,6 +606,13 @@ export default function TalkPage() {
       <AppHeader active="talk" />
       {/* 가로 화면은 3단 그리드(목록 | 대화창 900px | 빈 단) — 양쪽 단이 같은 폭이라 대화창이 화면 가운데에 온다 */}
       <div className="relative w-full flex-1 min-h-0 gap-4 px-4 py-4 portrait:flex portrait:justify-center landscape:grid landscape:grid-cols-[minmax(220px,1fr)_minmax(0,900px)_1fr] landscape:grid-rows-[minmax(0,1fr)]">
+        {/* 세로 화면에서 목록을 펼쳤을 때만 깔리는 투명 막 — 목록 밖을 누르면 닫는다 */}
+        {showList && (
+          <div
+            className="fixed inset-0 z-10 landscape:hidden"
+            onClick={() => setShowList(false)}
+          />
+        )}
         {/* 대화 목록 — 가로 화면: 왼쪽 끝 세로 단. 세로 화면: 접혀 있다가 머리줄 버튼으로 대화창 위에 펼친다 */}
         <aside
           className={`font-sans w-[220px] shrink-0 flex-col gap-2 min-h-0 landscape:flex ${
@@ -618,7 +625,7 @@ export default function TalkPage() {
             type="button"
             onClick={newSession}
             disabled={busy}
-            className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50 portrait:hidden"
+            className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50"
           >
             새 대화
           </button>
@@ -685,7 +692,7 @@ export default function TalkPage() {
         {/* 대화창 */}
         <section className="flex w-full max-w-[900px] min-w-0 min-h-0 flex-col rounded-[18px] border border-border">
           <div className="font-sans flex items-center gap-2 border-b border-border px-4 py-2">
-            {/* 세로 화면 전용: 접힌 대화 목록(현재 대화 제목 표시)과 새 대화 */}
+            {/* 세로 화면 전용: 접힌 대화 목록(현재 대화 제목 표시) — 새 대화는 펼친 목록 안에 있다 */}
             <button
               type="button"
               aria-expanded={showList}
@@ -693,14 +700,6 @@ export default function TalkPage() {
               className={`max-w-[240px] truncate landscape:hidden ${SUB_BTN}`}
             >
               ☰ {activeSession ? activeSession.title || "새 대화" : "대화 목록"}
-            </button>
-            <button
-              type="button"
-              onClick={newSession}
-              disabled={busy}
-              className={`landscape:hidden disabled:opacity-50 ${SUB_BTN}`}
-            >
-              새 대화
             </button>
             <button
               type="button"

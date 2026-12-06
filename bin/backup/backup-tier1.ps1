@@ -49,6 +49,7 @@ try {
     $Overrides = @(
         ".cert",
         "flay-ai\diary_prompts.yaml",
+        "flay-ai\talk_prompts.yaml",
         "flay-ai\subtitle_prompts.yaml",
         "flay-ai\.env",
         "flay-ai\apps\web\src\app\favicon.ico"

@@ -3,7 +3,14 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import AppHeader from "../_components/AppHeader";
 import { useEventStream } from "../_components/useEventStream";
-import { API_BASE, api, type SessionItem, type TalkMessage, type ViewMessage } from "./api";
+import {
+  API_BASE,
+  api,
+  assetSrc,
+  type SessionItem,
+  type TalkMessage,
+  type ViewMessage,
+} from "./api";
 import SettingsPanel from "./SettingsPanel";
 
 const STORAGE_KEY = "flayai-talk-session";
@@ -11,13 +18,39 @@ const SUB_BTN =
   "font-sans rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
 
 /** 서버 SSE 프레임(JSON)의 느슨한 타입 — `type` 으로 구분한다. */
-// 마지막 답 말풍선 안에 놓는 아이콘(24x24 stroke path) — 다시 답하기 = 회전 화살표, 이어 말하기 = 말풍선 더하기
+// 마지막 답 말풍선 옆에 놓는 아이콘(24x24 stroke path) — 다시 답하기 = 회전 화살표, 이어 말하기 = 말풍선 더하기
 const ICON_REGENERATE = ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"];
 const ICON_CONTINUE = [
   "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   "M12 7v6",
   "M9 10h6",
 ];
+
+// 입력 상자 아이콘 — 전송 = 종이비행기, 중지 = 네모
+const ICON_SEND = [
+  "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z",
+  "m21.854 2.147-10.94 10.939",
+];
+const ICON_STOP = ["M6 6h12v12H6z"];
+const ICON_ATTACH = [
+  "m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48",
+];
+
+// 한 메시지당 첨부 상한(백엔드 MAX_ATTACHMENTS, config.server 의 업로드 상한과 맞춘다)
+const MAX_ATTACHMENTS = 8;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+
+/** 답을 기다리는 동안 빈 말풍선에 보이는 진행 단계 */
+const PHASE_LABEL = {
+  uploading: "올리는 중…",
+  describing: "사진을 보는 중…",
+  summarizing: "기억을 정리하는 중…",
+};
+type Phase = keyof typeof PHASE_LABEL | "";
+
+/** 보내기 전 첨부 — preview 는 화면에만 쓰는 blob 주소 */
+type PendingFile = { file: File; kind: "image" | "video"; preview: string };
 
 // 말풍선 옆 시각(24시간)과 날짜 구분선 표기
 const TIME_FMT = new Intl.DateTimeFormat("ko-KR", {
@@ -114,15 +147,24 @@ VRAM ${usedGb.toFixed(1)}/${totalGb.toFixed(0)}GB`}
  * @param label 버튼 이름
  * @param paths 24x24 stroke 아이콘의 path 목록
  * @param onClick 클릭 콜백
+ * @param size 아이콘 한 변(px, 기본 16)
+ * @param disabled 비활성 여부
+ * @param accent true 면 일기 강조색으로 그린다(기본은 흐린 글자색)
  */
 function IconButton({
   label,
   paths,
   onClick,
+  size = 16,
+  disabled = false,
+  accent = false,
 }: {
   label: string;
   paths: string[];
   onClick: () => void;
+  size?: number;
+  disabled?: boolean;
+  accent?: boolean;
 }) {
   return (
     <button
@@ -130,11 +172,16 @@ function IconButton({
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="rounded-full p-1.5 text-muted-foreground transition-transform hover:text-foreground active:scale-95"
+      disabled={disabled}
+      className={`rounded-full p-1.5 transition-transform active:scale-95 disabled:opacity-30 ${
+        accent
+          ? "text-[var(--diary-accent)] hover:opacity-80"
+          : "text-muted-foreground hover:text-foreground"
+      }`}
     >
       <svg
-        width="16"
-        height="16"
+        width={size}
+        height={size}
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -165,17 +212,33 @@ export default function TalkPage() {
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [summarizing, setSummarizing] = useState(false);
+  const [phase, setPhase] = useState<Phase>("");
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  const [viewer, setViewer] = useState<string | null>(null); // 크게 보는 사진 주소
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [placeholder, setPlaceholder] = useState("");
 
-  // 새 메시지·토큰이 올 때마다 맨 아래로
+  // 입력창 안내 문구는 서버가 준다(talk_prompts.yaml 의 input_placeholder 로 바꿀 수 있다)
   useEffect(() => {
+    api<{ input_placeholder?: string }>("/api/talk/profile")
+      .then((p) => setPlaceholder(p.input_placeholder ?? ""))
+      .catch(() => {});
+  }, []);
+  const [dragging, setDragging] = useState(false); // 파일을 화면 위로 끌고 있는 중인지
+  const dragDepth = useRef(0); // 자식 요소를 드나들 때마다 오는 dragenter/leave 를 세어 깜빡임을 막는다
+
+  /** 대화창을 맨 아래로 내린다. */
+  function toBottom() {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, summarizing]);
+  }
+
+  // 새 메시지·토큰이 올 때마다 맨 아래로
+  useEffect(toBottom, [messages, phase]);
 
   /** 대화 하나를 열어 메시지·요약을 불러오고 마지막으로 연 대화로 기억한다. */
   async function openSession(id: number) {
@@ -288,10 +351,10 @@ export default function TalkPage() {
     const patch = (id: ViewMessage["id"], fn: (m: ViewMessage) => ViewMessage) =>
       setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
     const handle = (ev: StreamEvent) => {
-      if (ev.type === "status" && ev.state === "summarizing") {
-        setSummarizing(true);
+      if (ev.type === "status" && (ev.state === "describing" || ev.state === "summarizing")) {
+        setPhase(ev.state);
       } else if (ev.type === "token") {
-        setSummarizing(false);
+        setPhase("");
         patch(asstId, (m) => ({ ...m, content: m.content + (ev.text ?? "") }));
       } else if (ev.type === "done" && typeof ev.message === "object") {
         const done = ev.message;
@@ -340,7 +403,7 @@ export default function TalkPage() {
       if (!ac.signal.aborted) setError(`응답을 받지 못했습니다: ${(e as Error).message}`);
     } finally {
       abortRef.current = null;
-      setSummarizing(false);
+      setPhase("");
       // 내용이 비어 남은 챗봇 말풍선은 제거(오류·중지 시)
       setMessages((prev) => prev.filter((m) => !(m.id === asstId && m.content === "")));
       setBusy(false);
@@ -348,9 +411,33 @@ export default function TalkPage() {
     }
   }
 
+  /**
+   * 고른 파일 중 사진·동영상만 보낼 목록에 넣는다(크기·개수 상한 적용).
+   * @param files 파일 선택·붙여넣기·끌어다 놓기로 받은 파일들
+   */
+  function addFiles(files: File[]) {
+    const items: PendingFile[] = [];
+    for (const f of files) {
+      const kind = f.type.startsWith("image/")
+        ? "image"
+        : f.type.startsWith("video/")
+          ? "video"
+          : null;
+      if (!kind) continue;
+      const max = kind === "image" ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+      if (f.size > max) {
+        setError(`${f.name} 은(는) ${max / 1024 / 1024}MB 를 넘어 건너뜁니다.`);
+        continue;
+      }
+      items.push({ file: f, kind, preview: URL.createObjectURL(f) });
+    }
+    if (items.length) setPending((prev) => [...prev, ...items].slice(0, MAX_ATTACHMENTS));
+  }
+
   async function send() {
     const content = input.trim();
-    if (!content || busy) return;
+    const files = pending;
+    if ((!content && files.length === 0) || busy) return;
     setError("");
     let sid = activeId;
     if (sid === null) {
@@ -362,16 +449,48 @@ export default function TalkPage() {
       }
     }
     setInput("");
+    setPending([]);
     const stamp = Date.now();
     const userId = `u-${stamp}`;
     const asstId = `a-${stamp}`;
     const created_at = new Date(stamp).toISOString();
+    const previews = files.map((p) => ({ kind: p.kind, url: p.preview, caption: "" }));
     setMessages((prev) => [
       ...prev,
-      { id: userId, role: "user", content, created_at },
-      { id: asstId, role: "assistant", content: "", created_at },
+      { id: userId, role: "user", content, created_at, attachments: previews },
+      { id: asstId, role: "assistant", content: "", created_at, attachments: [] },
     ]);
-    await runStream(`/api/talk/sessions/${sid}/messages`, { content }, asstId, userId);
+    // 첨부는 먼저 하나씩 올려 서버 주소를 받는다
+    const attachments: string[] = [];
+    if (files.length) {
+      setBusy(true);
+      setPhase("uploading");
+      try {
+        for (const p of files) {
+          const fd = new FormData();
+          fd.append("file", p.file);
+          const r = await fetch(`${API_BASE}/api/talk/upload`, { method: "POST", body: fd });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `HTTP ${r.status}`);
+          attachments.push(j.url);
+        }
+      } catch (e) {
+        // 올리지 못하면 말풍선을 걷고 입력을 되돌린다
+        setMessages((prev) => prev.filter((m) => m.id !== userId && m.id !== asstId));
+        setInput(content);
+        setPending(files);
+        setPhase("");
+        setBusy(false);
+        setError(`첨부를 올리지 못했습니다: ${(e as Error).message}`);
+        return;
+      }
+    }
+    await runStream(
+      `/api/talk/sessions/${sid}/messages`,
+      { content, attachments },
+      asstId,
+      userId
+    );
   }
 
   async function regenerate() {
@@ -396,7 +515,13 @@ export default function TalkPage() {
     const asstId = `a-${stamp}`;
     setMessages((prev) => [
       ...prev,
-      { id: asstId, role: "assistant", content: "", created_at: new Date(stamp).toISOString() },
+      {
+        id: asstId,
+        role: "assistant",
+        content: "",
+        created_at: new Date(stamp).toISOString(),
+        attachments: [],
+      },
     ]);
     await runStream(`/api/talk/sessions/${activeId}/continue`, {}, asstId, null);
   }
@@ -405,7 +530,34 @@ export default function TalkPage() {
   const activeSession = sessions.find((s) => s.id === activeId);
 
   return (
-    <main className="flex-1 flex flex-col w-full min-h-0">
+    <main
+      className="flex-1 flex flex-col w-full min-h-0"
+      // 화면 어디에 놓아도 첨부된다. 파일을 끄는 동안에는 화면을 흐리게 덮어 알린다
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        dragDepth.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault(); // 파일 놓기 허용
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        addFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-40 bg-black/40 backdrop-blur-[3px]" />
+      )}
       <AppHeader active="talk" />
       {/* 가로 화면은 3단 그리드(목록 | 대화창 900px | 빈 단) — 양쪽 단이 같은 폭이라 대화창이 화면 가운데에 온다 */}
       <div className="relative w-full flex-1 min-h-0 gap-4 px-4 py-4 portrait:flex portrait:justify-center landscape:grid landscape:grid-cols-[minmax(220px,1fr)_minmax(0,900px)_1fr] landscape:grid-rows-[minmax(0,1fr)]">
@@ -526,7 +678,7 @@ export default function TalkPage() {
             <div className="flex flex-col gap-3">
               {messages.map((m, i) => {
                 const user = m.role === "user";
-                const pending = !user && m.content === "";
+                const waiting = !user && m.content === "";
                 // 날짜가 바뀌는 첫 메시지 위에 날짜 구분선을 넣는다
                 const at = new Date(m.created_at);
                 const day = DATE_FMT.format(at);
@@ -546,32 +698,64 @@ export default function TalkPage() {
                           user ? "bg-[var(--diary-accent-soft)]" : "bg-card"
                         }`}
                       >
-                        {pending ? (
+                        {/* 첨부 사진·동영상 — 묘사는 툴팁으로, 사진은 누르면 크게 본다 */}
+                        {m.attachments.length > 0 && (
+                          <div className="my-1 flex flex-wrap gap-2">
+                            {m.attachments.map((a, j) =>
+                              a.kind === "image" ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  key={j}
+                                  src={assetSrc(a.url)}
+                                  alt=""
+                                  title={a.caption || undefined}
+                                  onLoad={toBottom}
+                                  onClick={() => setViewer(assetSrc(a.url))}
+                                  className="max-h-60 max-w-full cursor-zoom-in rounded-[10px]"
+                                />
+                              ) : (
+                                <video
+                                  key={j}
+                                  src={assetSrc(a.url)}
+                                  controls
+                                  playsInline
+                                  title={a.caption || undefined}
+                                  onLoadedMetadata={toBottom}
+                                  className="max-h-60 max-w-full rounded-[10px]"
+                                />
+                              )
+                            )}
+                          </div>
+                        )}
+                        {waiting ? (
                           <span className="text-muted-foreground">
-                            {summarizing ? "기억을 정리하는 중…" : "…"}
+                            {phase ? PHASE_LABEL[phase] : "…"}
                           </span>
                         ) : (
                           m.content
                         )}
-                        {!user && m === lastMsg && !busy && m.content !== "" && (
-                          <div className="-mb-1 -mr-2 mt-1 flex justify-end">
-                            <IconButton
-                              label="다시 답하기"
-                              paths={ICON_REGENERATE}
-                              onClick={regenerate}
-                            />
-                            <IconButton
-                              label="이어 말하기"
-                              paths={ICON_CONTINUE}
-                              onClick={continueTalk}
-                            />
-                          </div>
-                        )}
                       </div>
-                      {!pending && (
-                        <span className="font-sans shrink-0 pb-0.5 text-[11px] text-muted-foreground">
-                          {TIME_FMT.format(at)}
-                        </span>
+                      {/* 말풍선 옆 세로 단 — 마지막 답이면 다시 답하기·이어 말하기 아이콘, 그 아래 시각 */}
+                      {!waiting && (
+                        <div className="font-sans flex shrink-0 flex-col items-center pb-0.5">
+                          {!user && m === lastMsg && !busy && (
+                            <>
+                              <IconButton
+                                label="다시 답하기"
+                                paths={ICON_REGENERATE}
+                                onClick={regenerate}
+                              />
+                              <IconButton
+                                label="이어 말하기"
+                                paths={ICON_CONTINUE}
+                                onClick={continueTalk}
+                              />
+                            </>
+                          )}
+                          <span className="text-[11px] text-muted-foreground">
+                            {TIME_FMT.format(at)}
+                          </span>
+                        </div>
                       )}
                     </div>
                   </Fragment>
@@ -581,42 +765,108 @@ export default function TalkPage() {
           </div>
 
           {error && <p className="font-sans px-4 pb-1 text-xs text-red-500">{error}</p>}
-          <div className="flex items-end gap-2 border-t border-border p-3">
-            <textarea
-              rows={2}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"
-              className="flex-1 resize-none rounded-[18px] border border-border bg-card px-4 py-2.5 text-lg leading-relaxed outline-none placeholder:text-muted-foreground focus:border-[var(--diary-accent)] focus:ring-4 focus:ring-[var(--diary-accent-soft)]"
-            />
-            {busy ? (
-              <button
-                type="button"
-                onClick={() => abortRef.current?.abort()}
-                className="font-sans rounded-full border border-border px-[22px] py-[11px] text-sm transition-transform active:scale-95"
-              >
-                중지
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={send}
-                disabled={!input.trim()}
-                className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50"
-              >
-                전송
-              </button>
+          <div className="flex flex-col gap-2 border-t border-border p-3">
+            {/* 보내기 전 첨부 미리보기 */}
+            {pending.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {pending.map((p, i) => (
+                  <div key={p.preview} className="relative">
+                    {p.kind === "image" ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={p.preview} alt="" className="h-16 w-16 rounded-[10px] object-cover" />
+                    ) : (
+                      <video src={p.preview} muted className="h-16 w-16 rounded-[10px] object-cover" />
+                    )}
+                    <button
+                      type="button"
+                      aria-label="첨부 빼기"
+                      onClick={() => setPending((prev) => prev.filter((_, k) => k !== i))}
+                      className="font-sans absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full border border-border bg-background text-xs leading-none text-muted-foreground hover:text-foreground"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
+            {/* 입력 상자 — 클립 | 입력(한 줄에서 시작해 줄 수만큼 늘어남) | 전송·중지 */}
+            <div className="flex items-end gap-1 rounded-[18px] border border-border bg-card px-2 py-1.5 focus-within:border-[var(--diary-accent)] focus-within:ring-4 focus-within:ring-[var(--diary-accent-soft)]">
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*,video/mp4,video/webm,video/quicktime"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  addFiles(Array.from(e.target.files ?? []));
+                  e.target.value = ""; // 같은 파일을 다시 고를 수 있게
+                }}
+              />
+              <IconButton
+                label="사진·동영상 첨부"
+                paths={ICON_ATTACH}
+                size={20}
+                onClick={() => fileRef.current?.click()}
+              />
+              <textarea
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  // 클립보드에 사진·동영상이 있으면 글 대신 첨부로 받는다
+                  const files = Array.from(e.clipboardData.files).filter(
+                    (f) => f.type.startsWith("image/") || f.type.startsWith("video/")
+                  );
+                  if (files.length) {
+                    e.preventDefault();
+                    addFiles(files);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+                placeholder={placeholder}
+                className="field-sizing-content max-h-[40vh] min-w-0 flex-1 resize-none bg-transparent px-1 py-0.5 text-lg leading-relaxed outline-none placeholder:text-muted-foreground"
+              />
+              {busy ? (
+                <IconButton
+                  label="중지"
+                  paths={ICON_STOP}
+                  size={20}
+                  onClick={() => abortRef.current?.abort()}
+                />
+              ) : (
+                <IconButton
+                  label="전송"
+                  paths={ICON_SEND}
+                  size={20}
+                  accent
+                  disabled={!input.trim() && pending.length === 0}
+                  onClick={send}
+                />
+              )}
+            </div>
           </div>
         </section>
       </div>
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
+      {/* 사진 크게 보기 — 아무 곳이나 누르면 닫힌다 */}
+      {viewer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setViewer(null)}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={viewer}
+            alt=""
+            className="max-h-[92vh] max-w-[94vw] rounded-lg object-contain"
+          />
+        </div>
+      )}
     </main>
   );
 }

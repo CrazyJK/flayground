@@ -11,14 +11,23 @@ type Person = PersonFields & {
   editing: boolean;
   saved: PersonFields | null;
 };
-type ProfileKey = "persona" | "me";
-type Profile = {
-  persona: string;
-  me: string;
+type ProfileKey = "persona" | "me" | "imagine" | "imagine_tail";
+type Profile = Record<ProfileKey, string> & {
   default_persona: string;
+  default_imagine: string;
+  default_imagine_tail: string;
   person_template: string;
   persons: { id: number | string; name: string; nickname: string; info: string }[];
 };
+type TabId = "persona" | "me" | "persons" | "imagine";
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: "persona", label: "성격·말투" },
+  { id: "me", label: "내 정보" },
+  { id: "persons", label: "인물" },
+  { id: "imagine", label: "상상" },
+];
+const EMPTY: Record<ProfileKey, string> = { persona: "", me: "", imagine: "", imagine_tail: "" };
 
 const FIELD =
   "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-[var(--diary-accent)] focus:ring-4 focus:ring-[var(--diary-accent-soft)]";
@@ -26,17 +35,20 @@ const SUB_BTN =
   "rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
 
 /**
- * 대화 설정 모달 — 챗봇 성격·말투, 내 정보, 인물 목록을 편집한다. 닫기는 × 버튼으로만 한다.
+ * 대화 설정 모달 — 탭으로 나눠 챗봇 성격·말투, 내 정보, 인물 목록, 상상 지시문을 편집한다. 닫기는 × 버튼으로만 한다.
  * @param onClose 닫기 콜백
  */
 export default function SettingsPanel({ onClose }: { onClose: () => void }) {
-  // 성격·말투와 내 정보: saved 는 서버에 저장된 값, draft 는 수정 중인 초안(null 이면 보기 모드)
-  const [saved, setSaved] = useState<Record<ProfileKey, string>>({ persona: "", me: "" });
+  const [tab, setTab] = useState<TabId>("persona");
+  // 프로필 칸: saved 는 서버에 저장된 값, draft 는 수정 중인 초안(null 이면 보기 모드), defaults 는 비워 뒀을 때 쓰이는 기본값
+  const [saved, setSaved] = useState<Record<ProfileKey, string>>(EMPTY);
   const [draft, setDraft] = useState<Record<ProfileKey, string | null>>({
     persona: null,
     me: null,
+    imagine: null,
+    imagine_tail: null,
   });
-  const [defaultPersona, setDefaultPersona] = useState("");
+  const [defaults, setDefaults] = useState<Record<ProfileKey, string>>(EMPTY);
   const [personTemplate, setPersonTemplate] = useState("");
   const [persons, setPersons] = useState<Person[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -46,8 +58,18 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     api<Profile>("/api/talk/profile")
       .then((p) => {
-        setSaved({ persona: p.persona ?? "", me: p.me ?? "" });
-        setDefaultPersona(p.default_persona ?? "");
+        setSaved({
+          persona: p.persona ?? "",
+          me: p.me ?? "",
+          imagine: p.imagine ?? "",
+          imagine_tail: p.imagine_tail ?? "",
+        });
+        setDefaults({
+          persona: p.default_persona ?? "",
+          me: "",
+          imagine: p.default_imagine ?? "",
+          imagine_tail: p.default_imagine_tail ?? "",
+        });
         setPersonTemplate(p.person_template ?? "");
         setPersons(
           p.persons.map((x) => ({
@@ -72,27 +94,31 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  /** 성격·말투 또는 내 정보 저장 — 수정한 칸만 바꾸고 다른 칸은 저장된 값을 그대로 보낸다. 성공하면 보기 모드로 돌아간다. */
+  /** 프로필 한 칸 저장 — 수정한 칸만 서버에 보낸다. 성공하면 보기 모드로 돌아간다. */
   const saveProfile = (key: ProfileKey) =>
     run("저장", async () => {
-      const next = { ...saved, [key]: draft[key] ?? "" };
-      await api("/api/talk/profile", "PUT", next);
-      setSaved(next);
+      const value = draft[key] ?? "";
+      await api("/api/talk/profile", "PUT", { [key]: value });
+      setSaved((s) => ({ ...s, [key]: value }));
       setDraft((d) => ({ ...d, [key]: null }));
     });
 
   /**
-   * 성격·말투·내 정보 한 칸 — 보기 모드에서 내용을 클릭하면 수정 모드로 들어간다.
+   * 프로필 한 칸 — 보기 모드에서 내용을 클릭하면 수정 모드로 들어간다.
+   * 기본값이 있는 칸은 비워 두면 기본값을 흐리게 보여 주고, 수정 모드에 '기본값 불러오기'를 둔다.
    * @param key 프로필 키
    * @param label 칸 제목
-   * @param rows 수정 칸 줄 수
-   * @param emptyText 저장된 값이 없을 때 보기 모드에 흐리게 보일 글
+   * @param rows 수정 칸 줄 수. null 이면 수정 칸이 모달의 남은 높이를 다 채운다
+   * @param hint 제목 아래에 흐리게 보일 설명
    */
-  const profileField = (key: ProfileKey, label: string, rows: number, emptyText: string) => {
+  const profileField = (key: ProfileKey, label: string, rows: number | null, hint: string) => {
     const value = draft[key];
+    const fallback = defaults[key];
+    const fill = rows === null && value !== null;
     return (
-      <div>
-        <div className="mb-1 font-semibold">{label}</div>
+      <div className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}>
+        <div className="font-semibold">{label}</div>
+        <p className="mb-2 text-xs text-muted-foreground">{hint}</p>
         {value === null ? (
           <button
             type="button"
@@ -100,18 +126,22 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
             onClick={() => setDraft((d) => ({ ...d, [key]: saved[key] }))}
             className="w-full cursor-text whitespace-pre-wrap rounded-[18px] border border-border p-3 text-left hover:border-[var(--diary-accent)]"
           >
-            {saved[key] || <span className="text-muted-foreground">{emptyText}</span>}
+            {saved[key] || (
+              <span className="text-muted-foreground">
+                {fallback ? `기본값 사용 중\n${fallback}` : "클릭해서 입력"}
+              </span>
+            )}
           </button>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div className={`flex flex-col gap-2 ${fill ? "min-h-0 flex-1" : ""}`}>
             <textarea
               autoFocus
               aria-label={label}
-              rows={rows}
+              rows={rows ?? 6}
               value={value}
               onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
-              placeholder={key === "persona" ? defaultPersona : undefined}
-              className={`${FIELD} resize-y`}
+              placeholder={fallback || undefined}
+              className={`${FIELD} ${fill ? "flex-1 resize-none" : "resize-y"}`}
             />
             <div className="flex gap-2">
               <button type="button" onClick={() => saveProfile(key)} className={SUB_BTN}>
@@ -124,10 +154,10 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
               >
                 취소
               </button>
-              {key === "persona" && (
+              {fallback && (
                 <button
                   type="button"
-                  onClick={() => setDraft((d) => ({ ...d, persona: defaultPersona }))}
+                  onClick={() => setDraft((d) => ({ ...d, [key]: fallback }))}
                   className={`ml-auto ${SUB_BTN}`}
                 >
                   기본값 불러오기
@@ -173,8 +203,9 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="font-sans flex max-h-[90vh] w-full max-w-[640px] flex-col rounded-[18px] border border-border bg-card">
-        <div className="flex items-center border-b border-border px-5 py-3">
+      {/* 높이를 고정해 탭을 바꿔도 모달 크기가 흔들리지 않게 한다 */}
+      <div className="font-sans flex h-[min(90vh,760px)] w-full max-w-[640px] flex-col rounded-[18px] border border-border bg-card">
+        <div className="flex items-center px-5 pt-3">
           <h2 className="text-base font-semibold tracking-tight">대화 설정</h2>
           <button
             type="button"
@@ -186,107 +217,150 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        <div className="flex flex-col gap-5 overflow-y-auto px-5 py-4 text-sm">
+        <div role="tablist" className="flex gap-1 border-b border-border px-3 text-sm">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              onClick={() => setTab(t.id)}
+              className={`-mb-px border-b-2 px-3 py-2 ${
+                tab === t.id
+                  ? "border-[var(--diary-accent)] font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div role="tabpanel" className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-sm">
           {notice && (
             <p className={notice.ok ? "text-xs text-[var(--diary-accent)]" : "text-xs text-red-500"}>
               {notice.text}
             </p>
           )}
 
-          <section className="flex flex-col gap-3">
-            {profileField(
+          {tab === "persona" &&
+            profileField(
               "persona",
               "성격·말투",
-              8,
-              defaultPersona ? `기본값 사용 중
-${defaultPersona}` : ""
+              null,
+              "챗봇이 어떤 성격으로 어떻게 말할지 적습니다. 모든 대화의 맨 앞에 들어갑니다."
             )}
-            {profileField("me", "내 정보", 6, "클릭해서 입력")}
-          </section>
 
-          <section className="flex flex-col gap-3">
-            <h3 className="font-semibold">인물</h3>
-            {persons.map((p) =>
-              !p.editing ? (
-                // 보기 모드: 저장된 인물은 읽기 전용으로 보여 주고 '수정'으로 편집에 들어간다
-                <div key={p.key} className="flex flex-col gap-2 rounded-[18px] border border-border p-3">
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-semibold">{p.name || "이름 없음"}</span>
-                    {p.nickname && (
-                      <span className="text-xs text-muted-foreground">{p.nickname}</span>
+          {tab === "me" &&
+            profileField("me", "내 정보", null, "챗봇이 알고 있어야 할 나에 대한 정보입니다.")}
+
+          {tab === "persons" && (
+            <section className="flex flex-col gap-3">
+              {persons.map((p) =>
+                !p.editing ? (
+                  // 보기 모드: 저장된 인물은 읽기 전용으로 보여 주고 '수정'으로 편집에 들어간다
+                  <div
+                    key={p.key}
+                    className="flex flex-col gap-2 rounded-[18px] border border-border p-3"
+                  >
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-semibold">{p.name || "이름 없음"}</span>
+                      {p.nickname && (
+                        <span className="text-xs text-muted-foreground">{p.nickname}</span>
+                      )}
+                      <div className="ml-auto flex shrink-0 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => patchPerson(p.key, { editing: true })}
+                          className={SUB_BTN}
+                        >
+                          수정
+                        </button>
+                        <button type="button" onClick={() => deletePerson(p)} className={SUB_BTN}>
+                          삭제
+                        </button>
+                      </div>
+                    </div>
+                    {p.info && (
+                      <p className="whitespace-pre-wrap text-muted-foreground">{p.info}</p>
                     )}
-                    <div className="ml-auto flex shrink-0 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => patchPerson(p.key, { editing: true })}
-                        className={SUB_BTN}
-                      >
-                        수정
+                  </div>
+                ) : (
+                  <div
+                    key={p.key}
+                    className="flex flex-col gap-2 rounded-[18px] border border-border p-3"
+                  >
+                    <div className="flex gap-2">
+                      <input
+                        value={p.name}
+                        onChange={(e) => patchPerson(p.key, { name: e.target.value })}
+                        placeholder="이름"
+                        className={FIELD}
+                      />
+                      <input
+                        value={p.nickname}
+                        onChange={(e) => patchPerson(p.key, { nickname: e.target.value })}
+                        placeholder="별명·호칭 (여러 개면 쉼표로)"
+                        className={FIELD}
+                      />
+                    </div>
+                    <textarea
+                      rows={Math.min(12, Math.max(3, p.info.split("\n").length))}
+                      value={p.info}
+                      onChange={(e) => patchPerson(p.key, { info: e.target.value })}
+                      placeholder="정보"
+                      className={`${FIELD} resize-y`}
+                    />
+                    <div className="flex gap-2">
+                      <button type="button" onClick={() => savePerson(p)} className={SUB_BTN}>
+                        저장
                       </button>
-                      <button type="button" onClick={() => deletePerson(p)} className={SUB_BTN}>
-                        삭제
+                      <button type="button" onClick={() => cancelEdit(p)} className={SUB_BTN}>
+                        취소
                       </button>
                     </div>
                   </div>
-                  {p.info && (
-                    <p className="whitespace-pre-wrap text-muted-foreground">{p.info}</p>
-                  )}
-                </div>
-              ) : (
-                <div key={p.key} className="flex flex-col gap-2 rounded-[18px] border border-border p-3">
-                  <div className="flex gap-2">
-                    <input
-                      value={p.name}
-                      onChange={(e) => patchPerson(p.key, { name: e.target.value })}
-                      placeholder="이름"
-                      className={FIELD}
-                    />
-                    <input
-                      value={p.nickname}
-                      onChange={(e) => patchPerson(p.key, { nickname: e.target.value })}
-                      placeholder="별명·호칭 (여러 개면 쉼표로)"
-                      className={FIELD}
-                    />
-                  </div>
-                  <textarea
-                    rows={Math.min(12, Math.max(3, p.info.split("\n").length))}
-                    value={p.info}
-                    onChange={(e) => patchPerson(p.key, { info: e.target.value })}
-                    placeholder="정보"
-                    className={`${FIELD} resize-y`}
-                  />
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => savePerson(p)} className={SUB_BTN}>
-                      저장
-                    </button>
-                    <button type="button" onClick={() => cancelEdit(p)} className={SUB_BTN}>
-                      취소
-                    </button>
-                  </div>
-                </div>
-              )
-            )}
-            <button
-              type="button"
-              onClick={() =>
-                setPersons((prev) => [
-                  ...prev,
-                  {
-                    id: null,
-                    key: `new-${Date.now()}`,
-                    name: "",
-                    nickname: "",
-                    info: personTemplate,
-                    editing: true,
-                    saved: null,
-                  },
-                ])
-              }
-              className={`self-start ${SUB_BTN}`}
-            >
-              인물 추가
-            </button>
-          </section>
+                )
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setPersons((prev) => [
+                    ...prev,
+                    {
+                      id: null,
+                      key: `new-${Date.now()}`,
+                      name: "",
+                      nickname: "",
+                      info: personTemplate,
+                      editing: true,
+                      saved: null,
+                    },
+                  ])
+                }
+                className={`self-start ${SUB_BTN}`}
+              >
+                인물 추가
+              </button>
+            </section>
+          )}
+
+          {tab === "imagine" && (
+            <section className="flex flex-1 flex-col gap-5">
+              {profileField(
+                "imagine",
+                "상상 지시문",
+                null,
+                "'상상해서 답하기'를 켠 대화에서 성격·말투, 내 정보, 인물, 요약 뒤에 붙는 지시입니다."
+              )}
+              {profileField(
+                "imagine_tail",
+                "마지막 말 뒤에 붙는 지시",
+                4,
+                "켠 대화에서 내가 방금 한 말 바로 뒤에 붙습니다(대화에는 저장되지 않음). 답의 첫 문장을 어떻게 시작할지는 여기서 정합니다."
+              )}
+            </section>
+          )}
         </div>
       </div>
     </div>

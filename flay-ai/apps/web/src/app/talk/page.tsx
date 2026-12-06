@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import AppHeader from "../_components/AppHeader";
 import { useEventStream } from "../_components/useEventStream";
 import {
@@ -139,6 +139,24 @@ VRAM ${usedGb.toFixed(1)}/${totalGb.toFixed(0)}GB`}
         </span>
       ))}
     </div>
+  );
+}
+
+/**
+ * 본문의 `**단어**` 표시를 굵은 강조색 글자로 바꿔 그린다. 짝이 맞지 않는 `**` 는 글자 그대로 둔다.
+ * @param text 메시지 본문
+ * @returns 일반 글자와 강조 요소가 섞인 목록
+ */
+function renderEmphasis(text: string): ReactNode[] {
+  // 캡처 그룹으로 나누면 홀수 번째 조각이 ** 사이의 글자다
+  return text.split(/\*\*([^*\n]+)\*\*/).map((part, i) =>
+    i % 2 === 1 ? (
+      <strong key={i} className="font-bold text-[var(--diary-emphasis)]">
+        {part}
+      </strong>
+    ) : (
+      part
+    )
   );
 }
 
@@ -732,7 +750,7 @@ export default function TalkPage() {
                             {phase ? PHASE_LABEL[phase] : "…"}
                           </span>
                         ) : (
-                          m.content
+                          renderEmphasis(m.content)
                         )}
                       </div>
                       {/* 말풍선 옆 세로 단 — 마지막 답이면 다시 답하기·이어 말하기 아이콘, 그 아래 시각 */}

@@ -1,5 +1,9 @@
 """대화(talk) 라우팅: 매 턴 system + 최근 대화로 Ollama 에 묻고, 길어지면 오래된 원문을 요약으로 바꾼다.
 
+요약은 두 경로로 돈다 — 입력이 커졌을 때 턴 시작에 자동으로(route_talk), 사용자가 눌렀을 때
+수동으로(summarize_now). 수동 요약은 최근 원문을 거의 남기지 않아, 고친 성격·말투가 예전 답의
+말버릇에 끌려가지 않고 바로 적용되게 한다.
+
 첨부 사진·동영상은 대화 모델에 직접 넣지 않는다 — 비전 모델(config.models.vision)이 한 번 묘사하고,
 그 묘사를 '[사진: …]'·'[동영상: …]' 줄로 메시지 본문 뒤에 붙여 대화 모델에 보낸다.
 
@@ -22,6 +26,10 @@ from packages.settings import load_config
 from packages.talk import prompts, store
 
 log = logging.getLogger(__name__)
+
+# 수동 요약 때 원문 그대로 남길 최근 메시지 수 — 마지막 한 쌍(사용자 말 + 답).
+# 0 이면 '다시 답하기·이어 말하기'가 이미 요약에 들어간 답을 건드리게 된다.
+MANUAL_KEEP_RECENT = 2
 
 
 def _ollama_url(path: str) -> str:
@@ -88,6 +96,56 @@ def _with_media(m: dict[str, Any]) -> str:
     return "\n".join(p for p in (m["content"], *marks) if p)
 
 
+async def _summarize(sess: dict[str, Any], old: list[dict[str, Any]]) -> bool:
+    """old(요약 안 된 원문의 앞부분)를 기존 요약에 합쳐 다시 쓰고 summary_upto 를 옮긴다.
+
+    Args:
+        sess: store.get_session 결과(기존 summary 를 읽는다).
+        old: 요약에 넣을 메시지 목록(비어 있으면 안 된다).
+
+    Returns:
+        요약을 갱신했으면 True, 모델이 빈 요약을 돌려줘 그대로 두었으면 False.
+    """
+    transcript = "\n".join(
+        f"{'사용자' if m['role'] == 'user' else '챗봇'}: {_with_media(m)}" for m in old
+    )
+    summary = await _complete(
+        [
+            {"role": "system", "content": prompts.SUMMARY_PROMPT},
+            {
+                "role": "user",
+                "content": f"[기존 요약]\n{sess['summary'] or '(없음)'}\n\n[새 대화]\n{transcript}",
+            },
+        ]
+    )
+    if not summary:
+        return False
+    store.update_session(
+        sess["id"], summary=summary, summary_upto=old[-1]["id"], last_prompt_tokens=0
+    )
+    return True
+
+
+async def summarize_now(session_id: int) -> dict[str, Any] | None:
+    """수동 요약 — 최근 MANUAL_KEEP_RECENT 개를 뺀 요약 안 된 원문을 전부 요약에 합친다.
+
+    Args:
+        session_id: talk_sessions.id.
+
+    Returns:
+        {"updated": 요약을 갱신했는지, "summary", "summary_upto"}. 세션이 없으면 None.
+        요약할 원문이 없으면 모델을 부르지 않고 updated=False.
+    """
+    sess = store.get_session(session_id)
+    if not sess:
+        return None
+    pending = store.list_messages(session_id, after_id=sess["summary_upto"])
+    old = pending[: max(0, len(pending) - MANUAL_KEEP_RECENT)]
+    updated = bool(old) and await _summarize(sess, old)
+    sess = store.get_session(session_id) or sess
+    return {"updated": updated, "summary": sess["summary"], "summary_upto": sess["summary_upto"]}
+
+
 async def route_talk(
     session_id: int,
     user_text: str | None,
@@ -148,27 +206,8 @@ async def route_talk(
             old = pending[: max(0, len(pending) - int(cfg["keep_recent"]))]
             if old:
                 yield {"type": "status", "state": "summarizing"}
-                transcript = "\n".join(
-                    f"{'사용자' if m['role'] == 'user' else '챗봇'}: {_with_media(m)}" for m in old
-                )
                 try:
-                    summary = await _complete(
-                        [
-                            {"role": "system", "content": prompts.SUMMARY_PROMPT},
-                            {
-                                "role": "user",
-                                "content": f"[기존 요약]\n{sess['summary'] or '(없음)'}\n\n"
-                                f"[새 대화]\n{transcript}",
-                            },
-                        ]
-                    )
-                    if summary:
-                        store.update_session(
-                            session_id,
-                            summary=summary,
-                            summary_upto=old[-1]["id"],
-                            last_prompt_tokens=0,
-                        )
+                    await _summarize(sess, old)
                 except Exception as e:  # 요약 실패로 대화가 끊기지 않게 한다
                     log.warning("talk 요약 실패(요약 없이 진행): %s", e)
 

@@ -6,6 +6,7 @@
 - GET  /static/talk-assets/{name}          첨부 파일 서빙
 - POST /api/talk/sessions/{id}/regenerate  (SSE) 마지막 답변 다시 생성
 - POST /api/talk/sessions/{id}/continue    (SSE) 마지막 답변 뒤에 답을 하나 더 생성
+- POST /api/talk/sessions/{id}/summarize   지금까지 대화를 요약으로 정리(수동 요약)
 - GET/PUT /api/talk/profile, POST/PUT/DELETE /api/talk/persons[/{id}]
 
 SSE 이벤트: status(state=describing|summarizing) / token(text) / done(message, user_message) /
@@ -28,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from packages.settings import load_config
 from packages.talk import prompts, store
-from packages.talk.chat import route_talk
+from packages.talk.chat import route_talk, summarize_now
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -171,6 +172,22 @@ async def talk_regenerate(session_id: int):
 async def talk_continue(session_id: int):
     _require_session(session_id)
     return _stream(session_id, None, cont=True)
+
+
+@router.post("/api/talk/sessions/{session_id}/summarize")
+async def talk_summarize(session_id: int) -> dict[str, Any]:
+    """수동 요약 — 마지막 한 쌍을 뺀 요약 안 된 원문을 요약에 합친다 → {updated, summary, summary_upto}.
+
+    요약할 원문이 없으면 updated=false. 모델 호출이 실패하면 502.
+    """
+    try:
+        result = await summarize_now(session_id)
+    except Exception as e:
+        log.exception("talk summarize error: %s", e)
+        raise HTTPException(502, f"요약에 실패했습니다: {e}") from e
+    if result is None:
+        raise HTTPException(404, "session not found")
+    return result
 
 
 @router.post("/api/talk/upload")

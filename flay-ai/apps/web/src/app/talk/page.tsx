@@ -226,6 +226,7 @@ export default function TalkPage() {
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   const [summary, setSummary] = useState("");
   const [showSummary, setShowSummary] = useState(false);
+  const [summarizing, setSummarizing] = useState(false); // 수동 요약이 도는 중인지(busy 와 함께 켠다)
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
   const [editing, setEditing] = useState<{ id: number; title: string } | null>(null); // 목록에서 제목을 고치는 중인 대화
@@ -348,6 +349,30 @@ export default function TalkPage() {
       }
     } catch (e) {
       setError(`삭제하지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * 지금까지 대화를 요약으로 정리한다(서버가 마지막 한 쌍만 원문으로 남긴다).
+   * 예전 답의 원문이 모델 입력에서 빠지므로, 고친 성격·말투를 진행 중인 대화에 바로 적용할 때 쓴다.
+   */
+  async function summarizeNow() {
+    if (activeId === null || busy) return;
+    setBusy(true);
+    setSummarizing(true);
+    setError("");
+    try {
+      const r = await api<{ updated: boolean; summary: string }>(
+        `/api/talk/sessions/${activeId}/summarize`,
+        "POST"
+      );
+      setSummary(r.summary);
+      if (!r.updated) setError("요약할 대화가 아직 없습니다.");
+    } catch (e) {
+      setError(`요약하지 못했습니다: ${(e as Error).message}`);
+    } finally {
+      setSummarizing(false);
+      setBusy(false);
     }
   }
 
@@ -692,9 +717,21 @@ export default function TalkPage() {
               </button>
             </div>
           </div>
+          {/* 요약 패널 — 요약 내용과, 지금까지 대화를 요약으로 정리하는 버튼 */}
           {showSummary && (
-            <div className="border-b border-border bg-card px-4 py-3 text-[17px] leading-[1.7] whitespace-pre-wrap text-muted-foreground">
-              {summary || "아직 요약된 내용이 없습니다"}
+            <div className="flex items-start gap-3 border-b border-border bg-card px-4 py-3">
+              <div className="min-w-0 flex-1 text-[17px] leading-[1.7] whitespace-pre-wrap text-muted-foreground">
+                {summary || "아직 요약된 내용이 없습니다"}
+              </div>
+              <button
+                type="button"
+                disabled={activeId === null || busy}
+                onClick={summarizeNow}
+                title="지금까지 대화를 요약으로 정리 — 고친 성격·말투가 이 대화에 바로 적용됩니다"
+                className={`shrink-0 disabled:opacity-50 ${SUB_BTN}`}
+              >
+                {summarizing ? "요약 중…" : "지금 요약"}
+              </button>
             </div>
           )}
 
@@ -871,7 +908,7 @@ export default function TalkPage() {
                 placeholder={placeholder}
                 className="field-sizing-content max-h-[40vh] min-w-0 flex-1 resize-none bg-transparent px-1 py-0.5 text-lg leading-relaxed outline-none placeholder:text-muted-foreground"
               />
-              {busy ? (
+              {busy && !summarizing ? (
                 <IconButton
                   label="중지"
                   paths={ICON_STOP}
@@ -884,7 +921,7 @@ export default function TalkPage() {
                   paths={ICON_SEND}
                   size={20}
                   accent
-                  disabled={!input.trim() && pending.length === 0}
+                  disabled={summarizing || (!input.trim() && pending.length === 0)}
                   onClick={send}
                 />
               )}

@@ -252,3 +252,30 @@ def test_no_media_note_without_attachments(monkeypatch):
     sid = store.create_session()["id"]
     run(sid, "말")
     assert prompts.MEDIA_NOTE not in fake.chat_calls[0][0]["content"]
+
+
+def test_summarize_now_keeps_last_pair(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    ids = _fill(sid, 6)
+    store.update_session(sid, last_prompt_tokens=300)
+    r = asyncio.run(chat.summarize_now(sid))
+    assert r == {"updated": True, "summary": "요약문", "summary_upto": ids[-3]}
+    assert len(fake.summary_calls) == 1
+    assert "m3" in fake.summary_calls[0][1]["content"]
+    assert "m4" not in fake.summary_calls[0][1]["content"]  # 마지막 한 쌍은 요약에 넣지 않는다
+    assert store.get_session(sid)["last_prompt_tokens"] == 0
+    # 다음 턴의 모델 입력에는 남긴 한 쌍과 새 말만 들어간다
+    run(sid, "새 말")
+    assert [m["content"] for m in fake.chat_calls[0][1:]] == ["m4", "m5", "새 말"]
+    assert "요약문" in fake.chat_calls[0][0]["content"]
+
+
+def test_summarize_now_nothing_to_do(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    _fill(sid, 2)
+    r = asyncio.run(chat.summarize_now(sid))
+    assert r == {"updated": False, "summary": "", "summary_upto": 0}
+    assert not fake.summary_calls
+    assert asyncio.run(chat.summarize_now(10**6)) is None  # 없는 세션

@@ -6,7 +6,8 @@ import sqlite3
 
 TALK_SCHEMA = """
 -- 대화 세션. summary_upto = 요약에 반영된 마지막 메시지 id(이 id 이하는 모델 입력에서 제외),
--- last_prompt_tokens = 직전 응답의 prompt_eval_count + eval_count(요약 시점 판단용 근사치)
+-- last_prompt_tokens = 직전 응답의 prompt_eval_count + eval_count(요약 시점 판단용 근사치),
+-- imagine = '상상해서 답하기' 스위치(1 이면 이 대화에서 모델이 장면을 지어내며 이야기를 끌고 간다)
 CREATE TABLE IF NOT EXISTS talk_sessions (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   title               TEXT NOT NULL DEFAULT '',
@@ -14,7 +15,8 @@ CREATE TABLE IF NOT EXISTS talk_sessions (
   updated_at          TEXT NOT NULL,
   summary             TEXT NOT NULL DEFAULT '',
   summary_upto        INTEGER NOT NULL DEFAULT 0,
-  last_prompt_tokens  INTEGER NOT NULL DEFAULT 0
+  last_prompt_tokens  INTEGER NOT NULL DEFAULT 0,
+  imagine             INTEGER NOT NULL DEFAULT 0
 );
 
 -- 대화 메시지: role = 'user' | 'assistant'
@@ -58,4 +60,7 @@ def init_talk_schema(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_messages)")}
     if "attachments" not in cols:
         conn.execute("ALTER TABLE talk_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_sessions)")}
+    if "imagine" not in cols:
+        conn.execute("ALTER TABLE talk_sessions ADD COLUMN imagine INTEGER NOT NULL DEFAULT 0")
     conn.commit()

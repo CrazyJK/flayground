@@ -59,13 +59,20 @@ class MessageRequest(BaseModel):
     )
 
 
-class TitleRequest(BaseModel):
-    title: str
+class SessionUpdateRequest(BaseModel):
+    title: str | None = None
+    imagine: bool | None = Field(default=None, description="'상상해서 답하기' 스위치")
 
 
 class ProfileRequest(BaseModel):
-    persona: str = ""
-    me: str = ""
+    """프로필 저장 요청 — 보낸 항목만 바꾼다."""
+
+    persona: str | None = None
+    me: str | None = None
+    imagine: str | None = Field(default=None, description="상상 지시문(비우면 기본값 사용)")
+    imagine_tail: str | None = Field(
+        default=None, description="상상 모드에서 마지막 말 뒤에 붙는 지시(비우면 기본값 사용)"
+    )
 
 
 class PersonRequest(BaseModel):
@@ -137,14 +144,19 @@ def talk_session_detail(session_id: int) -> dict[str, Any]:
         "summary": s["summary"],
         "summary_upto": s["summary_upto"],
         "last_prompt_tokens": s["last_prompt_tokens"],
+        "imagine": bool(s["imagine"]),
         "messages": store.list_messages(session_id),
     }
 
 
 @router.put("/api/talk/sessions/{session_id}")
-def talk_session_rename(session_id: int, req: TitleRequest) -> dict[str, bool]:
+def talk_session_update(session_id: int, req: SessionUpdateRequest) -> dict[str, bool]:
+    """대화 제목·'상상해서 답하기' 스위치 변경 — 보낸 항목만 바꾼다."""
     _require_session(session_id)
-    store.rename_session(session_id, req.title.strip())
+    if req.title is not None:
+        store.rename_session(session_id, req.title.strip())
+    if req.imagine is not None:
+        store.update_session(session_id, imagine=int(req.imagine))
     return {"ok": True}
 
 
@@ -250,6 +262,8 @@ def talk_profile() -> dict[str, Any]:
     return {
         **store.get_profile(),
         "default_persona": prompts.DEFAULT_PERSONA,
+        "default_imagine": prompts.DEFAULT_IMAGINE_PROMPT,
+        "default_imagine_tail": prompts.DEFAULT_IMAGINE_TAIL,
         "person_template": prompts.person_template(),
         "input_placeholder": prompts.input_placeholder(),
         "model": load_config()["models"]["talk_llm"],
@@ -260,7 +274,7 @@ def talk_profile() -> dict[str, Any]:
 
 @router.put("/api/talk/profile")
 def talk_profile_save(req: ProfileRequest) -> dict[str, bool]:
-    store.set_profile(req.persona, req.me)
+    store.set_profile(**req.model_dump(exclude_none=True))
     return {"ok": True}
 
 

@@ -103,8 +103,8 @@ def delete_session(session_id: int) -> None:
 
 
 def update_session(session_id: int, **fields: Any) -> None:
-    """세션 컬럼 갱신(summary·summary_upto·last_prompt_tokens·title·updated_at 만 허용)."""
-    allowed = {"summary", "summary_upto", "last_prompt_tokens", "title", "updated_at"}
+    """세션 컬럼 갱신(summary·summary_upto·last_prompt_tokens·title·updated_at·imagine 만 허용)."""
+    allowed = {"summary", "summary_upto", "last_prompt_tokens", "title", "updated_at", "imagine"}
     bad = set(fields) - allowed
     if bad:
         raise ValueError(f"허용되지 않는 컬럼: {bad}")
@@ -201,23 +201,30 @@ def delete_last_assistant(session_id: int) -> bool:
 # --- 프로필 · 인물 ------------------------------------------------
 
 
+# 프로필 키: persona(성격·말투) · me(내 정보) · imagine(상상 지시문) · imagine_tail(상상 모드에서 마지막 말 뒤에 붙는 지시)
+PROFILE_KEYS = ("persona", "me", "imagine", "imagine_tail")
+
+
 def get_profile() -> dict[str, str]:
-    """{"persona", "me"} — 저장된 적 없으면 빈 문자열."""
+    """PROFILE_KEYS 를 키로 하는 dict — 저장된 적 없는 키는 빈 문자열."""
     conn = connect()
     try:
         rows = conn.execute("SELECT key, value FROM talk_profile").fetchall()
     finally:
         conn.close()
     d = {r["key"]: r["value"] for r in rows}
-    return {"persona": d.get("persona", ""), "me": d.get("me", "")}
+    return {k: d.get(k, "") for k in PROFILE_KEYS}
 
 
-def set_profile(persona: str, me: str) -> None:
-    """persona·me 저장(upsert)."""
+def set_profile(**fields: str) -> None:
+    """프로필 저장(upsert) — 넘긴 키만 바꾼다. 키는 PROFILE_KEYS 중에서."""
+    bad = set(fields) - set(PROFILE_KEYS)
+    if bad:
+        raise ValueError(f"허용되지 않는 프로필 키: {bad}")
     now = _now()
     conn = connect()
     try:
-        for k, v in (("persona", persona), ("me", me)):
+        for k, v in fields.items():
             conn.execute(
                 "INSERT INTO talk_profile(key, value, updated_at) VALUES(?,?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "

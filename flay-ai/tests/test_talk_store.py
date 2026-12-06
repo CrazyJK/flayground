@@ -45,10 +45,15 @@ def test_session_message_crud_and_delete():
 
 
 def test_profile_and_persons_crud():
-    assert store.get_profile() == {"persona": "", "me": ""}
-    store.set_profile("성격", "나")
-    store.set_profile("성격2", "나2")
-    assert store.get_profile() == {"persona": "성격2", "me": "나2"}
+    empty = {"persona": "", "me": "", "imagine": "", "imagine_tail": ""}
+    assert store.get_profile() == empty
+    store.set_profile(persona="성격", me="나")
+    store.set_profile(persona="성격2", me="나2")
+    assert store.get_profile() == empty | {"persona": "성격2", "me": "나2"}
+    store.set_profile(imagine="상상")  # 넘긴 키만 바뀐다
+    assert store.get_profile() == empty | {"persona": "성격2", "me": "나2", "imagine": "상상"}
+    with pytest.raises(ValueError):
+        store.set_profile(nope="x")
     p = store.add_person(" 철수 ", " 철이 ", "동료")
     assert p == {"id": p["id"], "name": "철수", "nickname": "철이", "info": "동료"}
     assert store.update_person(p["id"], "철수", " 철이, 수야 ", "친구") is True
@@ -170,3 +175,18 @@ def test_input_placeholder_default_and_override(tmp_path, monkeypatch):
     f.write_text('input_placeholder: "하고 싶은 말"\n', encoding="utf-8")
     assert prompts.input_placeholder() == "하고 싶은 말"
     assert prompts.person_template() == prompts.DEFAULT_PERSON_TEMPLATE  # 다른 키는 기본값
+
+
+def test_imagine_column_default_update_and_migration():
+    sid = store.create_session()["id"]
+    assert store.get_session(sid)["imagine"] == 0
+    store.update_session(sid, imagine=1)
+    assert store.get_session(sid)["imagine"] == 1
+    c = db.connect()
+    try:
+        c.execute("ALTER TABLE talk_sessions DROP COLUMN imagine")  # 옛 스키마 흉내
+        init_talk_schema(c)
+        init_talk_schema(c)
+    finally:
+        c.close()
+    assert store.get_session(sid)["imagine"] == 0

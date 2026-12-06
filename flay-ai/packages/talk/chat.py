@@ -37,8 +37,13 @@ def _ollama_url(path: str) -> str:
     return load_config()["server"]["ollama"].rstrip("/") + path
 
 
-async def _stream_chat(messages: list[dict]) -> AsyncGenerator[dict, None]:
-    """Ollama /api/chat 스트리밍 — 청크(dict)를 그대로 내보낸다. 마지막 청크에 토큰 수가 들어 있다."""
+async def _stream_chat(messages: list[dict], temperature: float) -> AsyncGenerator[dict, None]:
+    """Ollama /api/chat 스트리밍 — 청크(dict)를 그대로 내보낸다. 마지막 청크에 토큰 수가 들어 있다.
+
+    Args:
+        messages: 모델 입력.
+        temperature: 다음 낱말을 고르는 무작위 정도(클수록 표현이 다양해진다).
+    """
     cfg = load_config()
     t = cfg["talk"]
     payload = {
@@ -47,7 +52,7 @@ async def _stream_chat(messages: list[dict]) -> AsyncGenerator[dict, None]:
         "stream": True,
         "think": False,
         "options": {
-            "temperature": float(t["temperature"]),
+            "temperature": temperature,
             "top_p": float(t["top_p"]),
             "num_ctx": int(t["num_ctx"]),
             "num_predict": int(t["max_tokens"]),
@@ -215,8 +220,15 @@ async def route_talk(
         # --- 모델 입력 구성: system(성격·정보·인물·요약) + 요약 안 된 원문 --------
         sess = store.get_session(session_id) or sess
         profile = store.get_profile()
+        imagine = bool(sess["imagine"])  # '상상해서 답하기' 스위치(대화별)
         system = prompts.build_system(
             profile["persona"], profile["me"], store.list_persons(), sess["summary"]
+        )
+        # 답하는 방식: 상상 모드면 상상 지시문(설정에서 비워 두면 기본값), 아니면 지난 일을 지어내지 말라는 한 줄
+        system += "\n\n" + (
+            (profile["imagine"].strip() or prompts.DEFAULT_IMAGINE_PROMPT)
+            if imagine
+            else prompts.FACT_NOTE
         )
         history = store.list_messages(session_id, after_id=sess["summary_upto"])
         if any(m["attachments"] for m in history):
@@ -227,11 +239,17 @@ async def route_talk(
         # 마지막이 챗봇 말이면(이어 말하기) 저장하지 않는 지시를 덧붙여 혼자 말을 잇게 한다
         if history and history[-1]["role"] == "assistant":
             messages.append({"role": "user", "content": prompts.CONTINUE_PROMPT})
+        # 상상 모드: 사용자의 마지막 말 뒤에 '다음 순간부터 써라'는 지시를 붙인다(저장하지 않음)
+        elif history and imagine:
+            messages[-1]["content"] += "\n\n" + (
+                profile["imagine_tail"].strip() or prompts.DEFAULT_IMAGINE_TAIL
+            )
 
         # --- 답변 생성(스트리밍) ------------------------------------------
         saved = False
         tokens = 0
-        async for chunk in _stream_chat(messages):
+        temperature = float(cfg["imagine_temperature"] if imagine else cfg["temperature"])
+        async for chunk in _stream_chat(messages, temperature):
             text = (chunk.get("message") or {}).get("content") or ""
             if text:
                 reply += text

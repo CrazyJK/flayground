@@ -101,6 +101,8 @@ body {
   --diary-accent-soft: rgba(79, 107, 134, 0.13);
   /* 대화 답 속 강조 단어(**단어**) 글자색 — 슬레이트 바탕에서 튀지 않게 채도를 낮춘 붉은색 */
   --diary-emphasis: #c2453c;
+  /* 켜진 스위치(상상해서 답하기) 표시색 — 노란 계열 */
+  --diary-lit: #b97a00;
   /* 일기 전용 글꼴 = 구글폰트 Poor Story(손글씨체, diary/layout.tsx 의 next/font 변수).
    * 미로드 시 한글 세리프로 폴백. */
   font-family: var(--font-poor-story), Georgia, "Noto Serif KR", "Nanum Myeongjo", Batang, serif;
@@ -117,6 +119,7 @@ body {
   --diary-accent: #8fb0cf;
   --diary-accent-soft: rgba(143, 176, 207, 0.14);
   --diary-emphasis: #f08278;
+  --diary-lit: #f5c451;
 }
 /* 일기 무드 안의 textarea 는 세리프를 상속(브라우저 기본 폰트로 떨어지지 않게) */
 .diary-mood textarea {

@@ -34,6 +34,14 @@ const ICON_SEND = [
   "m21.854 2.147-10.94 10.939",
 ];
 const ICON_STOP = ["M6 6h12v12H6z"];
+// '상상해서 답하기' 스위치 = 반짝임
+const ICON_IMAGINE = [
+  "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z",
+  "M20 3v4",
+  "M22 5h-4",
+  "M4 17v2",
+  "M5 18H3",
+];
 const ICON_ATTACH = [
   "m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48",
 ];
@@ -171,6 +179,7 @@ function renderEmphasis(text: string): ReactNode[] {
  * @param size 아이콘 한 변(px, 기본 16)
  * @param disabled 비활성 여부
  * @param accent true 면 일기 강조색으로 그린다(기본은 흐린 글자색)
+ * @param lit true 면 켜진 스위치로 그린다(노란 계열 글자 + 옅은 노란 바탕)
  */
 function IconButton({
   label,
@@ -179,6 +188,7 @@ function IconButton({
   size = 16,
   disabled = false,
   accent = false,
+  lit = false,
 }: {
   label: string;
   paths: string[];
@@ -186,6 +196,7 @@ function IconButton({
   size?: number;
   disabled?: boolean;
   accent?: boolean;
+  lit?: boolean;
 }) {
   return (
     <button
@@ -195,9 +206,11 @@ function IconButton({
       onClick={onClick}
       disabled={disabled}
       className={`rounded-full p-1.5 transition-transform active:scale-95 disabled:opacity-30 ${
-        accent
-          ? "text-[var(--diary-accent)] hover:opacity-80"
-          : "text-muted-foreground hover:text-foreground"
+        lit
+          ? "bg-[var(--diary-lit)]/15 text-[var(--diary-lit)] hover:opacity-80"
+          : accent
+            ? "text-[var(--diary-accent)] hover:opacity-80"
+            : "text-muted-foreground hover:text-foreground"
       }`}
     >
       <svg
@@ -231,6 +244,7 @@ export default function TalkPage() {
   const [showSummary, setShowSummary] = useState(false);
   const [summarizing, setSummarizing] = useState(false); // 수동 요약이 도는 중인지(busy 와 함께 켠다)
   const [tokens, setTokens] = useState(0); // 직전 턴의 입력+출력 토큰 수(다음 자동 요약까지의 사용량)
+  const [imagine, setImagine] = useState(false); // 이 대화의 '상상해서 답하기' 스위치
   const [tokenLimit, setTokenLimit] = useState(0); // 자동 요약이 도는 기준(talk.summarize_at_tokens)
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
@@ -278,11 +292,13 @@ export default function TalkPage() {
       const d = await api<{
         summary: string | null;
         last_prompt_tokens: number;
+        imagine: boolean;
         messages: TalkMessage[];
       }>(`/api/talk/sessions/${id}`);
       setActiveId(id);
       setSummary(d.summary ?? "");
       setTokens(d.last_prompt_tokens);
+      setImagine(d.imagine);
       setMessages(d.messages);
       window.localStorage.setItem(STORAGE_KEY, String(id));
     } catch (e) {
@@ -320,6 +336,7 @@ export default function TalkPage() {
     setMessages([]);
     setSummary("");
     setTokens(0);
+    setImagine(false);
     setShowSummary(false);
     setShowList(false);
     window.localStorage.setItem(STORAGE_KEY, String(s.id));
@@ -360,10 +377,28 @@ export default function TalkPage() {
         setMessages([]);
         setSummary("");
         setTokens(0);
+        setImagine(false);
         window.localStorage.removeItem(STORAGE_KEY);
       }
     } catch (e) {
       setError(`삭제하지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * 이 대화의 '상상해서 답하기' 스위치를 뒤집어 서버에 저장한다(열린 대화가 없으면 새로 만든다).
+   * 켜면 모델이 말하지 않은 장면을 지어내며 다음 상황을 더 길게 끌고 간다.
+   */
+  async function toggleImagine() {
+    if (busy) return;
+    const next = !imagine;
+    setError("");
+    try {
+      const sid = activeId ?? (await createSession());
+      await api(`/api/talk/sessions/${sid}`, "PUT", { imagine: next });
+      setImagine(next);
+    } catch (e) {
+      setError(`설정을 바꾸지 못했습니다: ${(e as Error).message}`);
     }
   }
 
@@ -952,6 +987,14 @@ export default function TalkPage() {
                 paths={ICON_ATTACH}
                 size={20}
                 onClick={() => fileRef.current?.click()}
+              />
+              <IconButton
+                label={imagine ? "상상해서 답하기 켜짐 — 누르면 끔" : "상상해서 답하기 꺼짐 — 누르면 켬"}
+                paths={ICON_IMAGINE}
+                size={20}
+                lit={imagine}
+                disabled={busy}
+                onClick={toggleImagine}
               />
               <textarea
                 rows={1}

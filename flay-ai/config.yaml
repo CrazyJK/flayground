@@ -150,6 +150,8 @@ talk:
   # 대화(talk) 응답 생성 온도 + top_p
   temperature: 0.8
   top_p: 0.95
+  # '상상해서 답하기'를 켠 대화의 응답 생성 온도(표현을 더 다양하게)
+  imagine_temperature: 1.0
   # Ollama 컨텍스트 창(토큰). system + 최근 대화가 이 안에 들어가야 한다.
   num_ctx: 8192
   # 답변 최대 토큰(폭주 방지 상한)

@@ -23,6 +23,7 @@ class Fake:
 
     def __init__(self, monkeypatch, reply="응, 그랬구나.", tokens=(100, 20), summary="요약문"):
         self.chat_calls: list[list[dict]] = []
+        self.temperatures: list[float] = []
         self.summary_calls: list[list[dict]] = []
         self.reply = reply
         self.tokens = tokens
@@ -30,8 +31,9 @@ class Fake:
         self.summary_fails = False
         outer = self
 
-        async def stream_chat(messages):
+        async def stream_chat(messages, temperature):
             outer.chat_calls.append(messages)
+            outer.temperatures.append(temperature)
             yield {"message": {"content": outer.reply[:2]}}
             yield {
                 "message": {"content": outer.reply[2:]},
@@ -280,3 +282,26 @@ def test_summarize_now_nothing_to_do(monkeypatch):
     assert r == {"updated": False, "summary": "", "summary_upto": 0}
     assert not fake.summary_calls
     assert asyncio.run(chat.summarize_now(10**6)) is None  # 없는 세션
+
+
+def test_imagine_switch_changes_system_and_temperature(monkeypatch):
+    fake = Fake(monkeypatch)
+    cfg = chat.load_config()["talk"]
+    sid = store.create_session()["id"]
+    run(sid, "카페에 왔어")
+    assert fake.chat_calls[0][0]["content"].endswith(prompts.FACT_NOTE)  # 꺼짐: 지어내지 말라는 한 줄
+    assert fake.temperatures[0] == cfg["temperature"]
+    store.update_session(sid, imagine=1)
+    run(sid, "자리가 없네")
+    assert fake.chat_calls[1][0]["content"].endswith(prompts.DEFAULT_IMAGINE_PROMPT)
+    # 마지막 사용자 말 뒤에만 지시가 붙고, 저장된 메시지는 그대로다
+    assert fake.chat_calls[1][-1]["content"] == "자리가 없네\n\n" + prompts.DEFAULT_IMAGINE_TAIL
+    assert fake.chat_calls[1][1]["content"] == "카페에 왔어"
+    assert [m["content"] for m in store.list_messages(sid) if m["role"] == "user"][-1] == "자리가 없네"
+    assert prompts.FACT_NOTE not in fake.chat_calls[1][0]["content"]
+    assert fake.temperatures[1] == cfg["imagine_temperature"]
+    # 설정에서 고친 문구가 있으면 기본값 대신 그 문구를 쓴다
+    store.set_profile(imagine="내 상상 지시", imagine_tail="(내 끝 지시)")
+    run(sid, "창가로 갔어")
+    assert fake.chat_calls[2][0]["content"].endswith("내 상상 지시")
+    assert fake.chat_calls[2][-1]["content"] == "창가로 갔어\n\n(내 끝 지시)"

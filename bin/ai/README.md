@@ -61,7 +61,7 @@ bin\ai\reindex.ps1 clean apply  # 고아 실제 삭제
 
 | 작업 | 일정 | 대상 | 보관 |
 |------|------|------|------|
-| flayAI Backup Tier1 | 매일 03:30 | `flay.db`(VACUUM INTO 온라인 백업) + `data/diary_assets` + `state.json` + gitignore 개인 파일(.cert, diary_prompts.yaml, talk_prompts.yaml, favicon 등) → zip | 최근 14개 |
+| flayAI Backup Tier1 | 매일 03:30 | `flay.db`(VACUUM INTO 온라인 백업) + `data/diary_assets` + `data/talk_assets` + `state.json` + gitignore 개인 파일(.cert, diary_prompts.yaml, talk_prompts.yaml, favicon 등) → zip | 최근 14개 |
 | flayAI Backup Tier2 | 일요일 04:00 | Qdrant 풀 스냅샷 — POST `/snapshots` 후 다운로드 API 로 수신(도커 네임드 볼륨이라 파일 직접 접근 불가), 서버측 스냅샷은 삭제 | 최근 4개 |
 
 - 로그: `J:\Backup\flayAI\backup.log`

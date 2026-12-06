@@ -279,6 +279,10 @@ async def route_talk(
             if imagine
             else prompts.FACT_NOTE
         )
+        # 강조 단어(설정)는 화면이 칠하는 목록이자 모델이 그대로 써야 할 말이다 — 목록을 알려 다른 말로 바꾸지 않게 한다
+        words = [w.strip() for w in re.split(r"[,\n]", profile["emphasis"]) if w.strip()]
+        if words:
+            system += "\n\n" + prompts.VOCAB_NOTE + "\n단어: " + ", ".join(words)
         history = store.list_messages(session_id, after_id=sess["summary_upto"])
         if any(m["attachments"] for m in history):
             system += "\n\n" + prompts.MEDIA_NOTE

@@ -154,21 +154,28 @@ VRAM ${usedGb.toFixed(1)}/${totalGb.toFixed(0)}GB`}
 }
 
 /**
- * 본문의 `**단어**` 표시를 굵은 강조색 글자로 바꿔 그린다. 짝이 맞지 않는 `**` 는 글자 그대로 둔다.
+ * 본문에서 강조 단어와 `**단어**` 표시를 굵은 강조색 글자로 바꿔 그린다. 짝이 맞지 않는 `**` 는 글자 그대로 둔다.
  * @param text 메시지 본문
+ * @param words 강조 단어 목록(긴 단어가 앞) — 본문에 그대로 나온 자리를 칠한다
  * @returns 일반 글자와 강조 요소가 섞인 목록
  */
-function renderEmphasis(text: string): ReactNode[] {
-  // 캡처 그룹으로 나누면 홀수 번째 조각이 ** 사이의 글자다
-  return text.split(/\*\*([^*\n]+)\*\*/).map((part, i) =>
-    i % 2 === 1 ? (
-      <strong key={i} className="font-bold text-[var(--diary-emphasis)]">
-        {part}
+function renderEmphasis(text: string, words: string[]): ReactNode[] {
+  // 1번 그룹은 ** 사이의 글자, 2번 그룹은 강조 단어
+  const alt = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const re = new RegExp("\\*\\*([^*\\n]+)\\*\\*" + (alt ? `|(${alt})` : ""), "g");
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    out.push(text.slice(last, m.index));
+    out.push(
+      <strong key={m.index} className="font-bold text-[var(--diary-emphasis)]">
+        {m[1] ?? m[2]}
       </strong>
-    ) : (
-      part
-    )
-  );
+    );
+    last = m.index + m[0].length;
+  }
+  out.push(text.slice(last));
+  return out;
 }
 
 /**
@@ -261,16 +268,28 @@ export default function TalkPage() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [placeholder, setPlaceholder] = useState("");
+  const [emphasisWords, setEmphasisWords] = useState<string[]>([]); // 대화에서 강조색으로 칠할 단어(긴 단어가 앞)
 
-  // 입력창 안내 문구(talk_prompts.yaml 의 input_placeholder)와 자동 요약 기준은 서버가 준다
+  // 입력창 안내 문구(talk_prompts.yaml 의 input_placeholder)·자동 요약 기준·강조 단어는 서버가 준다.
+  // 설정 창을 닫을 때마다 다시 읽어 고친 강조 단어를 바로 반영한다
   useEffect(() => {
-    api<{ input_placeholder?: string; summarize_at_tokens?: number }>("/api/talk/profile")
+    if (showSettings) return;
+    api<{ input_placeholder?: string; summarize_at_tokens?: number; emphasis?: string }>(
+      "/api/talk/profile"
+    )
       .then((p) => {
         setPlaceholder(p.input_placeholder ?? "");
         setTokenLimit(p.summarize_at_tokens ?? 0);
+        setEmphasisWords(
+          (p.emphasis ?? "")
+            .split(/[,\n]/)
+            .map((w) => w.trim())
+            .filter(Boolean)
+            .sort((a, b) => b.length - a.length)
+        );
       })
       .catch(() => {});
-  }, []);
+  }, [showSettings]);
   const [dragging, setDragging] = useState(false); // 파일을 화면 위로 끌고 있는 중인지
   const dragDepth = useRef(0); // 자식 요소를 드나들 때마다 오는 dragenter/leave 를 세어 깜빡임을 막는다
 
@@ -912,7 +931,7 @@ export default function TalkPage() {
                             {phase ? PHASE_LABEL[phase] : "…"}
                           </span>
                         ) : (
-                          renderEmphasis(m.content)
+                          renderEmphasis(m.content, emphasisWords)
                         )}
                       </div>
                       {/* 말풍선 옆 세로 단 — 마지막 답이면 다시 답하기·이어 말하기 아이콘, 그 아래 시각 */}

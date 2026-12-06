@@ -202,7 +202,8 @@ def delete_last_assistant(session_id: int) -> bool:
 
 
 # 프로필 키: persona(성격·말투) · me(내 정보) · imagine(상상 지시문) · imagine_tail(상상 모드에서 마지막 말 뒤에 붙는 지시)
-PROFILE_KEYS = ("persona", "me", "imagine", "imagine_tail")
+# · emphasis(화면에서 강조색으로 칠할 단어 목록 — 모델에는 보내지 않는다)
+PROFILE_KEYS = ("persona", "me", "imagine", "imagine_tail", "emphasis")
 
 
 def get_profile() -> dict[str, str]:

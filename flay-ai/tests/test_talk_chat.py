@@ -320,6 +320,17 @@ def test_summarize_now_nothing_to_do(monkeypatch):
     assert asyncio.run(chat.summarize_now(10**6)) is None  # 없는 세션
 
 
+def test_emphasis_words_are_sent_as_vocabulary(monkeypatch):
+    """설정의 강조 단어가 있으면 system 끝에 '쓰는 말' 블록이 붙고, 없으면 붙지 않는다."""
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    run(sid, "안녕")
+    assert prompts.VOCAB_NOTE not in fake.chat_calls[0][0]["content"]
+    store.set_profile(emphasis="가나, 다라\n마바")
+    run(sid, "안녕")
+    assert fake.chat_calls[1][0]["content"].endswith(prompts.VOCAB_NOTE + "\n단어: 가나, 다라, 마바")
+
+
 def test_imagine_switch_changes_system_and_temperature(monkeypatch):
     fake = Fake(monkeypatch)
     cfg = chat.load_config()["talk"]

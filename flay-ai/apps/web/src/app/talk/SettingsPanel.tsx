@@ -11,7 +11,7 @@ type Person = PersonFields & {
   editing: boolean;
   saved: PersonFields | null;
 };
-type ProfileKey = "persona" | "me" | "imagine" | "imagine_tail";
+type ProfileKey = "persona" | "me" | "imagine" | "imagine_tail" | "emphasis";
 type Profile = Record<ProfileKey, string> & {
   default_persona: string;
   default_imagine: string;
@@ -19,15 +19,22 @@ type Profile = Record<ProfileKey, string> & {
   person_template: string;
   persons: { id: number | string; name: string; nickname: string; info: string }[];
 };
-type TabId = "persona" | "me" | "persons" | "imagine";
+type TabId = "persona" | "me" | "persons" | "imagine" | "emphasis";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "persona", label: "성격·말투" },
   { id: "me", label: "내 정보" },
   { id: "persons", label: "인물" },
   { id: "imagine", label: "상상" },
+  { id: "emphasis", label: "강조" },
 ];
-const EMPTY: Record<ProfileKey, string> = { persona: "", me: "", imagine: "", imagine_tail: "" };
+const EMPTY: Record<ProfileKey, string> = {
+  persona: "",
+  me: "",
+  imagine: "",
+  imagine_tail: "",
+  emphasis: "",
+};
 
 const FIELD =
   "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-[var(--diary-accent)] focus:ring-4 focus:ring-[var(--diary-accent-soft)]";
@@ -35,7 +42,7 @@ const SUB_BTN =
   "rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
 
 /**
- * 대화 설정 모달 — 탭으로 나눠 챗봇 성격·말투, 내 정보, 인물 목록, 상상 지시문을 편집한다. 닫기는 × 버튼으로만 한다.
+ * 대화 설정 모달 — 탭으로 나눠 챗봇 성격·말투, 내 정보, 인물 목록, 상상 지시문, 강조 단어를 편집한다. 닫기는 × 버튼으로만 한다.
  * @param onClose 닫기 콜백
  */
 export default function SettingsPanel({ onClose }: { onClose: () => void }) {
@@ -47,6 +54,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
     me: null,
     imagine: null,
     imagine_tail: null,
+    emphasis: null,
   });
   const [defaults, setDefaults] = useState<Record<ProfileKey, string>>(EMPTY);
   const [personTemplate, setPersonTemplate] = useState("");
@@ -63,12 +71,14 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           me: p.me ?? "",
           imagine: p.imagine ?? "",
           imagine_tail: p.imagine_tail ?? "",
+          emphasis: p.emphasis ?? "",
         });
         setDefaults({
           persona: p.default_persona ?? "",
           me: "",
           imagine: p.default_imagine ?? "",
           imagine_tail: p.default_imagine_tail ?? "",
+          emphasis: "",
         });
         setPersonTemplate(p.person_template ?? "");
         setPersons(
@@ -361,6 +371,14 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
               )}
             </section>
           )}
+
+          {tab === "emphasis" &&
+            profileField(
+              "emphasis",
+              "강조 단어",
+              null,
+              "대화에 이 단어가 나오면(내가 한 말 포함) 강조색으로 표시합니다. 쉼표나 줄바꿈으로 구분합니다. 챗봇에게도 '내가 쓰는 말'로 알려 줘서, 다른 말로 바꾸지 않고 이 단어를 그대로 쓰게 합니다."
+            )}
         </div>
       </div>
     </div>

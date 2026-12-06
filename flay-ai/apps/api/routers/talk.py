@@ -73,6 +73,9 @@ class ProfileRequest(BaseModel):
     imagine_tail: str | None = Field(
         default=None, description="상상 모드에서 마지막 말 뒤에 붙는 지시(비우면 기본값 사용)"
     )
+    emphasis: str | None = Field(
+        default=None, description="화면에서 강조색으로 칠할 단어 목록(쉼표·줄바꿈 구분)"
+    )
 
 
 class PersonRequest(BaseModel):

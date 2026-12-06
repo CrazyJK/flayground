@@ -45,7 +45,7 @@ def test_session_message_crud_and_delete():
 
 
 def test_profile_and_persons_crud():
-    empty = {"persona": "", "me": "", "imagine": "", "imagine_tail": ""}
+    empty = {"persona": "", "me": "", "imagine": "", "imagine_tail": "", "emphasis": ""}
     assert store.get_profile() == empty
     store.set_profile(persona="성격", me="나")
     store.set_profile(persona="성격2", me="나2")

@@ -713,12 +713,12 @@ export default function TalkPage() {
                     <div className={`flex items-end gap-1.5 ${user ? "flex-row-reverse" : ""}`}>
                       <div
                         className={`max-w-[60%] whitespace-pre-wrap rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
-                          user ? "bg-[var(--diary-accent-soft)]" : "bg-card"
+                          user ? "bg-[var(--diary-accent-soft)] text-right" : "bg-card"
                         }`}
                       >
-                        {/* 첨부 사진·동영상 — 묘사는 툴팁으로, 사진은 누르면 크게 본다 */}
+                        {/* 첨부 사진·동영상 — 묘사는 툴팁으로, 사진은 누르면 크게 본다. 내 말풍선에서는 오른쪽에 붙인다 */}
                         {m.attachments.length > 0 && (
-                          <div className="my-1 flex flex-wrap gap-2">
+                          <div className={`my-1 flex flex-wrap gap-2 ${user ? "justify-end" : ""}`}>
                             {m.attachments.map((a, j) =>
                               a.kind === "image" ? (
                                 // eslint-disable-next-line @next/next/no-img-element

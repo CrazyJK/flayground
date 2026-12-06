@@ -1,0 +1,191 @@
+"""대화(talk) 라우팅: 매 턴 system + 최근 대화로 Ollama 에 묻고, 길어지면 오래된 원문을 요약으로 바꾼다.
+
+이벤트(SSE 로 그대로 전달): status(state=summarizing) / token(text) / done(message, user_message) / error(message).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncGenerator
+from typing import Any
+
+import httpx
+
+from packages.settings import load_config
+from packages.talk import prompts, store
+
+log = logging.getLogger(__name__)
+
+
+def _ollama_url(path: str) -> str:
+    return load_config()["server"]["ollama"].rstrip("/") + path
+
+
+async def _stream_chat(messages: list[dict]) -> AsyncGenerator[dict, None]:
+    """Ollama /api/chat 스트리밍 — 청크(dict)를 그대로 내보낸다. 마지막 청크에 토큰 수가 들어 있다."""
+    cfg = load_config()
+    t = cfg["talk"]
+    payload = {
+        "model": cfg["models"]["talk_llm"],
+        "messages": messages,
+        "stream": True,
+        "think": False,
+        "options": {
+            "temperature": float(t["temperature"]),
+            "top_p": float(t["top_p"]),
+            "num_ctx": int(t["num_ctx"]),
+            "num_predict": int(t["max_tokens"]),
+        },
+    }
+    async with httpx.AsyncClient() as client:
+        async with client.stream(
+            "POST", _ollama_url("/api/chat"), json=payload, timeout=None
+        ) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+
+async def _complete(messages: list[dict]) -> str:
+    """Ollama /api/chat 비스트리밍 — 요약용(temperature 0.2, num_predict=talk.summary_max_tokens)."""
+    cfg = load_config()
+    t = cfg["talk"]
+    payload = {
+        "model": cfg["models"]["talk_llm"],
+        "messages": messages,
+        "stream": False,
+        "think": False,
+        "options": {
+            "temperature": 0.2,
+            "num_ctx": int(t["num_ctx"]),
+            "num_predict": int(t["summary_max_tokens"]),
+        },
+    }
+    async with httpx.AsyncClient() as client:
+        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=300.0)
+        r.raise_for_status()
+        return ((r.json().get("message") or {}).get("content") or "").strip()
+
+
+async def route_talk(
+    session_id: int, user_text: str | None, cont: bool = False
+) -> AsyncGenerator[dict, None]:
+    """한 턴을 처리하며 이벤트를 내보낸다.
+
+    Args:
+        session_id: talk_sessions.id.
+        user_text: 문자열이면 새 턴(user 메시지 저장), None 이면 사용자 말 없이 답만 만든다.
+        cont: user_text 가 None 일 때만 쓴다. False 면 '다시 답하기'(마지막 assistant 를 지우고
+            다시 생성), True 면 '이어 말하기'(마지막 assistant 뒤에 답을 하나 더 만든다).
+            어느 쪽이든 모델 입력의 마지막이 assistant 면 prompts.CONTINUE_PROMPT 를 덧붙인다.
+
+    Yields:
+        status / token / done / error 이벤트 dict.
+    """
+    cfg = load_config()["talk"]
+    saved = True  # finally 에서 부분 응답을 저장해야 하는지 판단하는 플래그
+    reply = ""
+    try:
+        # --- 세션 확인 + 사용자 메시지 저장 -------------------------------
+        sess = store.get_session(session_id)
+        if not sess:
+            yield {"type": "error", "message": "세션을 찾을 수 없습니다."}
+            return
+        user_msg: dict[str, Any] | None = None
+        if user_text is not None:
+            user_msg = store.add_message(session_id, "user", user_text)
+            if not sess["title"]:
+                store.update_session(session_id, title=user_text.strip()[:30])
+        else:
+            if not cont:
+                store.delete_last_assistant(session_id)
+            msgs = store.list_messages(session_id)
+            if cont and (not msgs or msgs[-1]["role"] != "assistant"):
+                yield {"type": "error", "message": "이어 말할 답이 없습니다."}
+                return
+            if not msgs:
+                yield {"type": "error", "message": "다시 답할 메시지가 없습니다."}
+                return
+
+        # --- 요약 갱신: 직전 입력 크기가 기준을 넘으면 오래된 원문을 요약으로 대체 ----
+        if sess["last_prompt_tokens"] > int(cfg["summarize_at_tokens"]):
+            pending = store.list_messages(session_id, after_id=sess["summary_upto"])
+            old = pending[: max(0, len(pending) - int(cfg["keep_recent"]))]
+            if old:
+                yield {"type": "status", "state": "summarizing"}
+                transcript = "\n".join(
+                    f"{'사용자' if m['role'] == 'user' else '챗봇'}: {m['content']}" for m in old
+                )
+                try:
+                    summary = await _complete(
+                        [
+                            {"role": "system", "content": prompts.SUMMARY_PROMPT},
+                            {
+                                "role": "user",
+                                "content": f"[기존 요약]\n{sess['summary'] or '(없음)'}\n\n"
+                                f"[새 대화]\n{transcript}",
+                            },
+                        ]
+                    )
+                    if summary:
+                        store.update_session(
+                            session_id,
+                            summary=summary,
+                            summary_upto=old[-1]["id"],
+                            last_prompt_tokens=0,
+                        )
+                except Exception as e:  # 요약 실패로 대화가 끊기지 않게 한다
+                    log.warning("talk 요약 실패(요약 없이 진행): %s", e)
+
+        # --- 모델 입력 구성: system(성격·정보·인물·요약) + 요약 안 된 원문 --------
+        sess = store.get_session(session_id) or sess
+        profile = store.get_profile()
+        system = prompts.build_system(
+            profile["persona"], profile["me"], store.list_persons(), sess["summary"]
+        )
+        history = store.list_messages(session_id, after_id=sess["summary_upto"])
+        messages = [{"role": "system", "content": system}] + [
+            {"role": m["role"], "content": m["content"]} for m in history
+        ]
+        # 마지막이 챗봇 말이면(이어 말하기) 저장하지 않는 지시를 덧붙여 혼자 말을 잇게 한다
+        if history and history[-1]["role"] == "assistant":
+            messages.append({"role": "user", "content": prompts.CONTINUE_PROMPT})
+
+        # --- 답변 생성(스트리밍) ------------------------------------------
+        saved = False
+        tokens = 0
+        async for chunk in _stream_chat(messages):
+            text = (chunk.get("message") or {}).get("content") or ""
+            if text:
+                reply += text
+                yield {"type": "token", "text": text}
+            if chunk.get("done"):
+                tokens = int(chunk.get("prompt_eval_count") or 0) + int(
+                    chunk.get("eval_count") or 0
+                )
+
+        # --- 저장 + 완료 --------------------------------------------------
+        reply = reply.strip()
+        if not reply:
+            saved = True
+            yield {"type": "error", "message": "빈 응답입니다."}
+            return
+        assistant = store.add_message(session_id, "assistant", reply)
+        saved = True
+        store.update_session(
+            session_id, last_prompt_tokens=tokens, updated_at=assistant["created_at"]
+        )
+        yield {"type": "done", "message": assistant, "user_message": user_msg}
+    except Exception as e:
+        log.exception("talk error: %s", e)
+        yield {"type": "error", "message": str(e)}
+    finally:
+        # 클라이언트가 끊어 제너레이터가 닫히면 그때까지 받은 텍스트를 저장
+        if not saved and reply.strip():
+            store.add_message(session_id, "assistant", reply.strip())

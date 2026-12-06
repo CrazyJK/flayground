@@ -7,7 +7,7 @@
 | --- | --- | --- | --- |
 | [`flay-web/`](#flay-web) | 영화 콘텐츠 관리·스트리밍 웹 (이미지 갤러리·다이어리·금융 노트·Web Push 포함) | Node.js 22 · Express · Webpack + TS Web Components | `https://flay.kamoru.jk` |
 | [`flay-mcp/`](#flay-mcp) | MCP AI 라우터 (Gemini / 외부 OpenAI 호환 API / 로컬 Ollama, Shuffle Bag 로드 밸런싱) | Node.js · TypeScript · Express | `:3002` (HTTP), MCP stdio |
-| [`flay-ai/`](#flay-ai) | 로컬 LLM + RAG 자연어 검색, 얼굴·OCR·CLIP 인덱싱, 일기형 대화, 영상 안정화·화질 개선·자막 | Python 3.11 · FastAPI · Qdrant · Ollama · Next.js 16 | `https://ai.kamoru.jk:8000` (API), `:3000` (Web) |
+| [`flay-ai/`](#flay-ai) | 로컬 LLM + RAG 자연어 검색, 얼굴·OCR·CLIP 인덱싱, 일기형 대화, 일상 대화 챗봇, 영상 안정화·화질 개선·자막 | Python 3.11 · FastAPI · Qdrant · Ollama · Next.js 16 | `https://ai.kamoru.jk:8000` (API), `:3000` (Web) |
 
 ## 저장소 구조
 
@@ -15,7 +15,7 @@
 flayground/
 ├── flay-web/            # frontend/ (Webpack+TS) · backend/ (Express) · playwright/ (E2E)
 ├── flay-mcp/            # MCP AI 라우터
-├── flay-ai/             # apps/{api,web} · packages/{indexer,rag,diary,enhancer,stabilizer,subtitler,icogen} · tests · eval
+├── flay-ai/             # apps/{api,web} · packages/{indexer,rag,diary,talk,enhancer,stabilizer,subtitler,icogen} · tests · eval
 ├── bin/                 # 실행·운영 스크립트(PowerShell) — flay.ps1(전체) · common.ps1 · web/ · ai/ · backup/
 ├── docs/                # 문서 — plans/·design/(공용) · flay-web/ · flay-ai/
 ├── .claude/skills/      # Claude Code 스킬
@@ -116,10 +116,10 @@ Google Gemini · 외부 OpenAI 호환 API(OpenRouter 등) · 로컬 Ollama 를 �
 | 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`, `:3000`) |
 | 벡터 DB | Qdrant (Docker, `:6333`) — videos / posters_clip / faces / poster_ocr / poster_caption |
 | 관계 DB | SQLite (`data/sqlite/flay.db`) + FTS5(trigram) |
-| LLM | Ollama (`config.yaml.models.*`, `:11434`) — 검색·일기·비전 캡션 |
+| LLM | Ollama (`config.yaml.models.*`, `:11434`) — 검색·일기·대화·비전 캡션 |
 | 임베딩 | BGE-M3 (1024d), OpenCLIP ViT-L/14 (768d), InsightFace buffalo_l (512d), RapidOCR, NLLB-200 |
 
-디렉토리: `apps/`(API + 웹), `packages/`(indexer · rag · diary · enhancer · stabilizer · subtitler · icogen · settings), `config.yaml`(경로·모델·포트), `data/`(SQLite·Qdrant·잡 산출물, gitignore), `tests/`, `eval/`, `scripts/`(파이썬 진단 스크립트).
+디렉토리: `apps/`(API + 웹), `packages/`(indexer · rag · diary · talk · enhancer · stabilizer · subtitler · icogen · settings), `config.yaml`(경로·모델·포트), `data/`(SQLite·Qdrant·잡 산출물, gitignore), `tests/`, `eval/`, `scripts/`(파이썬 진단 스크립트).
 
 ```powershell
 # cwd = flay-ai/

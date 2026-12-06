@@ -174,6 +174,30 @@ multipart/form-data:
 
 응답: `{ "items": [hit + ocr_text, ...] }`
 
+## 대화
+
+일상 대화 챗봇(`/talk` 화면, `packages/talk`). 모델은 `config.yaml.models.talk_llm`, 수치는 `talk:` 절.
+
+매 턴 모델 입력은 system 한 개(성격·말투 → 사용자 정보 → 자주 나오는 사람 → 지금까지 대화 요약)와 요약되지 않은 최근 대화 원문이다. 직전 응답의 토큰 수(`prompt_eval_count + eval_count`)가 `talk.summarize_at_tokens` 를 넘으면 다음 턴을 시작할 때 최근 `talk.keep_recent` 개를 뺀 앞부분을 기존 요약에 합쳐 다시 쓴다. 원문은 DB(`talk_messages`)에 그대로 남는다. 최근 대화의 마지막이 챗봇 답이면(이어 말하기) 같은 화제로 계속 말하라는 지시(`prompts.CONTINUE_PROMPT`)를 그 턴의 입력 끝에만 붙이고 저장하지 않는다. 새 인물 정보 칸의 항목 틀은 `talk_prompts.yaml`(gitignore, 예시 `talk_prompts.example.yaml`)의 `person_template` 로 바꾼다.
+
+| 메서드·경로 | 본문 | 응답 |
+| --- | --- | --- |
+| `GET /api/talk/sessions` | — | `{sessions: [{id, title, updated_at, message_count}]}` |
+| `POST /api/talk/sessions` | — | `{id, title, updated_at, message_count}` |
+| `GET /api/talk/sessions/{id}` | — | `{id, title, summary, summary_upto, messages: [{id, role, content, created_at}]}` |
+| `PUT /api/talk/sessions/{id}` | `{title}` | `{ok}` |
+| `DELETE /api/talk/sessions/{id}` | — | `{ok}` (메시지 포함 삭제) |
+| `POST /api/talk/sessions/{id}/messages` | `{content}` | SSE |
+| `POST /api/talk/sessions/{id}/regenerate` | — | SSE (마지막 답을 지우고 다시 생성) |
+| `POST /api/talk/sessions/{id}/continue` | — | SSE (마지막 답 뒤에 답을 하나 더 생성, 마지막 메시지가 챗봇 답이어야 함) |
+| `GET /api/talk/profile` | — | `{persona, me, default_persona, person_template, model, persons: [{id, name, nickname, info}]}` |
+| `PUT /api/talk/profile` | `{persona, me}` | `{ok}` |
+| `POST /api/talk/persons` | `{name, nickname?, info?}` | `{id, name, nickname, info}` |
+| `PUT /api/talk/persons/{id}` | `{name, nickname?, info?}` | `{ok}` |
+| `DELETE /api/talk/persons/{id}` | — | `{ok}` |
+
+SSE 이벤트: `status {state: "summarizing"}` → `token {text}` × N → `done {message, user_message}` / `error {message}`. 스트림이 도중에 끊기면 그때까지 받은 답을 저장한다.
+
 ## 관리
 
 ### `GET /api/admin/stats`

@@ -119,9 +119,11 @@ async def _lifespan(app: FastAPI):
     try:
         from packages.diary.schema import ensure_diary_collection, init_diary_schema
         from packages.indexer.db import connect as _connect
+        from packages.talk.schema import init_talk_schema
 
         _c = _connect()
         init_diary_schema(_c)
+        init_talk_schema(_c)
         _c.close()
         from packages.indexer.embed_text import _qdrant
 
@@ -320,6 +322,11 @@ def create_app() -> FastAPI:
     from apps.api.routers.diary import router as diary_router
 
     app.include_router(diary_router)
+
+    # ---- 대화(talk) ----
+    from apps.api.routers.talk import router as talk_router
+
+    app.include_router(talk_router)
 
     # ---- 영상 안정화 ----
     from apps.api.routers.stabilize import router as stabilize_router

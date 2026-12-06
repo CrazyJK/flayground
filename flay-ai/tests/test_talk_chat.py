@@ -1,0 +1,209 @@
+"""route_talk 단위 테스트 — Ollama 호출(_stream_chat/_complete)은 가짜로 대체, 임시 DB 사용."""
+
+import asyncio
+
+import pytest
+
+from packages.indexer import db
+from packages.talk import chat, prompts, store
+from packages.talk.schema import init_talk_schema
+
+
+@pytest.fixture(autouse=True)
+def tmp_db(tmp_path, monkeypatch):
+    path = tmp_path / "talk_chat_test.db"
+    monkeypatch.setattr(db, "db_path", lambda: path)
+    c = db.connect()
+    init_talk_schema(c)
+    c.close()
+
+
+class Fake:
+    """가짜 Ollama: 호출 기록 + 지정한 답/토큰 수 반환."""
+
+    def __init__(self, monkeypatch, reply="응, 그랬구나.", tokens=(100, 20), summary="요약문"):
+        self.chat_calls: list[list[dict]] = []
+        self.summary_calls: list[list[dict]] = []
+        self.reply = reply
+        self.tokens = tokens
+        self.summary = summary
+        self.summary_fails = False
+        outer = self
+
+        async def stream_chat(messages):
+            outer.chat_calls.append(messages)
+            yield {"message": {"content": outer.reply[:2]}}
+            yield {
+                "message": {"content": outer.reply[2:]},
+                "done": True,
+                "prompt_eval_count": outer.tokens[0],
+                "eval_count": outer.tokens[1],
+            }
+
+        async def complete(messages):
+            outer.summary_calls.append(messages)
+            if outer.summary_fails:
+                raise RuntimeError("boom")
+            return outer.summary
+
+        monkeypatch.setattr(chat, "_stream_chat", stream_chat)
+        monkeypatch.setattr(chat, "_complete", complete)
+
+
+def run(session_id, text, cont=False):
+    async def go():
+        return [ev async for ev in chat.route_talk(session_id, text, cont)]
+
+    return asyncio.run(go())
+
+
+def _fill(sid, n=12):
+    """user/assistant 번갈아 n 개 저장 → id 목록."""
+    return [
+        store.add_message(sid, "user" if i % 2 == 0 else "assistant", f"m{i}")["id"]
+        for i in range(n)
+    ]
+
+
+def test_turn_messages_and_done(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    events = run(sid, "오늘 고기 먹었어.")
+    assert [e["type"] for e in events] == ["token", "token", "done"]
+    msgs = fake.chat_calls[0]
+    assert [m["role"] for m in msgs] == ["system", "user"]
+    assert msgs[-1]["content"] == "오늘 고기 먹었어."
+    done = events[-1]
+    assert done["message"]["content"] == "응, 그랬구나."
+    assert done["user_message"]["content"] == "오늘 고기 먹었어."
+    s = store.get_session(sid)
+    assert s["title"] == "오늘 고기 먹었어."
+    assert s["last_prompt_tokens"] == 120
+
+
+def test_only_after_summary_upto_is_sent(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    m1 = store.add_message(sid, "user", "옛날 말")
+    store.add_message(sid, "assistant", "옛날 답")
+    store.update_session(sid, summary="앞부분 요약", summary_upto=m1["id"] + 1)
+    run(sid, "새 말")
+    msgs = fake.chat_calls[0]
+    assert [m["content"] for m in msgs[1:]] == ["새 말"]
+    assert "앞부분 요약" in msgs[0]["content"]
+
+
+def test_summarize_when_over_threshold(monkeypatch):
+    fake = Fake(monkeypatch)
+    keep = chat.load_config()["talk"]["keep_recent"]
+    sid = store.create_session()["id"]
+    ids = _fill(sid)
+    store.update_session(sid, last_prompt_tokens=10**6)
+    events = run(sid, "마지막 말")
+    assert events[0] == {"type": "status", "state": "summarizing"}
+    assert len(fake.summary_calls) == 1
+    # 12 + 이번 user 1 = 13개 중 최근 keep 개는 원문으로 남고 앞부분이 요약됨
+    all_ids = ids + [events[-1]["user_message"]["id"]]
+    s = store.get_session(sid)
+    assert s["summary"] == "요약문"
+    assert s["summary_upto"] == all_ids[-keep - 1]
+    assert s["last_prompt_tokens"] == 120  # 이번 답 기준으로 다시 저장
+    assert len(fake.chat_calls[0][1:]) == keep
+
+
+def test_no_summary_under_threshold(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    _fill(sid)
+    store.update_session(sid, last_prompt_tokens=1)
+    events = run(sid, "말")
+    assert not fake.summary_calls
+    assert all(e["type"] != "status" for e in events)
+
+
+def test_summary_failure_still_answers(monkeypatch):
+    fake = Fake(monkeypatch)
+    fake.summary_fails = True
+    sid = store.create_session()["id"]
+    _fill(sid)
+    store.update_session(sid, last_prompt_tokens=10**6)
+    events = run(sid, "말")
+    assert events[-1]["type"] == "done"
+    assert store.get_session(sid)["summary_upto"] == 0
+
+
+def test_regenerate_replaces_assistant(monkeypatch):
+    fake = Fake(monkeypatch, reply="다시 한 답")
+    sid = store.create_session()["id"]
+    store.add_message(sid, "user", "질문")
+    store.add_message(sid, "assistant", "예전 답")
+    events = run(sid, None)
+    assert events[-1]["type"] == "done"
+    assert events[-1]["user_message"] is None
+    msgs = store.list_messages(sid)
+    assert [(m["role"], m["content"]) for m in msgs] == [
+        ("user", "질문"),
+        ("assistant", "다시 한 답"),
+    ]
+    assert [m["role"] for m in fake.chat_calls[0]] == ["system", "user"]
+
+
+def test_regenerate_without_user_is_error(monkeypatch):
+    Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    assert run(sid, None)[-1]["type"] == "error"
+
+
+def test_continue_adds_assistant_after_assistant(monkeypatch):
+    fake = Fake(monkeypatch, reply="이어서 한 말")
+    sid = store.create_session()["id"]
+    store.add_message(sid, "user", "질문")
+    store.add_message(sid, "assistant", "첫 답")
+    events = run(sid, None, cont=True)
+    assert events[-1]["type"] == "done"
+    assert events[-1]["user_message"] is None
+    # 이어 말하기 지시는 모델 입력에만 붙고 저장되지 않는다
+    sent = fake.chat_calls[0]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert sent[-1]["content"] == prompts.CONTINUE_PROMPT
+    assert [(m["role"], m["content"]) for m in store.list_messages(sid)] == [
+        ("user", "질문"),
+        ("assistant", "첫 답"),
+        ("assistant", "이어서 한 말"),
+    ]
+
+
+def test_continue_without_assistant_is_error(monkeypatch):
+    Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    store.add_message(sid, "user", "질문")
+    assert run(sid, None, cont=True)[-1]["type"] == "error"
+    assert len(store.list_messages(sid)) == 1
+
+
+def test_regenerate_continued_reply(monkeypatch):
+    fake = Fake(monkeypatch, reply="다시 이어 한 말")
+    sid = store.create_session()["id"]
+    store.add_message(sid, "user", "질문")
+    store.add_message(sid, "assistant", "첫 답")
+    store.add_message(sid, "assistant", "이어 한 말")
+    events = run(sid, None)
+    assert events[-1]["type"] == "done"
+    assert fake.chat_calls[0][-1]["content"] == prompts.CONTINUE_PROMPT
+    assert [m["content"] for m in store.list_messages(sid)] == ["질문", "첫 답", "다시 이어 한 말"]
+
+
+def test_cancelled_stream_saves_partial(monkeypatch):
+    Fake(monkeypatch)
+    sid = store.create_session()["id"]
+
+    async def go():
+        gen = chat.route_talk(sid, "말")
+        ev = await gen.__anext__()  # 첫 토큰만 받고 끊는다
+        assert ev["type"] == "token"
+        await gen.aclose()
+
+    asyncio.run(go())
+    msgs = store.list_messages(sid)
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[-1]["content"] == "응,"

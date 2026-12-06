@@ -51,6 +51,8 @@ models:
   llm:            "huihui_ai/qwen2.5-abliterate:7b"
   # 일기형 대화(일상 챗)·요약·태그 추출 전용 LLM. Gemma 4 12B 의 무검열(abliterated) 판 — 생각 단계는 끄고 호출.
   # 영상 검색(llm)과 분리 — 페르소나(수동적 경청자)와 도구셋이 전혀 다름.
+  # 대화(talk) 전용 LLM.
+  talk_llm:       "huihui_ai/gemma-4-abliterated:12b"
   diary_llm:      "huihui_ai/gemma-4-abliterated:12b"
   # 포스터 캡션·일기 이미지 묘사용 비전(VLM) 모델. think 를 끌 수 있는 무검열 모델 사용.
   # 배치 캡션 전용 — 검색엔 미사용. 교체 시 이 한 줄만 변경(파이프라인은 모델 비종속).
@@ -141,6 +143,21 @@ diary:
   # 태그 제외 임계값: 화면에서 이 횟수 이상 지운 태그는 LLM 이 내놓아도 코드가 걸러 낸다.
   # (1회 이상 지운 태그는 프롬프트에 '제외 태그' 힌트로만 전달)
   tag_reject_block: 2
+
+talk:
+  # 대화(talk) 응답 생성 온도 + top_p
+  temperature: 0.8
+  top_p: 0.95
+  # Ollama 컨텍스트 창(토큰). system + 최근 대화가 이 안에 들어가야 한다.
+  num_ctx: 8192
+  # 답변 최대 토큰(폭주 방지 상한)
+  max_tokens: 400
+  # 직전 응답의 prompt_eval_count + eval_count 가 이 값을 넘으면 다음 턴 전에 오래된 대화를 요약
+  summarize_at_tokens: 5000
+  # 요약할 때 원문 그대로 남길 최근 메시지 수
+  keep_recent: 12
+  # 요약 응답 최대 토큰
+  summary_max_tokens: 600
 
 stabilize:
   # 영상 안정화 (docs/flay-ai/video-stabilization-plan.md). 잡 산출물은 data/stabilize/ (.gitignore).

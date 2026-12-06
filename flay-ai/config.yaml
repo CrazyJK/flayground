@@ -46,6 +46,8 @@ data:
   diary_dir:       "K:/Crazy/Diary"
   # 일기 첨부 이미지(레거시 base64 추출분) 저장 경로 — /static/diary-assets 로 서빙
   diary_assets:    "data/diary_assets"
+  # 대화(talk) 첨부 사진·동영상 저장 경로 — /static/talk-assets 로 서빙
+  talk_assets:     "data/talk_assets"
 
 models:
   llm:            "huihui_ai/qwen2.5-abliterate:7b"

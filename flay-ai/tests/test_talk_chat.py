@@ -207,3 +207,48 @@ def test_cancelled_stream_saves_partial(monkeypatch):
     msgs = store.list_messages(sid)
     assert [m["role"] for m in msgs] == ["user", "assistant"]
     assert msgs[-1]["content"] == "응,"
+
+
+def test_attachments_are_described_and_sent_as_markers(monkeypatch):
+    fake = Fake(monkeypatch)
+    seen = []
+
+    def describe_image(path):
+        seen.append(("image", path.name))
+        return "창가에 앉은 고양이"
+
+    def describe_video(path):
+        seen.append(("video", path.name))
+        return ""  # 묘사 실패 → 마커만
+
+    monkeypatch.setattr(chat, "describe_image_file", describe_image)
+    monkeypatch.setattr(chat, "describe_video", describe_video)
+    sid = store.create_session()["id"]
+    atts = [
+        {"kind": "image", "url": store.ASSET_URL_PREFIX + "a.jpg"},
+        {"kind": "video", "url": store.ASSET_URL_PREFIX + "b.mp4"},
+    ]
+
+    async def go():
+        return [ev async for ev in chat.route_talk(sid, "", attachments=atts)]
+
+    events = asyncio.run(go())
+    assert events[0] == {"type": "status", "state": "describing"}
+    assert seen == [("image", "a.jpg"), ("video", "b.mp4")]
+    # 저장: 본문은 그대로(빈 문자열), 묘사는 attachments 에
+    saved = store.list_messages(sid)[0]
+    assert saved["content"] == ""
+    assert [a["caption"] for a in saved["attachments"]] == ["창가에 앉은 고양이", ""]
+    assert events[-1]["user_message"]["attachments"] == saved["attachments"]
+    assert store.get_session(sid)["title"] == "사진"
+    # 모델 입력: 마커 줄 + system 끝의 안내
+    sent = fake.chat_calls[0]
+    assert sent[1]["content"] == "[사진: 창가에 앉은 고양이]\n[동영상]"
+    assert sent[0]["content"].endswith(prompts.MEDIA_NOTE)
+
+
+def test_no_media_note_without_attachments(monkeypatch):
+    fake = Fake(monkeypatch)
+    sid = store.create_session()["id"]
+    run(sid, "말")
+    assert prompts.MEDIA_NOTE not in fake.chat_calls[0][0]["content"]

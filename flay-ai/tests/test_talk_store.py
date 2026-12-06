@@ -123,3 +123,50 @@ def test_profile_response_has_person_template(monkeypatch):
 
     monkeypatch.setattr(prompts, "person_template", lambda: "틀: ")
     assert talk.talk_profile()["person_template"] == "틀: "
+
+
+def test_attachments_roundtrip_and_migration():
+    c = db.connect()
+    try:
+        # 첨부 컬럼이 없던 DB 를 흉내 → init 이 컬럼을 추가한다
+        c.execute("ALTER TABLE talk_messages DROP COLUMN attachments")
+        init_talk_schema(c)
+    finally:
+        c.close()
+    sid = store.create_session()["id"]
+    plain = store.add_message(sid, "assistant", "응")
+    att = [{"kind": "image", "url": store.ASSET_URL_PREFIX + "a.jpg", "caption": ""}]
+    m = store.add_message(sid, "user", "이것 봐", att)
+    assert plain["attachments"] == [] and m["attachments"] == att
+    store.set_attachments(m["id"], [{**att[0], "caption": "고양이"}])
+    got = store.list_messages(sid)
+    assert got[0]["attachments"] == []
+    assert got[1]["attachments"][0]["caption"] == "고양이"
+
+
+def test_delete_session_removes_unshared_assets(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "assets_dir", lambda: tmp_path)
+    for name in ("own.jpg", "shared.jpg"):
+        (tmp_path / name).write_bytes(b"x")
+
+    def att(name):
+        return [{"kind": "image", "url": store.ASSET_URL_PREFIX + name, "caption": ""}]
+
+    a = store.create_session()["id"]
+    b = store.create_session()["id"]
+    store.add_message(a, "user", "", att("own.jpg") + att("shared.jpg"))
+    store.add_message(b, "user", "", att("shared.jpg"))
+    store.delete_session(a)
+    assert not (tmp_path / "own.jpg").exists()
+    assert (tmp_path / "shared.jpg").exists()  # 다른 대화가 쓰는 파일은 남긴다
+    store.delete_session(b)
+    assert not (tmp_path / "shared.jpg").exists()
+
+
+def test_input_placeholder_default_and_override(tmp_path, monkeypatch):
+    f = tmp_path / "talk_prompts.yaml"
+    monkeypatch.setattr(prompts, "repo_path", lambda name: f)
+    assert prompts.input_placeholder() == prompts.DEFAULT_INPUT_PLACEHOLDER  # 파일 없음
+    f.write_text('input_placeholder: "하고 싶은 말"\n', encoding="utf-8")
+    assert prompts.input_placeholder() == "하고 싶은 말"
+    assert prompts.person_template() == prompts.DEFAULT_PERSON_TEMPLATE  # 다른 키는 기본값

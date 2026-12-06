@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from packages.indexer.db import connect
+from packages.settings import load_config, repo_path
+
+# 첨부 파일 URL 접두사 — 파일명은 내용 SHA1 + 확장자
+ASSET_URL_PREFIX = "/static/talk-assets/"
 
 
 def _now() -> str:
@@ -15,6 +21,11 @@ def _now() -> str:
 
 def _rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
+
+
+def assets_dir() -> Path:
+    """첨부 사진·동영상 저장 폴더(config data.talk_assets, 기본 data/talk_assets)."""
+    return repo_path(load_config()["data"].get("talk_assets", "data/talk_assets"))
 
 
 # --- 세션 ---------------------------------------------------------
@@ -70,12 +81,23 @@ def rename_session(session_id: int, title: str) -> None:
 
 
 def delete_session(session_id: int) -> None:
-    """세션과 그 메시지 삭제."""
+    """세션과 그 메시지 삭제. 첨부 파일도 지운다(다른 대화가 같은 파일을 쓰면 남긴다)."""
     conn = connect()
     try:
+        rows = conn.execute(
+            "SELECT attachments FROM talk_messages WHERE session_id = ? AND attachments != '[]'",
+            (session_id,),
+        ).fetchall()
+        names = {a["url"].rsplit("/", 1)[-1] for r in rows for a in json.loads(r["attachments"])}
         conn.execute("DELETE FROM talk_messages WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM talk_sessions WHERE id = ?", (session_id,))
         conn.commit()
+        for name in names:
+            used = conn.execute(
+                "SELECT 1 FROM talk_messages WHERE attachments LIKE ? LIMIT 1", (f"%{name}%",)
+            ).fetchone()
+            if not used:
+                (assets_dir() / name).unlink(missing_ok=True)
     finally:
         conn.close()
 
@@ -100,34 +122,63 @@ def update_session(session_id: int, **fields: Any) -> None:
 # --- 메시지 -------------------------------------------------------
 
 
-def add_message(session_id: int, role: str, content: str) -> dict[str, Any]:
-    """메시지 추가 → {id, role, content, created_at}."""
+def add_message(
+    session_id: int, role: str, content: str, attachments: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """메시지 추가 → {id, role, content, created_at, attachments}.
+
+    attachments: [{"kind": "image"|"video", "url", "caption"}] (없으면 빈 목록).
+    """
     now = _now()
+    attachments = attachments or []
     conn = connect()
     try:
         cur = conn.execute(
-            "INSERT INTO talk_messages(session_id, role, content, created_at) VALUES(?,?,?,?)",
-            (session_id, role, content, now),
+            "INSERT INTO talk_messages(session_id, role, content, created_at, attachments) "
+            "VALUES(?,?,?,?,?)",
+            (session_id, role, content, now, json.dumps(attachments, ensure_ascii=False)),
         )
         conn.commit()
-        return {"id": cur.lastrowid, "role": role, "content": content, "created_at": now}
+        return {
+            "id": cur.lastrowid,
+            "role": role,
+            "content": content,
+            "created_at": now,
+            "attachments": attachments,
+        }
+    finally:
+        conn.close()
+
+
+def set_attachments(message_id: int, attachments: list[dict[str, Any]]) -> None:
+    """메시지의 첨부 목록을 바꾼다(묘사를 채운 뒤 다시 저장할 때 쓴다)."""
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE talk_messages SET attachments = ? WHERE id = ?",
+            (json.dumps(attachments, ensure_ascii=False), message_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 
 
 def list_messages(session_id: int, after_id: int = 0) -> list[dict[str, Any]]:
-    """세션 메시지(id 오름차순). after_id 보다 큰 id 만."""
+    """세션 메시지(id 오름차순) — {id, role, content, created_at, attachments}. after_id 보다 큰 id 만."""
     conn = connect()
     try:
-        return _rows(
+        msgs = _rows(
             conn.execute(
-                "SELECT id, role, content, created_at FROM talk_messages "
+                "SELECT id, role, content, created_at, attachments FROM talk_messages "
                 "WHERE session_id = ? AND id > ? ORDER BY id",
                 (session_id, after_id),
             ).fetchall()
         )
     finally:
         conn.close()
+    for m in msgs:
+        m["attachments"] = json.loads(m["attachments"])
+    return msgs
 
 
 def delete_last_assistant(session_id: int) -> bool:

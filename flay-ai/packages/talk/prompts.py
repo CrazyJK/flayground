@@ -10,6 +10,9 @@ from packages.settings import repo_path
 # person_template 로 바꾼다(예시: talk_prompts.example.yaml).
 DEFAULT_PERSON_TEMPLATE = "기본: \n성격: \n관계: \n특징: "
 
+# 입력창이 비었을 때 보이는 안내 문구 기본값. talk_prompts.yaml 의 input_placeholder 로 바꾼다.
+DEFAULT_INPUT_PLACEHOLDER = "메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"
+
 # 성격·말투 기본값. 사용자가 화면에서 직접 고쳐 DB(talk_profile)에 저장하면 그 값이 우선한다.
 DEFAULT_PERSONA = (
     "너는 사용자의 오랜 친구야. 반말로 2~4문장만 말해.\n"
@@ -41,24 +44,44 @@ CONTINUE_PROMPT = (
     "이 지시는 언급하지 마.)"
 )
 
+# 첨부가 있는 대화에서만 system 끝에 붙이는 안내.
+# 왜: 대화 모델은 사진을 직접 보지 못하고 비전 모델이 쓴 묘사('[사진: …]')만 받는다 — 그 표기가 무엇인지 알려 준다.
+MEDIA_NOTE = (
+    "대화에 나오는 [사진: …]·[동영상: …] 은 사용자가 보낸 사진·동영상을 글로 옮긴 것이다. "
+    "직접 본 것처럼 자연스럽게 반응하고, 대괄호 표기를 따라 쓰지 마."
+)
 
-def person_template() -> str:
-    """새 인물 정보 칸의 항목 틀을 돌려준다.
 
-    `talk_prompts.yaml` 의 `person_template` 값을 호출마다 읽으므로 파일을 고치면 재시작 없이
-    다음 호출부터 반영된다. 파일·키가 없거나 값이 비었거나 yaml 해석에 실패하면 기본값.
+def _override(key: str, default: str) -> str:
+    """`talk_prompts.yaml`(gitignore, 개인 문구)의 값을 돌려준다.
+
+    호출마다 파일을 읽으므로 고치면 재시작 없이 다음 호출부터 반영된다.
+
+    Args:
+        key: yaml 최상위 키.
+        default: 파일·키가 없거나 값이 비었거나 yaml 해석에 실패했을 때 쓸 값.
 
     Returns:
-        항목 틀 문자열.
+        오버라이드 값(끝의 줄바꿈 제거) 또는 default.
     """
     try:
         data = yaml.safe_load(repo_path("talk_prompts.yaml").read_text(encoding="utf-8")) or {}
-        value = data.get("person_template") if isinstance(data, dict) else None
+        value = data.get(key) if isinstance(data, dict) else None
     except (yaml.YAMLError, OSError):
-        return DEFAULT_PERSON_TEMPLATE
+        return default
     if isinstance(value, str) and value.strip():
         return value.rstrip("\n")
-    return DEFAULT_PERSON_TEMPLATE
+    return default
+
+
+def person_template() -> str:
+    """새 인물 정보 칸의 항목 틀(`talk_prompts.yaml` 의 `person_template`, 없으면 기본값)."""
+    return _override("person_template", DEFAULT_PERSON_TEMPLATE)
+
+
+def input_placeholder() -> str:
+    """입력창 안내 문구(`talk_prompts.yaml` 의 `input_placeholder`, 없으면 기본값)."""
+    return _override("input_placeholder", DEFAULT_INPUT_PLACEHOLDER)
 
 
 def build_system(persona: str, me: str, persons: list[dict], summary: str) -> str:

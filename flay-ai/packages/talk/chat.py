@@ -1,10 +1,15 @@
 """대화(talk) 라우팅: 매 턴 system + 최근 대화로 Ollama 에 묻고, 길어지면 오래된 원문을 요약으로 바꾼다.
 
-이벤트(SSE 로 그대로 전달): status(state=summarizing) / token(text) / done(message, user_message) / error(message).
+첨부 사진·동영상은 대화 모델에 직접 넣지 않는다 — 비전 모델(config.models.vision)이 한 번 묘사하고,
+그 묘사를 '[사진: …]'·'[동영상: …]' 줄로 메시지 본문 뒤에 붙여 대화 모델에 보낸다.
+
+이벤트(SSE 로 그대로 전달): status(state=describing|summarizing) / token(text) /
+done(message, user_message) / error(message).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -12,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from packages.diary.vision import describe_image_file, describe_video
 from packages.settings import load_config
 from packages.talk import prompts, store
 
@@ -73,8 +79,20 @@ async def _complete(messages: list[dict]) -> str:
         return ((r.json().get("message") or {}).get("content") or "").strip()
 
 
+def _with_media(m: dict[str, Any]) -> str:
+    """모델에 보낼 메시지 본문 — 첨부마다 '[사진: 묘사]'·'[동영상: 묘사]' 줄을 덧붙인다."""
+    marks = []
+    for a in m.get("attachments") or []:
+        label = "동영상" if a["kind"] == "video" else "사진"
+        marks.append(f"[{label}: {a['caption']}]" if a.get("caption") else f"[{label}]")
+    return "\n".join(p for p in (m["content"], *marks) if p)
+
+
 async def route_talk(
-    session_id: int, user_text: str | None, cont: bool = False
+    session_id: int,
+    user_text: str | None,
+    cont: bool = False,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """한 턴을 처리하며 이벤트를 내보낸다.
 
@@ -84,6 +102,8 @@ async def route_talk(
         cont: user_text 가 None 일 때만 쓴다. False 면 '다시 답하기'(마지막 assistant 를 지우고
             다시 생성), True 면 '이어 말하기'(마지막 assistant 뒤에 답을 하나 더 만든다).
             어느 쪽이든 모델 입력의 마지막이 assistant 면 prompts.CONTINUE_PROMPT 를 덧붙인다.
+        attachments: 새 턴에 붙은 첨부 [{"kind": "image"|"video", "url"}] (업로드된 파일).
+            메시지를 먼저 저장한 뒤 비전 모델로 하나씩 묘사해 caption 을 채운다.
 
     Yields:
         status / token / done / error 이벤트 dict.
@@ -99,9 +119,18 @@ async def route_talk(
             return
         user_msg: dict[str, Any] | None = None
         if user_text is not None:
-            user_msg = store.add_message(session_id, "user", user_text)
+            atts = [{**a, "caption": ""} for a in attachments or []]
+            user_msg = store.add_message(session_id, "user", user_text, atts)
             if not sess["title"]:
-                store.update_session(session_id, title=user_text.strip()[:30])
+                store.update_session(session_id, title=user_text.strip()[:30] or "사진")
+            # --- 첨부 묘사: 비전 모델 호출은 블로킹이라 스레드에서 돌린다 --------------
+            if atts:
+                yield {"type": "status", "state": "describing"}
+                for a in atts:
+                    path = store.assets_dir() / a["url"].rsplit("/", 1)[-1]
+                    describe = describe_video if a["kind"] == "video" else describe_image_file
+                    a["caption"] = await asyncio.to_thread(describe, path)
+                store.set_attachments(user_msg["id"], atts)
         else:
             if not cont:
                 store.delete_last_assistant(session_id)
@@ -120,7 +149,7 @@ async def route_talk(
             if old:
                 yield {"type": "status", "state": "summarizing"}
                 transcript = "\n".join(
-                    f"{'사용자' if m['role'] == 'user' else '챗봇'}: {m['content']}" for m in old
+                    f"{'사용자' if m['role'] == 'user' else '챗봇'}: {_with_media(m)}" for m in old
                 )
                 try:
                     summary = await _complete(
@@ -150,8 +179,10 @@ async def route_talk(
             profile["persona"], profile["me"], store.list_persons(), sess["summary"]
         )
         history = store.list_messages(session_id, after_id=sess["summary_upto"])
+        if any(m["attachments"] for m in history):
+            system += "\n\n" + prompts.MEDIA_NOTE
         messages = [{"role": "system", "content": system}] + [
-            {"role": m["role"], "content": m["content"]} for m in history
+            {"role": m["role"], "content": _with_media(m)} for m in history
         ]
         # 마지막이 챗봇 말이면(이어 말하기) 저장하지 않는 지시를 덧붙여 혼자 말을 잇게 한다
         if history and history[-1]["role"] == "assistant":

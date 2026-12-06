@@ -11,3 +11,6 @@ person_template: |
   성격:
   관계:
   특징:
+
+# 대화 입력창이 비어 있을 때 보이는 안내 문구.
+input_placeholder: "메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"

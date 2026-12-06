@@ -1,24 +1,30 @@
 """대화(talk) API 라우터.
 
 - GET/POST /api/talk/sessions, GET/PUT/DELETE /api/talk/sessions/{id}
-- POST /api/talk/sessions/{id}/messages    (SSE) 사용자 메시지 + 답변 생성
+- POST /api/talk/sessions/{id}/messages    (SSE) 사용자 메시지(첨부 포함) + 답변 생성
+- POST /api/talk/upload                    사진·동영상 업로드(multipart) → asset URL
+- GET  /static/talk-assets/{name}          첨부 파일 서빙
 - POST /api/talk/sessions/{id}/regenerate  (SSE) 마지막 답변 다시 생성
 - POST /api/talk/sessions/{id}/continue    (SSE) 마지막 답변 뒤에 답을 하나 더 생성
 - GET/PUT /api/talk/profile, POST/PUT/DELETE /api/talk/persons[/{id}]
 
-SSE 이벤트: status(state=summarizing) / token(text) / done(message, user_message) / error(message).
+SSE 이벤트: status(state=describing|summarizing) / token(text) / done(message, user_message) /
+error(message).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
+import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from packages.settings import load_config
 from packages.talk import prompts, store
@@ -27,9 +33,29 @@ from packages.talk.chat import route_talk
 log = logging.getLogger(__name__)
 router = APIRouter()
 
+# 한 메시지당 첨부 상한
+MAX_ATTACHMENTS = 8
+# 업로드 허용 타입(content-type → (종류, 확장자)). 확장자 폴백도 같은 집합.
+_UPLOAD_TYPES = {
+    "image/jpeg": ("image", "jpg"),
+    "image/png": ("image", "png"),
+    "image/webp": ("image", "webp"),
+    "image/gif": ("image", "gif"),
+    "video/mp4": ("video", "mp4"),
+    "video/webm": ("video", "webm"),
+    "video/quicktime": ("video", "mov"),
+}
+_EXT_KIND = {ext: kind for kind, ext in _UPLOAD_TYPES.values()} | {"jpeg": "image"}
+# 업로드된 asset 이름(sha1.확장자) — 메시지의 attachments URL 검증·서빙용
+_ASSET_RE = re.compile(r"^[0-9a-f]{40}\.(jpg|png|webp|gif|mp4|webm|mov)$")
+
 
 class MessageRequest(BaseModel):
-    content: str
+    content: str = ""
+    attachments: list[str] = Field(
+        default_factory=list,
+        description="업로드된 asset URL(/static/talk-assets/..), 최대 8개",
+    )
 
 
 class TitleRequest(BaseModel):
@@ -51,12 +77,29 @@ def _sse_bytes(ev: dict[str, Any]) -> bytes:
     return ("data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n").encode()
 
 
-def _stream(session_id: int, user_text: str | None, cont: bool = False) -> StreamingResponse:
+def _valid_attachments(urls: list[str]) -> list[dict[str, Any]]:
+    """메시지의 attachments 검증 — 업로드돼 있는 talk_assets 파일만 [{kind, url}] 로 돌려준다."""
+    out: list[dict[str, Any]] = []
+    for url in urls[:MAX_ATTACHMENTS]:
+        name = url.rsplit("/", 1)[-1]
+        if not url.startswith(store.ASSET_URL_PREFIX) or not _ASSET_RE.match(name):
+            continue
+        if (store.assets_dir() / name).exists():
+            out.append({"kind": _EXT_KIND[name.rsplit(".", 1)[-1]], "url": url})
+    return out
+
+
+def _stream(
+    session_id: int,
+    user_text: str | None,
+    cont: bool = False,
+    attachments: list[dict[str, Any]] | None = None,
+) -> StreamingResponse:
     """route_talk 이벤트를 SSE 로 변환."""
 
     async def sse() -> AsyncGenerator[bytes, None]:
         try:
-            async for ev in route_talk(session_id, user_text, cont):
+            async for ev in route_talk(session_id, user_text, cont, attachments):
                 yield _sse_bytes(ev)
         except Exception as e:
             log.exception("talk error: %s", e)
@@ -111,10 +154,11 @@ def talk_session_delete(session_id: int) -> dict[str, bool]:
 
 @router.post("/api/talk/sessions/{session_id}/messages")
 async def talk_message(session_id: int, req: MessageRequest):
-    if not req.content.strip():
+    attachments = _valid_attachments(req.attachments)
+    if not req.content.strip() and not attachments:
         raise HTTPException(422, "content is empty")
     _require_session(session_id)
-    return _stream(session_id, req.content.strip())
+    return _stream(session_id, req.content.strip(), attachments=attachments)
 
 
 @router.post("/api/talk/sessions/{session_id}/regenerate")
@@ -129,12 +173,67 @@ async def talk_continue(session_id: int):
     return _stream(session_id, None, cont=True)
 
 
+@router.post("/api/talk/upload")
+async def talk_upload(file: UploadFile) -> dict[str, Any]:
+    """사진·동영상 업로드 — multipart 스트리밍 저장 → {url, kind, bytes}.
+
+    파일명은 내용 SHA1 + 확장자(같은 파일은 한 번만 저장). 크기 상한은 config.server 의
+    upload_max_bytes(사진)·upload_video_max_bytes(동영상), 넘으면 413.
+    """
+    hit = _UPLOAD_TYPES.get((file.content_type or "").lower())
+    if not hit:
+        ext = (file.filename or "").lower().rsplit(".", 1)[-1]
+        if ext in _EXT_KIND:
+            hit = (_EXT_KIND[ext], "jpg" if ext == "jpeg" else ext)
+    if not hit:
+        raise HTTPException(415, "jpg/png/webp/gif 사진과 mp4/webm/mov 동영상만 올릴 수 있습니다")
+    kind, ext = hit
+
+    server = load_config()["server"]
+    key = "upload_video_max_bytes" if kind == "video" else "upload_max_bytes"
+    max_bytes = int(server[key])
+    folder = store.assets_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+
+    h = hashlib.sha1()
+    total = 0
+    tmp = folder / f".upload-{uuid.uuid4().hex}.tmp"
+    try:
+        with tmp.open("wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(413, f"{max_bytes // (1024 * 1024)}MB 이하만 올릴 수 있습니다")
+                h.update(chunk)
+                f.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "빈 파일")
+        final = folder / f"{h.hexdigest()}.{ext}"
+        if not final.exists():
+            tmp.replace(final)
+        return {"url": f"{store.ASSET_URL_PREFIX}{final.name}", "kind": kind, "bytes": total}
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@router.get("/static/talk-assets/{name}")
+def talk_asset(name: str) -> FileResponse:
+    """첨부 파일 서빙 — 업로드 규칙(sha1.확장자)에 맞는 이름만 허용한다."""
+    if not _ASSET_RE.match(name):
+        raise HTTPException(400, "bad name")
+    p = store.assets_dir() / name
+    if not p.exists():
+        raise HTTPException(404, "asset not found")
+    return FileResponse(str(p))
+
+
 @router.get("/api/talk/profile")
 def talk_profile() -> dict[str, Any]:
     return {
         **store.get_profile(),
         "default_persona": prompts.DEFAULT_PERSONA,
         "person_template": prompts.person_template(),
+        "input_placeholder": prompts.input_placeholder(),
         "model": load_config()["models"]["talk_llm"],
         "persons": store.list_persons(),
     }

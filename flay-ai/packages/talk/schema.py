@@ -18,12 +18,15 @@ CREATE TABLE IF NOT EXISTS talk_sessions (
 );
 
 -- 대화 메시지: role = 'user' | 'assistant'
+-- attachments = 첨부 사진·동영상 JSON 배열 [{kind: 'image'|'video', url, caption}]
+--   url = /static/talk-assets/<sha1>.<확장자>(파일은 data/talk_assets), caption = 비전 모델 묘사
 CREATE TABLE IF NOT EXISTS talk_messages (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id  INTEGER NOT NULL,
-  role        TEXT NOT NULL,
-  content     TEXT NOT NULL,
-  created_at  TEXT NOT NULL
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   INTEGER NOT NULL,
+  role         TEXT NOT NULL,
+  content      TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  attachments  TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_talk_msg_session ON talk_messages(session_id);
 
@@ -48,8 +51,11 @@ CREATE TABLE IF NOT EXISTS talk_persons (
 def init_talk_schema(conn: sqlite3.Connection) -> None:
     """대화 테이블 생성(멱등) + 마이그레이션. 매 기동마다 호출해도 안전."""
     conn.executescript(TALK_SCHEMA)
-    # 기존 DB 마이그레이션: nickname 컬럼 추가(CREATE TABLE IF NOT EXISTS 는 컬럼 추가 안 함)
+    # 기존 DB 마이그레이션: 없는 컬럼 추가(CREATE TABLE IF NOT EXISTS 는 컬럼 추가 안 함)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_persons)")}
     if "nickname" not in cols:
         conn.execute("ALTER TABLE talk_persons ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_messages)")}
+    if "attachments" not in cols:
+        conn.execute("ALTER TABLE talk_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
     conn.commit()

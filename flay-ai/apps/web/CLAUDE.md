@@ -12,6 +12,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/labels` | `src/app/labels/page.tsx` | 얼굴 클러스터 수동 라벨링 |
 | `/ico` | `src/app/ico/page.tsx` | 이미지 → 멀티해상도 ICO 생성 |
 | `/diary` | `src/app/diary/page.tsx` | 일기형 대화 + 첨부 미디어(뷰 전환) |
+| `/talk` | `src/app/talk/page.tsx` | 일상 대화 챗봇 (SSE 스트리밍, 대화 목록·설정 패널) |
 | `/stabilize`, `/enhance`, `/subtitle` | 각 `page.tsx` | 영상 안정화 · 화질 개선 · 자막 생성 잡 |
 | `/admin` | `src/app/admin/page.tsx` | 시스템 모니터링(SSE push) + 인덱서 작업 트리거 |
 
@@ -28,7 +29,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 - **타입**: 헤드라인 `font-semibold`(600) + `tracking-tight`, 본문 `font-normal`. **weight 500(`font-medium`) 금지** — 300/400/600/700만.
 - **그라데이션 배경·텍스처 금지.** (VideoCard 포스터 위 가독용 스크림 그라데이션만 예외.)
 - **라이트/다크 둘 다 유지**(헤더 토글). 한국어 UI 유지.
-- **예외**: `/admin` 은 정보 밀도가 높아 여백·radius 를 절제해 적용. `/diary` 는 별도 무드(`.diary-mood` 세리프·따뜻한 색조) 유지 — Apple 토큰으로 덮지 말 것.
+- **예외**: `/admin` 은 정보 밀도가 높아 여백·radius 를 절제해 적용. `/diary`·`/talk` 는 별도 무드(`.diary-mood` 손글씨체·슬레이트 색조, 강조색 `--diary-accent`) 유지 — Apple 토큰으로 덮지 말 것.
 
 ## ESLint 규칙
 

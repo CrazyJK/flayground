@@ -82,7 +82,7 @@ body {
   letter-spacing: -0.01em; /* Apple 특유의 살짝 좁은 자간 */
 }
 
-/* 일기장 무드 — /diary 한정(diary/layout.tsx 가 래퍼에 부착).
+/* 일기장 무드 — /diary·/talk 한정(diary/layout.tsx 가 래퍼에 부착, talk/layout.tsx 가 재사용).
  * 도구 화면과 다른 '사적 공간' 체감: 세리프(명조) + 따뜻한 색조.
  * 시맨틱 변수만 덮어쓰므로 bg-background/bg-card 등 기존 유틸리티가 그대로 물든다.
  * 헤더는 AppHeader 의 font-sans 가 세리프 상속을 끊어 전 화면 동일하게 유지. */

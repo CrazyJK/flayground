@@ -1,0 +1,622 @@
+"use client";
+
+import { Fragment, useEffect, useRef, useState } from "react";
+import AppHeader from "../_components/AppHeader";
+import { useEventStream } from "../_components/useEventStream";
+import { API_BASE, api, type SessionItem, type TalkMessage, type ViewMessage } from "./api";
+import SettingsPanel from "./SettingsPanel";
+
+const STORAGE_KEY = "flayai-talk-session";
+const SUB_BTN =
+  "font-sans rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
+
+/** 서버 SSE 프레임(JSON)의 느슨한 타입 — `type` 으로 구분한다. */
+// 마지막 답 말풍선 안에 놓는 아이콘(24x24 stroke path) — 다시 답하기 = 회전 화살표, 이어 말하기 = 말풍선 더하기
+const ICON_REGENERATE = ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"];
+const ICON_CONTINUE = [
+  "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  "M12 7v6",
+  "M9 10h6",
+];
+
+// 말풍선 옆 시각(24시간)과 날짜 구분선 표기
+const TIME_FMT = new Intl.DateTimeFormat("ko-KR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const DATE_FMT = new Intl.DateTimeFormat("ko-KR", {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+  weekday: "long",
+});
+
+type StreamEvent = {
+  type?: string;
+  state?: string;
+  text?: string;
+  message?: string | TalkMessage;
+  user_message?: TalkMessage | null;
+};
+
+/** 관리자 SSE(`/api/admin/events`) monitor 이벤트의 system 중 화면에 쓰는 GPU 지표 */
+type GpuStat = {
+  gpu_available?: boolean;
+  gpu_percent?: number;
+  vram_used_mib?: number;
+  vram_total_mib?: number;
+};
+
+/** 관리자 SSE 이벤트 중 이 화면이 쓰는 부분 — monitor(1초)의 system, services(5초)의 Ollama 모델 목록 */
+type AdminEvent = {
+  type?: string;
+  system?: GpuStat;
+  ollama?: { models?: { name: string; loaded: boolean }[] };
+};
+
+/**
+ * GPU 사용률(위)·VRAM 사용량(아래) 막대 표시 — 답을 만드는 동안 사용률이 오르는 것을 보여 준다.
+ * 대화 모델이 로드돼 있으면 막대에 색을 입히고, 내려가 있으면 무채색으로 그린다. 수치는 툴팁으로 보여 준다.
+ * 자주 바뀌는 상태를 대화창 전체가 아니라 이 컴포넌트 안에만 둔다. GPU 정보가 없으면 아무것도 그리지 않는다.
+ */
+function GpuBadge() {
+  const [sys, setSys] = useState<GpuStat | null>(null);
+  const [model, setModel] = useState("");
+  const [loadedNames, setLoadedNames] = useState<string[]>([]);
+
+  // 대화 모델 이름은 한 번만 읽는다
+  useEffect(() => {
+    api<{ model?: string }>("/api/talk/profile")
+      .then((p) => setModel(p.model ?? ""))
+      .catch(() => {});
+  }, []);
+
+  useEventStream<AdminEvent>(`${API_BASE}/api/admin/events`, (ev) => {
+    if (ev.type === "monitor" && ev.system) setSys(ev.system);
+    else if (ev.type === "services" && ev.ollama) {
+      setLoadedNames((ev.ollama.models ?? []).filter((m) => m.loaded).map((m) => m.name));
+    }
+  });
+  if (!sys?.gpu_available) return null;
+  const loaded = model !== "" && loadedNames.includes(model);
+  const gpuPct = Math.round(sys.gpu_percent ?? 0);
+  const usedGb = (sys.vram_used_mib ?? 0) / 1024;
+  const totalGb = (sys.vram_total_mib ?? 0) / 1024;
+  const bars = [
+    { pct: gpuPct, color: loaded ? "bg-success" : "bg-muted-foreground" },
+    {
+      pct: totalGb > 0 ? Math.round((usedGb / totalGb) * 100) : 0,
+      color: loaded ? "bg-success/60" : "bg-muted-foreground/60",
+    },
+  ];
+  return (
+    <div
+      className="flex flex-col gap-[3px]"
+      title={`${model} ${loaded ? "로드됨" : "로드 안 됨"}
+GPU ${gpuPct}%
+VRAM ${usedGb.toFixed(1)}/${totalGb.toFixed(0)}GB`}
+    >
+      {bars.map((b, i) => (
+        <span key={i} className="h-1 w-14 overflow-hidden rounded-full bg-border">
+          <span
+            className={`block h-full rounded-full transition-[width] duration-500 ${b.color}`}
+            style={{ width: `${b.pct}%` }}
+          />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 글자 없는 아이콘 버튼 — 이름은 툴팁과 aria-label 로 알린다.
+ * @param label 버튼 이름
+ * @param paths 24x24 stroke 아이콘의 path 목록
+ * @param onClick 클릭 콜백
+ */
+function IconButton({
+  label,
+  paths,
+  onClick,
+}: {
+  label: string;
+  paths: string[];
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="rounded-full p-1.5 text-muted-foreground transition-transform hover:text-foreground active:scale-95"
+    >
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        {paths.map((d) => (
+          <path key={d} d={d} />
+        ))}
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * 대화 화면 — 대화 목록, 대화창(스트리밍 응답), 설정 모달. 대화창은 폭 900px 로 화면 가운데에 둔다.
+ * 가로 화면은 대화 목록을 왼쪽 끝에 세워 두고, 세로 화면은 목록을 접어 대화창 머리줄의 버튼으로 펼친다.
+ */
+export default function TalkPage() {
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<ViewMessage[]>([]);
+  const [summary, setSummary] = useState("");
+  const [showSummary, setShowSummary] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 새 메시지·토큰이 올 때마다 맨 아래로
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, summarizing]);
+
+  /** 대화 하나를 열어 메시지·요약을 불러오고 마지막으로 연 대화로 기억한다. */
+  async function openSession(id: number) {
+    setError("");
+    setShowSummary(false);
+    setShowList(false);
+    try {
+      const d = await api<{ summary: string | null; messages: TalkMessage[] }>(
+        `/api/talk/sessions/${id}`
+      );
+      setActiveId(id);
+      setSummary(d.summary ?? "");
+      setMessages(d.messages);
+      window.localStorage.setItem(STORAGE_KEY, String(id));
+    } catch (e) {
+      setError(`대화를 열지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  /** 대화 목록을 다시 불러온다(제목·정렬 갱신용). */
+  async function refreshSessions(): Promise<SessionItem[]> {
+    const r = await api<{ sessions: SessionItem[] }>("/api/talk/sessions");
+    setSessions(r.sessions);
+    return r.sessions;
+  }
+
+  // 첫 진입: 목록 로드 후 마지막으로 연 대화를 복원
+  useEffect(() => {
+    (async () => {
+      try {
+        const list = await refreshSessions();
+        const saved = Number(window.localStorage.getItem(STORAGE_KEY));
+        if (saved && list.some((s) => s.id === saved)) await openSession(saved);
+      } catch (e) {
+        setError(`대화 목록을 불러오지 못했습니다: ${(e as Error).message}`);
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  /** 새 대화를 만들어 목록 맨 위에 추가하고 연다. @returns 새 대화 id */
+  async function createSession(): Promise<number> {
+    const s = await api<SessionItem>("/api/talk/sessions", "POST");
+    setSessions((prev) => [s, ...prev]);
+    setActiveId(s.id);
+    setMessages([]);
+    setSummary("");
+    setShowSummary(false);
+    setShowList(false);
+    window.localStorage.setItem(STORAGE_KEY, String(s.id));
+    return s.id;
+  }
+
+  async function newSession() {
+    if (busy) return;
+    setError("");
+    try {
+      await createSession();
+    } catch (e) {
+      setError(`새 대화를 만들지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  async function renameSession(s: SessionItem) {
+    const title = window.prompt("대화 제목", s.title);
+    if (title === null) return;
+    try {
+      await api(`/api/talk/sessions/${s.id}`, "PUT", { title });
+      setSessions((prev) => prev.map((x) => (x.id === s.id ? { ...x, title } : x)));
+    } catch (e) {
+      setError(`제목을 바꾸지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  async function deleteSession(s: SessionItem) {
+    if (!window.confirm(`'${s.title || "새 대화"}' 대화를 삭제할까요?`)) return;
+    try {
+      await api(`/api/talk/sessions/${s.id}`, "DELETE");
+      setSessions((prev) => prev.filter((x) => x.id !== s.id));
+      if (s.id === activeId) {
+        abortRef.current?.abort();
+        setActiveId(null);
+        setMessages([]);
+        setSummary("");
+        window.localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch (e) {
+      setError(`삭제하지 못했습니다: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * SSE 스트림을 읽어 챗봇 말풍선(asstId)에 토큰을 이어 붙인다.
+   * @param path 대상 엔드포인트(`/api/talk/sessions/{id}/messages|regenerate`)
+   * @param body POST 본문(없으면 빈 객체)
+   * @param asstId 갱신할 챗봇 말풍선의 임시 id
+   * @param userTmpId 완료 시 서버 user_message 로 교체할 사용자 말풍선 임시 id(없으면 null)
+   */
+  async function runStream(
+    path: string,
+    body: unknown,
+    asstId: ViewMessage["id"],
+    userTmpId: ViewMessage["id"] | null
+  ) {
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setBusy(true);
+    setError("");
+    const patch = (id: ViewMessage["id"], fn: (m: ViewMessage) => ViewMessage) =>
+      setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
+    const handle = (ev: StreamEvent) => {
+      if (ev.type === "status" && ev.state === "summarizing") {
+        setSummarizing(true);
+      } else if (ev.type === "token") {
+        setSummarizing(false);
+        patch(asstId, (m) => ({ ...m, content: m.content + (ev.text ?? "") }));
+      } else if (ev.type === "done" && typeof ev.message === "object") {
+        const done = ev.message;
+        patch(asstId, () => done);
+        const um = ev.user_message;
+        if (um && userTmpId !== null) {
+          patch(userTmpId, () => um);
+        }
+      } else if (ev.type === "error") {
+        setError(typeof ev.message === "string" ? ev.message : "오류가 발생했습니다.");
+      }
+    };
+    try {
+      const r = await fetch(`${API_BASE}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "text/event-stream" },
+        body: JSON.stringify(body ?? {}),
+        signal: ac.signal,
+      });
+      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split(/\r?\n\r?\n/);
+        buf = parts.pop() ?? "";
+        for (const block of parts) {
+          const payload = block
+            .split(/\r?\n/)
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5).trimStart())
+            .join("\n")
+            .trim();
+          if (!payload) continue;
+          try {
+            handle(JSON.parse(payload));
+          } catch {
+            // 해석할 수 없는 프레임은 무시
+          }
+        }
+      }
+    } catch (e) {
+      if (!ac.signal.aborted) setError(`응답을 받지 못했습니다: ${(e as Error).message}`);
+    } finally {
+      abortRef.current = null;
+      setSummarizing(false);
+      // 내용이 비어 남은 챗봇 말풍선은 제거(오류·중지 시)
+      setMessages((prev) => prev.filter((m) => !(m.id === asstId && m.content === "")));
+      setBusy(false);
+      refreshSessions().catch(() => {});
+    }
+  }
+
+  async function send() {
+    const content = input.trim();
+    if (!content || busy) return;
+    setError("");
+    let sid = activeId;
+    if (sid === null) {
+      try {
+        sid = await createSession();
+      } catch (e) {
+        setError(`새 대화를 만들지 못했습니다: ${(e as Error).message}`);
+        return;
+      }
+    }
+    setInput("");
+    const stamp = Date.now();
+    const userId = `u-${stamp}`;
+    const asstId = `a-${stamp}`;
+    const created_at = new Date(stamp).toISOString();
+    setMessages((prev) => [
+      ...prev,
+      { id: userId, role: "user", content, created_at },
+      { id: asstId, role: "assistant", content: "", created_at },
+    ]);
+    await runStream(`/api/talk/sessions/${sid}/messages`, { content }, asstId, userId);
+  }
+
+  async function regenerate() {
+    if (busy || activeId === null) return;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant") return;
+    const prevContent = last.content;
+    const count = messages.length;
+    setMessages((prev) => prev.map((m) => (m.id === last.id ? { ...m, content: "" } : m)));
+    await runStream(`/api/talk/sessions/${activeId}/regenerate`, {}, last.id, null);
+    // 실패·중지로 비어 제거됐다면 원래 답을 되돌린다(성공하면 말풍선 id 가 서버 id 로 바뀌므로 개수로 판단)
+    setMessages((prev) =>
+      prev.length >= count ? prev : [...prev, { ...last, content: prevContent }]
+    );
+  }
+
+  /** 이어 말하기 — 내 말 없이 챗봇이 마지막 답에 이어 답을 하나 더 한다(새 말풍선). */
+  async function continueTalk() {
+    if (busy || activeId === null) return;
+    if (messages[messages.length - 1]?.role !== "assistant") return;
+    const stamp = Date.now();
+    const asstId = `a-${stamp}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: asstId, role: "assistant", content: "", created_at: new Date(stamp).toISOString() },
+    ]);
+    await runStream(`/api/talk/sessions/${activeId}/continue`, {}, asstId, null);
+  }
+
+  const lastMsg = messages[messages.length - 1];
+  const activeSession = sessions.find((s) => s.id === activeId);
+
+  return (
+    <main className="flex-1 flex flex-col w-full min-h-0">
+      <AppHeader active="talk" />
+      {/* 가로 화면은 3단 그리드(목록 | 대화창 900px | 빈 단) — 양쪽 단이 같은 폭이라 대화창이 화면 가운데에 온다 */}
+      <div className="relative w-full flex-1 min-h-0 gap-4 px-4 py-4 portrait:flex portrait:justify-center landscape:grid landscape:grid-cols-[minmax(220px,1fr)_minmax(0,900px)_1fr] landscape:grid-rows-[minmax(0,1fr)]">
+        {/* 대화 목록 — 가로 화면: 왼쪽 끝 세로 단. 세로 화면: 접혀 있다가 머리줄 버튼으로 대화창 위에 펼친다 */}
+        <aside
+          className={`font-sans w-[220px] shrink-0 flex-col gap-2 min-h-0 landscape:flex ${
+            showList
+              ? "portrait:absolute portrait:left-[max(2rem,calc(50%-434px))] portrait:top-[68px] portrait:z-20 portrait:flex portrait:max-h-[70%] portrait:w-[280px] portrait:rounded-[18px] portrait:border portrait:border-border portrait:bg-background portrait:p-3"
+              : "portrait:hidden"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={newSession}
+            disabled={busy}
+            className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50 portrait:hidden"
+          >
+            새 대화
+          </button>
+          <ul className="flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto">
+            {sessions.map((s) => (
+              <li
+                key={s.id}
+                className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm ${
+                  s.id === activeId
+                    ? "bg-card text-[var(--diary-accent)] font-semibold"
+                    : "hover:bg-card"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => openSession(s.id)}
+                  className="min-w-0 flex-1 truncate text-left"
+                  title={s.title || "새 대화"}
+                >
+                  {s.title || "새 대화"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="제목 수정"
+                  onClick={() => renameSession(s)}
+                  className="hidden text-xs text-muted-foreground hover:text-foreground group-hover:block"
+                >
+                  수정
+                </button>
+                <button
+                  type="button"
+                  aria-label="삭제"
+                  onClick={() => deleteSession(s)}
+                  className="hidden text-xs text-muted-foreground hover:text-red-500 group-hover:block"
+                >
+                  삭제
+                </button>
+              </li>
+            ))}
+          </ul>
+        </aside>
+
+        {/* 대화창 */}
+        <section className="flex w-full max-w-[900px] min-w-0 min-h-0 flex-col rounded-[18px] border border-border">
+          <div className="font-sans flex items-center gap-2 border-b border-border px-4 py-2">
+            {/* 세로 화면 전용: 접힌 대화 목록(현재 대화 제목 표시)과 새 대화 */}
+            <button
+              type="button"
+              aria-expanded={showList}
+              onClick={() => setShowList((v) => !v)}
+              className={`max-w-[240px] truncate landscape:hidden ${SUB_BTN}`}
+            >
+              ☰ {activeSession ? activeSession.title || "새 대화" : "대화 목록"}
+            </button>
+            <button
+              type="button"
+              onClick={newSession}
+              disabled={busy}
+              className={`landscape:hidden disabled:opacity-50 ${SUB_BTN}`}
+            >
+              새 대화
+            </button>
+            <button
+              type="button"
+              disabled={activeId === null}
+              onClick={() => setShowSummary((v) => !v)}
+              className={SUB_BTN}
+            >
+              요약 보기
+            </button>
+            <div className="ml-auto flex items-center gap-3">
+              <GpuBadge />
+              <button type="button" onClick={() => setShowSettings(true)} className={SUB_BTN}>
+                설정
+              </button>
+            </div>
+          </div>
+          {showSummary && (
+            <div className="border-b border-border bg-card px-4 py-3 text-[17px] leading-[1.7] whitespace-pre-wrap text-muted-foreground">
+              {summary || "아직 요약된 내용이 없습니다"}
+            </div>
+          )}
+
+          <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+            {ready && activeId === null && messages.length === 0 && (
+              <div className="font-sans flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+                <p>
+                  {sessions.length === 0
+                    ? "아직 대화가 없습니다."
+                    : "대화를 선택하거나 새로 시작하세요."}
+                </p>
+                <button
+                  type="button"
+                  onClick={newSession}
+                  className="rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-background transition-transform active:scale-95"
+                >
+                  새 대화
+                </button>
+              </div>
+            )}
+            <div className="flex flex-col gap-3">
+              {messages.map((m, i) => {
+                const user = m.role === "user";
+                const pending = !user && m.content === "";
+                // 날짜가 바뀌는 첫 메시지 위에 날짜 구분선을 넣는다
+                const at = new Date(m.created_at);
+                const day = DATE_FMT.format(at);
+                const newDay =
+                  i === 0 || day !== DATE_FMT.format(new Date(messages[i - 1].created_at));
+                return (
+                  <Fragment key={m.id}>
+                    {newDay && (
+                      <div className="font-sans my-2 self-center rounded-full bg-card px-3 py-1 text-xs text-muted-foreground">
+                        {day}
+                      </div>
+                    )}
+                    {/* 말풍선 바깥쪽 아래에 시각 — 내 말은 왼쪽, 챗봇 말은 오른쪽 */}
+                    <div className={`flex items-end gap-1.5 ${user ? "flex-row-reverse" : ""}`}>
+                      <div
+                        className={`max-w-[60%] whitespace-pre-wrap rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
+                          user ? "bg-[var(--diary-accent-soft)]" : "bg-card"
+                        }`}
+                      >
+                        {pending ? (
+                          <span className="text-muted-foreground">
+                            {summarizing ? "기억을 정리하는 중…" : "…"}
+                          </span>
+                        ) : (
+                          m.content
+                        )}
+                        {!user && m === lastMsg && !busy && m.content !== "" && (
+                          <div className="-mb-1 -mr-2 mt-1 flex justify-end">
+                            <IconButton
+                              label="다시 답하기"
+                              paths={ICON_REGENERATE}
+                              onClick={regenerate}
+                            />
+                            <IconButton
+                              label="이어 말하기"
+                              paths={ICON_CONTINUE}
+                              onClick={continueTalk}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {!pending && (
+                        <span className="font-sans shrink-0 pb-0.5 text-[11px] text-muted-foreground">
+                          {TIME_FMT.format(at)}
+                        </span>
+                      )}
+                    </div>
+                  </Fragment>
+                );
+              })}
+            </div>
+          </div>
+
+          {error && <p className="font-sans px-4 pb-1 text-xs text-red-500">{error}</p>}
+          <div className="flex items-end gap-2 border-t border-border p-3">
+            <textarea
+              rows={2}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"
+              className="flex-1 resize-none rounded-[18px] border border-border bg-card px-4 py-2.5 text-lg leading-relaxed outline-none placeholder:text-muted-foreground focus:border-[var(--diary-accent)] focus:ring-4 focus:ring-[var(--diary-accent-soft)]"
+            />
+            {busy ? (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="font-sans rounded-full border border-border px-[22px] py-[11px] text-sm transition-transform active:scale-95"
+              >
+                중지
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={send}
+                disabled={!input.trim()}
+                className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50"
+              >
+                전송
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
+    </main>
+  );
+}

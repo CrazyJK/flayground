@@ -1,4 +1,4 @@
-// 일기장 무드 래퍼 — /diary 이하에만 .diary-mood(슬레이트 색조 + Poor Story 손글씨체) 적용.
+// 일기장 무드 래퍼 — /diary·/talk 이하에만 .diary-mood(슬레이트 색조 + Poor Story 손글씨체) 적용(talk/layout.tsx 가 재사용).
 // 시맨틱 CSS 변수를 이 스코프에서 덮어쓰므로 페이지 코드는 그대로 둔다(globals.css 참조).
 import { Poor_Story } from "next/font/google";
 

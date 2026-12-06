@@ -893,7 +893,7 @@ export default function TalkPage() {
                     {/* 말풍선 바깥쪽 아래에 시각 — 내 말은 왼쪽, 챗봇 말은 오른쪽 */}
                     <div className={`flex items-end gap-1.5 ${user ? "flex-row-reverse" : ""}`}>
                       <div
-                        className={`max-w-[60%] whitespace-pre-wrap rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
+                        className={`max-w-[60%] whitespace-pre-wrap break-keep [overflow-wrap:break-word] rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
                           user ? "bg-[var(--diary-accent-soft)] text-right" : "bg-card"
                         }`}
                       >

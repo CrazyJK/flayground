@@ -235,6 +235,7 @@ export default function TalkPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
   const [editing, setEditing] = useState<{ id: number; title: string } | null>(null); // 목록에서 제목을 고치는 중인 대화
+  const [deletingId, setDeletingId] = useState<number | null>(null); // 목록에서 삭제 확인을 받는 중인 대화
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>("");
@@ -347,8 +348,9 @@ export default function TalkPage() {
     }
   }
 
+  /** 대화를 삭제한다(확인은 목록의 그 줄에서 받는다). 열려 있던 대화면 대화창을 비운다. */
   async function deleteSession(s: SessionItem) {
-    if (!window.confirm(`'${s.title || "새 대화"}' 대화를 삭제할까요?`)) return;
+    setDeletingId(null);
     try {
       await api(`/api/talk/sessions/${s.id}`, "DELETE");
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
@@ -670,6 +672,30 @@ export default function TalkPage() {
                     }}
                     className="min-w-0 flex-1 rounded-md border border-[var(--diary-accent)] bg-background px-1.5 py-0.5 font-normal text-foreground outline-none"
                   />
+                ) : deletingId === s.id ? (
+                  // 삭제 확인 — 팝업 없이 이 줄에서 묻는다
+                  <>
+                    <span
+                      className="min-w-0 flex-1 truncate font-normal text-muted-foreground"
+                      title={s.title || "새 대화"}
+                    >
+                      {s.title || "새 대화"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => deleteSession(s)}
+                      className="shrink-0 text-xs font-semibold text-destructive"
+                    >
+                      정말 삭제
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingId(null)}
+                      className="shrink-0 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    >
+                      취소
+                    </button>
+                  </>
                 ) : (
                   <>
                     <button
@@ -692,7 +718,7 @@ export default function TalkPage() {
                     <button
                       type="button"
                       aria-label="삭제"
-                      onClick={() => deleteSession(s)}
+                      onClick={() => setDeletingId(s.id)}
                       className="hidden text-xs text-muted-foreground hover:text-red-500 group-hover:block"
                     >
                       삭제

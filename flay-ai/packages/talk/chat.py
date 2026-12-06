@@ -2,7 +2,8 @@
 
 요약은 두 경로로 돈다 — 입력이 커졌을 때 턴 시작에 자동으로(route_talk), 사용자가 눌렀을 때
 수동으로(summarize_now). 수동 요약은 최근 원문을 거의 남기지 않아, 고친 성격·말투가 예전 답의
-말버릇에 끌려가지 않고 바로 적용되게 한다.
+말버릇에 끌려가지 않고 바로 적용되게 한다. 요약의 [있었던 일]은 talk.summary_keep_events 줄까지만
+그대로 두고, 넘친 오래된 줄은 한 줄로 뭉쳐 요약이 응답 상한에서 잘리지 않게 한다(_summarize).
 
 첨부 사진·동영상은 대화 모델에 직접 넣지 않는다 — 비전 모델(config.models.vision)이 한 번 묘사하고,
 그 묘사를 '[사진: …]'·'[동영상: …]' 줄로 메시지 본문 뒤에 붙여 대화 모델에 보낸다.
@@ -17,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -31,6 +33,9 @@ log = logging.getLogger(__name__)
 # 수동 요약 때 원문 그대로 남길 최근 메시지 수 — 마지막 한 쌍(사용자 말 + 답).
 # 0 이면 '다시 답하기·이어 말하기'가 이미 요약에 들어간 답을 건드리게 된다.
 MANUAL_KEEP_RECENT = 2
+
+# 오래된 [있었던 일] 줄들을 뭉친 글의 최대 토큰(두세 문장)
+DIGEST_MAX_TOKENS = 200
 
 
 def _ollama_url(path: str) -> str:
@@ -72,8 +77,16 @@ async def _stream_chat(messages: list[dict], temperature: float) -> AsyncGenerat
                     continue
 
 
-async def _complete(messages: list[dict]) -> str:
-    """Ollama /api/chat 비스트리밍 — 요약용(temperature 0.2, num_predict=talk.summary_max_tokens)."""
+async def _complete(messages: list[dict], max_tokens: int) -> tuple[str, bool]:
+    """Ollama /api/chat 비스트리밍 — 요약용(temperature 0.2).
+
+    Args:
+        messages: 모델에 보낼 메시지.
+        max_tokens: 응답 최대 토큰(num_predict).
+
+    Returns:
+        (응답 글, 응답이 max_tokens 에서 끊겼는지).
+    """
     cfg = load_config()
     t = cfg["talk"]
     payload = {
@@ -84,13 +97,15 @@ async def _complete(messages: list[dict]) -> str:
         "options": {
             "temperature": 0.2,
             "num_ctx": int(t["num_ctx"]),
-            "num_predict": int(t["summary_max_tokens"]),
+            "num_predict": max_tokens,
         },
     }
     async with httpx.AsyncClient() as client:
         r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=300.0)
         r.raise_for_status()
-        return ((r.json().get("message") or {}).get("content") or "").strip()
+        data = r.json()
+        text = ((data.get("message") or {}).get("content") or "").strip()
+        return text, data.get("done_reason") == "length"
 
 
 def _with_media(m: dict[str, Any]) -> str:
@@ -105,6 +120,10 @@ def _with_media(m: dict[str, Any]) -> str:
 async def _summarize(sess: dict[str, Any], old: list[dict[str, Any]]) -> bool:
     """old(요약 안 된 원문의 앞부분)를 기존 요약에 합쳐 다시 쓰고 summary_upto 를 옮긴다.
 
+    모델이 쓴 요약은 그대로 저장하지 않고 길이를 묶는다 — 응답 상한에서 끊긴 마지막 줄은 버리고,
+    [있었던 일]은 최근 talk.summary_keep_events 줄만 그대로 두며 넘친 오래된 줄은 모델에 한 번 더 물어
+    '- 그 전: …' 한 줄로 뭉친다. 세 항목 제목을 찾지 못하면 모델이 쓴 글을 그대로 저장한다.
+
     Args:
         sess: store.get_session 결과(기존 summary 를 읽는다).
         old: 요약에 넣을 메시지 목록(비어 있으면 안 된다).
@@ -115,17 +134,47 @@ async def _summarize(sess: dict[str, Any], old: list[dict[str, Any]]) -> bool:
     transcript = "\n".join(
         f"{'사용자' if m['role'] == 'user' else '챗봇'}: {_with_media(m)}" for m in old
     )
-    summary = await _complete(
+    cfg = load_config()["talk"]
+    summary, truncated = await _complete(
         [
             {"role": "system", "content": prompts.SUMMARY_PROMPT},
             {
                 "role": "user",
                 "content": f"[기존 요약]\n{sess['summary'] or '(없음)'}\n\n[새 대화]\n{transcript}",
             },
-        ]
+        ],
+        int(cfg["summary_max_tokens"]),
     )
     if not summary:
         return False
+
+    # 항목별로 나눈다 — 모델이 순서를 바꾸거나 같은 제목을 두 번 써도 제목 기준으로 모은다
+    parts = re.split("(" + "|".join(re.escape(h) for h in prompts.SUMMARY_HEADERS) + ")", summary)
+    sections: dict[str, list[str]] = {}
+    for header, body in zip(parts[1::2], parts[2::2]):
+        sections.setdefault(header, []).extend(ln for ln in body.splitlines() if ln.strip())
+    if sections:
+        # 상한에서 끊겼으면 마지막에 쓰던 항목의 마지막 줄은 쓰다 만 줄이다
+        if truncated and len(sections[parts[-2]]) > 1:
+            sections[parts[-2]].pop()
+        # [있었던 일]이 길면 최근 줄만 남기고, 밀려난 오래된 줄은 한 줄로 뭉친다
+        events = sections.get(prompts.EVENTS_HEADER, [])
+        keep = int(cfg["summary_keep_events"])
+        if len(events) > keep:
+            older, recent = events[:-keep], events[-keep:]
+            digest, _ = await _complete(
+                [
+                    {"role": "system", "content": prompts.DIGEST_PROMPT},
+                    {"role": "user", "content": "\n".join(older)},
+                ],
+                DIGEST_MAX_TOKENS,
+            )
+            if digest:
+                recent.insert(0, prompts.DIGEST_PREFIX + " ".join(digest.split()))
+            sections[prompts.EVENTS_HEADER] = recent
+        summary = "\n\n".join(
+            h + "\n" + "\n".join(sections[h]) for h in prompts.SUMMARY_HEADERS if sections.get(h)
+        )
     store.update_session(
         sess["id"], summary=summary, summary_upto=old[-1]["id"], last_prompt_tokens=0
     )

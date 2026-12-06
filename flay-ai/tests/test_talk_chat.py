@@ -28,6 +28,9 @@ class Fake:
         self.reply = reply
         self.tokens = tokens
         self.summary = summary
+        self.summary_truncated = False
+        self.digest = "뭉친 글"
+        self.digest_calls: list[list[dict]] = []
         self.summary_fails = False
         outer = self
 
@@ -42,11 +45,14 @@ class Fake:
                 "eval_count": outer.tokens[1],
             }
 
-        async def complete(messages):
+        async def complete(messages, max_tokens):
+            if messages[0]["content"] == prompts.DIGEST_PROMPT:
+                outer.digest_calls.append(messages)
+                return outer.digest, False
             outer.summary_calls.append(messages)
             if outer.summary_fails:
                 raise RuntimeError("boom")
-            return outer.summary
+            return outer.summary, outer.summary_truncated
 
         monkeypatch.setattr(chat, "_stream_chat", stream_chat)
         monkeypatch.setattr(chat, "_complete", complete)
@@ -272,6 +278,36 @@ def test_summarize_now_keeps_last_pair(monkeypatch):
     run(sid, "새 말")
     assert [m["content"] for m in fake.chat_calls[0][1:]] == ["m4", "m5", "새 말"]
     assert "요약문" in fake.chat_calls[0][0]["content"]
+
+
+def test_summary_events_are_bounded_and_older_lines_digested(monkeypatch):
+    """[있었던 일]은 최근 summary_keep_events 줄만 남고, 넘친 줄은 '그 전' 한 줄로 뭉쳐진다."""
+    facts, topic, events = prompts.SUMMARY_HEADERS
+    keep = chat.load_config()["talk"]["summary_keep_events"]
+    lines = [f"- 일{i}" for i in range(keep + 3)]
+    # 모델이 순서를 바꿔 [있었던 일]을 가운데에 써도 저장할 때 맨 뒤로 맞춘다
+    fake = Fake(monkeypatch, summary=f"{facts}\n- 사실\n\n{events}\n" + "\n".join(lines) + f"\n\n{topic}\n- 화제")
+    sid = store.create_session()["id"]
+    _fill(sid, 6)
+    asyncio.run(chat.summarize_now(sid))
+    saved = store.get_session(sid)["summary"]
+    assert saved == (
+        f"{facts}\n- 사실\n\n{topic}\n- 화제\n\n{events}\n"
+        + prompts.DIGEST_PREFIX + "뭉친 글\n" + "\n".join(lines[3:])
+    )
+    assert fake.digest_calls[0][1]["content"] == "\n".join(lines[:3])
+
+
+def test_truncated_summary_drops_unfinished_line(monkeypatch):
+    """응답 상한에서 끊긴 요약은 쓰다 만 마지막 줄을 버리고, 앞의 항목은 그대로 둔다."""
+    facts, topic, events = prompts.SUMMARY_HEADERS
+    fake = Fake(monkeypatch, summary=f"{facts}\n- 사실\n\n{topic}\n- 화제\n\n{events}\n- 일1\n- 일2 쓰다 만")
+    fake.summary_truncated = True
+    sid = store.create_session()["id"]
+    _fill(sid, 6)
+    asyncio.run(chat.summarize_now(sid))
+    assert store.get_session(sid)["summary"] == f"{facts}\n- 사실\n\n{topic}\n- 화제\n\n{events}\n- 일1"
+    assert fake.digest_calls == []
 
 
 def test_summarize_now_nothing_to_do(monkeypatch):

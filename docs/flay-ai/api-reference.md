@@ -184,7 +184,7 @@ multipart/form-data:
 | --- | --- | --- |
 | `GET /api/talk/sessions` | — | `{sessions: [{id, title, updated_at, message_count}]}` |
 | `POST /api/talk/sessions` | — | `{id, title, updated_at, message_count}` |
-| `GET /api/talk/sessions/{id}` | — | `{id, title, summary, summary_upto, messages: [{id, role, content, created_at, attachments}]}` |
+| `GET /api/talk/sessions/{id}` | — | `{id, title, summary, summary_upto, last_prompt_tokens, messages: [{id, role, content, created_at, attachments}]}` |
 | `PUT /api/talk/sessions/{id}` | `{title}` | `{ok}` |
 | `DELETE /api/talk/sessions/{id}` | — | `{ok}` (메시지 포함 삭제, 다른 대화가 쓰지 않는 첨부 파일도 삭제) |
 | `POST /api/talk/sessions/{id}/messages` | `{content?, attachments?: [url]}` (둘 중 하나는 필수, 첨부 최대 8개) | SSE |
@@ -193,7 +193,7 @@ multipart/form-data:
 | `POST /api/talk/sessions/{id}/regenerate` | — | SSE (마지막 답을 지우고 다시 생성) |
 | `POST /api/talk/sessions/{id}/continue` | — | SSE (마지막 답 뒤에 답을 하나 더 생성, 마지막 메시지가 챗봇 답이어야 함) |
 | `POST /api/talk/sessions/{id}/summarize` | — | `{updated, summary, summary_upto}` (수동 요약. 요약할 원문이 없으면 `updated: false`, 모델 호출 실패는 502) |
-| `GET /api/talk/profile` | — | `{persona, me, default_persona, person_template, input_placeholder, model, persons: [{id, name, nickname, info}]}` |
+| `GET /api/talk/profile` | — | `{persona, me, default_persona, person_template, input_placeholder, model, summarize_at_tokens, persons: [{id, name, nickname, info}]}` |
 | `PUT /api/talk/profile` | `{persona, me}` | `{ok}` |
 | `POST /api/talk/persons` | `{name, nickname?, info?}` | `{id, name, nickname, info}` |
 | `PUT /api/talk/persons/{id}` | `{name, nickname?, info?}` | `{ok}` |

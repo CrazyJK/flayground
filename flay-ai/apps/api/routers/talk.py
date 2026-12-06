@@ -9,8 +9,8 @@
 - POST /api/talk/sessions/{id}/summarize   지금까지 대화를 요약으로 정리(수동 요약)
 - GET/PUT /api/talk/profile, POST/PUT/DELETE /api/talk/persons[/{id}]
 
-SSE 이벤트: status(state=describing|summarizing) / token(text) / done(message, user_message) /
-error(message).
+SSE 이벤트: status(state=describing|summarizing) / token(text) /
+done(message, user_message, tokens) / error(message).
 """
 
 from __future__ import annotations
@@ -136,6 +136,7 @@ def talk_session_detail(session_id: int) -> dict[str, Any]:
         "title": s["title"],
         "summary": s["summary"],
         "summary_upto": s["summary_upto"],
+        "last_prompt_tokens": s["last_prompt_tokens"],
         "messages": store.list_messages(session_id),
     }
 
@@ -252,6 +253,7 @@ def talk_profile() -> dict[str, Any]:
         "person_template": prompts.person_template(),
         "input_placeholder": prompts.input_placeholder(),
         "model": load_config()["models"]["talk_llm"],
+        "summarize_at_tokens": int(load_config()["talk"]["summarize_at_tokens"]),
         "persons": store.list_persons(),
     }
 

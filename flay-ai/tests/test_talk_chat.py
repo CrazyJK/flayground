@@ -76,6 +76,7 @@ def test_turn_messages_and_done(monkeypatch):
     done = events[-1]
     assert done["message"]["content"] == "응, 그랬구나."
     assert done["user_message"]["content"] == "오늘 고기 먹었어."
+    assert done["tokens"] == 120
     s = store.get_session(sid)
     assert s["title"] == "오늘 고기 먹었어."
     assert s["last_prompt_tokens"] == 120

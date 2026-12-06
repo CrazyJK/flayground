@@ -8,7 +8,8 @@
 그 묘사를 '[사진: …]'·'[동영상: …]' 줄로 메시지 본문 뒤에 붙여 대화 모델에 보낸다.
 
 이벤트(SSE 로 그대로 전달): status(state=describing|summarizing) / token(text) /
-done(message, user_message) / error(message).
+done(message, user_message, tokens) / error(message). tokens 는 이번 턴의 입력+출력 토큰 수로,
+talk.summarize_at_tokens 를 넘으면 다음 턴 시작 때 자동 요약이 돈다(화면의 사용량 표시에 쓴다).
 """
 
 from __future__ import annotations
@@ -251,7 +252,7 @@ async def route_talk(
         store.update_session(
             session_id, last_prompt_tokens=tokens, updated_at=assistant["created_at"]
         )
-        yield {"type": "done", "message": assistant, "user_message": user_msg}
+        yield {"type": "done", "message": assistant, "user_message": user_msg, "tokens": tokens}
     except Exception as e:
         log.exception("talk error: %s", e)
         yield {"type": "error", "message": str(e)}

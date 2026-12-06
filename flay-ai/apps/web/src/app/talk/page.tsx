@@ -14,6 +14,8 @@ import {
 import SettingsPanel from "./SettingsPanel";
 
 const STORAGE_KEY = "flayai-talk-session";
+// 컨텍스트 사용량 고리의 둘레(반지름 6)
+const RING_LENGTH = 2 * Math.PI * 6;
 const SUB_BTN =
   "font-sans rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
 
@@ -71,6 +73,7 @@ type StreamEvent = {
   text?: string;
   message?: string | TalkMessage;
   user_message?: TalkMessage | null;
+  tokens?: number;
 };
 
 /** 관리자 SSE(`/api/admin/events`) monitor 이벤트의 system 중 화면에 쓰는 GPU 지표 */
@@ -227,6 +230,8 @@ export default function TalkPage() {
   const [summary, setSummary] = useState("");
   const [showSummary, setShowSummary] = useState(false);
   const [summarizing, setSummarizing] = useState(false); // 수동 요약이 도는 중인지(busy 와 함께 켠다)
+  const [tokens, setTokens] = useState(0); // 직전 턴의 입력+출력 토큰 수(다음 자동 요약까지의 사용량)
+  const [tokenLimit, setTokenLimit] = useState(0); // 자동 요약이 도는 기준(talk.summarize_at_tokens)
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
   const [editing, setEditing] = useState<{ id: number; title: string } | null>(null); // 목록에서 제목을 고치는 중인 대화
@@ -242,10 +247,13 @@ export default function TalkPage() {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [placeholder, setPlaceholder] = useState("");
 
-  // 입력창 안내 문구는 서버가 준다(talk_prompts.yaml 의 input_placeholder 로 바꿀 수 있다)
+  // 입력창 안내 문구(talk_prompts.yaml 의 input_placeholder)와 자동 요약 기준은 서버가 준다
   useEffect(() => {
-    api<{ input_placeholder?: string }>("/api/talk/profile")
-      .then((p) => setPlaceholder(p.input_placeholder ?? ""))
+    api<{ input_placeholder?: string; summarize_at_tokens?: number }>("/api/talk/profile")
+      .then((p) => {
+        setPlaceholder(p.input_placeholder ?? "");
+        setTokenLimit(p.summarize_at_tokens ?? 0);
+      })
       .catch(() => {});
   }, []);
   const [dragging, setDragging] = useState(false); // 파일을 화면 위로 끌고 있는 중인지
@@ -266,11 +274,14 @@ export default function TalkPage() {
     setShowSummary(false);
     setShowList(false);
     try {
-      const d = await api<{ summary: string | null; messages: TalkMessage[] }>(
-        `/api/talk/sessions/${id}`
-      );
+      const d = await api<{
+        summary: string | null;
+        last_prompt_tokens: number;
+        messages: TalkMessage[];
+      }>(`/api/talk/sessions/${id}`);
       setActiveId(id);
       setSummary(d.summary ?? "");
+      setTokens(d.last_prompt_tokens);
       setMessages(d.messages);
       window.localStorage.setItem(STORAGE_KEY, String(id));
     } catch (e) {
@@ -307,6 +318,7 @@ export default function TalkPage() {
     setActiveId(s.id);
     setMessages([]);
     setSummary("");
+    setTokens(0);
     setShowSummary(false);
     setShowList(false);
     window.localStorage.setItem(STORAGE_KEY, String(s.id));
@@ -345,6 +357,7 @@ export default function TalkPage() {
         setActiveId(null);
         setMessages([]);
         setSummary("");
+        setTokens(0);
         window.localStorage.removeItem(STORAGE_KEY);
       }
     } catch (e) {
@@ -367,7 +380,8 @@ export default function TalkPage() {
         "POST"
       );
       setSummary(r.summary);
-      if (!r.updated) setError("요약할 대화가 아직 없습니다.");
+      if (r.updated) setTokens(0);
+      else setError("요약할 대화가 아직 없습니다.");
     } catch (e) {
       setError(`요약하지 못했습니다: ${(e as Error).message}`);
     } finally {
@@ -404,6 +418,7 @@ export default function TalkPage() {
       } else if (ev.type === "done" && typeof ev.message === "object") {
         const done = ev.message;
         patch(asstId, () => done);
+        if (typeof ev.tokens === "number") setTokens(ev.tokens);
         const um = ev.user_message;
         if (um && userTmpId !== null) {
           patch(userTmpId, () => um);
@@ -705,9 +720,37 @@ export default function TalkPage() {
               type="button"
               disabled={activeId === null}
               onClick={() => setShowSummary((v) => !v)}
-              className={SUB_BTN}
+              title={
+                tokenLimit > 0
+                  ? `컨텍스트 ${tokens.toLocaleString()} / ${tokenLimit.toLocaleString()} 토큰 — 다 차면 다음 말을 보낼 때 오래된 대화를 자동으로 요약합니다`
+                  : undefined
+              }
+              className={`flex items-center gap-1.5 ${SUB_BTN}`}
             >
               요약 보기
+              {/* 컨텍스트 사용량 고리 — 직전 턴 토큰 수 / 자동 요약 기준. 다 차면 강조색 */}
+              {tokenLimit > 0 && (
+                <svg width="14" height="14" viewBox="0 0 16 16" className="-rotate-90" aria-hidden="true">
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.25"
+                    strokeWidth="2.5"
+                  />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    fill="none"
+                    stroke={tokens >= tokenLimit ? "var(--diary-emphasis)" : "var(--diary-accent)"}
+                    strokeWidth="2.5"
+                    strokeDasharray={`${Math.min(1, tokens / tokenLimit) * RING_LENGTH} ${RING_LENGTH}`}
+                  />
+                </svg>
+              )}
             </button>
             <div className="ml-auto flex items-center gap-3">
               <GpuBadge />

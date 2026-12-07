@@ -42,9 +42,9 @@ bin\flay.ps1 status       # 포트·헬스 상태
 bin\flay.ps1 stop         # 전체 종료
 ```
 
-`-SkipBuild` 를 붙이면 기존 빌드 산출물로 바로 띄운다. cmd.exe 에서는 `powershell -NoProfile -File bin\flay.ps1 start`.
+`-SkipBuild` 를 붙이면 기존 빌드 산출물로 바로 띄우고, `-AutoBuild` 를 붙이면 마지막 빌드 뒤로 소스가 바뀐 컴포넌트만 빌드한다. cmd.exe 에서는 `powershell -NoProfile -File bin\flay.ps1 start`.
 
-모니터(도커 데스크톱 스타일 창 — 컴포넌트별 상태·헬스·CPU·RAM·업타임·로그, 시스템 CPU/RAM/GPU/디스크, start/stop/restart 버튼, 트레이 아이콘; `http://localhost:7777` 을 Edge `--app` 창으로 열고, 기동 시 전체 컴포넌트를 기존 빌드 산출물로 자동 기동한다 — 끄려면 `-NoAutoStart`):
+모니터(도커 데스크톱 스타일 창 — 컴포넌트별 상태·헬스·CPU·RAM·업타임·로그, 시스템 CPU/RAM/GPU/디스크, start/stop/restart 버튼, 트레이 아이콘; `http://localhost:7777` 을 Edge `--app` 창으로 열고, 기동 시 전체 컴포넌트를 자동 기동하되 마지막 빌드 뒤로 소스가 바뀐 컴포넌트만 빌드한다 — 끄려면 `-NoAutoStart`):
 
 ```powershell
 powershell -NoProfile -WindowStyle Hidden -File bin\monitor.ps1

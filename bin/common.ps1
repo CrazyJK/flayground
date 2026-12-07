@@ -15,6 +15,7 @@
    waits until the port is LISTENING and prints a colored status line.
    mcp, web (frontend webpack + backend tsup) and ai-web (next build) are
    built first unless -SkipBuild is given; build output -> <log dir>\build.log.
+   -AutoBuild builds only the components whose sources changed since their last build.
 
    ASCII only. Windows PowerShell 5.1 (no ??, no ternary, no &&).
 ============================================================
@@ -30,6 +31,8 @@ $script:FlayAi = Join-Path $Root 'flay-ai'
 #  Kind    : 'docker' -> qdrant container, controlled by docker compose
 #  Build   : steps run (in order, output -> <log dir>\build.log) before starting;
 #            skipped with -SkipBuild, which requires Dir\<BuildOut> (default 'dist') to exist.
+#            A successful build touches <log dir>\build.stamp; -AutoBuild compares the sources
+#            (git-tracked and untracked-not-ignored files under the step Dirs) with it.
 $script:Components = [ordered]@{
     qdrant = @{ Label = 'qdrant'; Port = 6333;  Kind = 'docker'; Timeout = 60
                 Health = 'http://localhost:6333/healthz'; Url = 'http://localhost:6333/dashboard' }
@@ -138,12 +141,32 @@ function Start-Background {
 
 # ---- component operations -----------------------------------------------
 
+function Test-BuildStale {
+    <#
+      $true when the component needs a build: no $Stamp yet (never built by these scripts), git is
+      unavailable, or a source file under its Build step Dirs is newer than $Stamp.
+      Sources = what git lists there (tracked + untracked, ignored files such as node_modules/dist/logs excluded).
+    #>
+    param([hashtable]$Component, [string]$Stamp)
+    if (-not (Test-Path $Stamp) -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return $true }
+    $since = (Get-Item $Stamp).LastWriteTime
+    $dirs = @($Component.Build | ForEach-Object { $_.Dir } | Select-Object -Unique)
+    $files = & git -C $Root ls-files -co --exclude-standard -- $dirs
+    if ($LASTEXITCODE -ne 0) { return $true }
+    foreach ($f in $files) {
+        # a listed file that no longer exists reads as year 1601 -> never newer
+        if ([IO.File]::GetLastWriteTime((Join-Path $Root $f)) -gt $since) { return $true }
+    }
+    return $false
+}
+
 function Start-Component {
     <#
       start one component (skips when the port is already LISTENING); returns $true on success.
-      Components with Build steps are built first (-SkipBuild to start from the existing build output).
+      Components with Build steps are built first (-SkipBuild to start from the existing build output,
+      -AutoBuild to build only when the build output is missing or the sources changed since the last build).
     #>
-    param([string]$Key, [switch]$SkipBuild)
+    param([string]$Key, [switch]$SkipBuild, [switch]$AutoBuild)
     $c = $Components[$Key]; $name = $c.Label; $port = $c.Port
     $owner = Get-ListenPid $port
     if ($owner) { Write-Line $name $port 'SKIP' Yellow "already up (pid $owner)"; return $true }
@@ -151,9 +174,12 @@ function Start-Component {
     # build (web: frontend webpack + backend tsup, mcp: tsc, ai-web: next build) -> <log dir>\build.log
     $built = ''
     if ($c.Build) {
+        $out = 'dist'; if ($c.BuildOut) { $out = $c.BuildOut }
+        $hasOut = Test-Path (Join-Path $c.Dir $out)
+        $stamp = Join-Path (Split-Path -Parent $c.Log) 'build.stamp'
+        if ($AutoBuild -and $hasOut -and -not (Test-BuildStale $c $stamp)) { $SkipBuild = $true }
         if ($SkipBuild) {
-            $out = 'dist'; if ($c.BuildOut) { $out = $c.BuildOut }
-            if (-not (Test-Path (Join-Path $c.Dir $out))) {
+            if (-not $hasOut) {
                 Write-Line $name $port 'FAIL' Red "$out not found - start without -SkipBuild"; return $false
             }
         } else {
@@ -170,6 +196,8 @@ function Start-Component {
                     return $false
                 }
             }
+            # stamped when the build ENDS: build steps rewrite tracked files (e.g. swagger-schemas.json)
+            Set-Content -Path $stamp -Value ''
             $built = "built {0:N0}s, " -f $bsw.Elapsed.TotalSeconds
         }
     }
@@ -277,15 +305,16 @@ function Invoke-Flay {
     <#
       Run $Action over $Keys (start order = list order, stop order = reversed).
       -SkipBuild : start mcp/web/ai-web from the existing build output without rebuilding.
+      -AutoBuild : rebuild only the ones whose sources changed since their last build.
     #>
-    param([string]$Action, [string[]]$Keys, [string]$Title, [switch]$SkipBuild)
+    param([string]$Action, [string[]]$Keys, [string]$Title, [switch]$SkipBuild, [switch]$AutoBuild)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     switch -Regex ($Action) {
         '^start$' {
             Write-Host "=== $Title start ===" -ForegroundColor White
             $ok = $true
             foreach ($k in $Keys) {
-                if (-not (Start-Component -Key $k -SkipBuild:$SkipBuild)) { $ok = $false }
+                if (-not (Start-Component -Key $k -SkipBuild:$SkipBuild -AutoBuild:$AutoBuild)) { $ok = $false }
             }
             Show-Summary -Keys $Keys
             $color = 'Green'; if (-not $ok) { $color = 'Red' }
@@ -301,7 +330,7 @@ function Invoke-Flay {
         '^restart$' {
             Invoke-Flay -Action stop -Keys $Keys -Title $Title
             Start-Sleep -Seconds 3
-            Invoke-Flay -Action start -Keys $Keys -Title $Title -SkipBuild:$SkipBuild
+            Invoke-Flay -Action start -Keys $Keys -Title $Title -SkipBuild:$SkipBuild -AutoBuild:$AutoBuild
         }
         '^status$' {
             Write-Host "=== $Title status ===" -ForegroundColor White

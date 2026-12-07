@@ -18,13 +18,14 @@
  stdout goes to  flay-mcp\logs\mcp-nexus.log, flay-web\backend\logs\web-backend.log,
  flay-ai\logs\{ollama,api,web}.log; build output to <same dir>\build.log.
 
- Usage:  bin\flay.ps1 <start|stop|restart|status> [-SkipBuild]
+ Usage:  bin\flay.ps1 <start|stop|restart|status> [-SkipBuild | -AutoBuild]
    -SkipBuild : start mcp/web/ai-web from the existing build output without rebuilding
+   -AutoBuild : rebuild only the ones whose sources changed since their last build
    (from cmd.exe: powershell -NoProfile -File bin\flay.ps1 start)
 ============================================================
 #>
-param([Parameter(Position = 0)][string]$Action, [switch]$SkipBuild)
+param([Parameter(Position = 0)][string]$Action, [switch]$SkipBuild, [switch]$AutoBuild)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-Invoke-Flay -Action $Action -Title 'Flay-Ground' -Keys @('mcp', 'web', 'qdrant', 'ollama', 'api', 'aiweb') -SkipBuild:$SkipBuild
+Invoke-Flay -Action $Action -Title 'Flay-Ground' -Keys @('mcp', 'web', 'qdrant', 'ollama', 'api', 'aiweb') -SkipBuild:$SkipBuild -AutoBuild:$AutoBuild

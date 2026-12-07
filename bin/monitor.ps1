@@ -6,7 +6,8 @@
              /api/status   JSON: system cpu/ram/gpu/disks + one row per component
                            (state, pid, health code, cpu % and ram of the process
                            tree, uptime) - gathered every 3s in a worker runspace
-             /api/action   ?key=<component|all>&action=start|stop|restart&skip=0|1
+             /api/action   ?key=<component|all>&action=start|stop|restart&skip=0|1|auto
+                           (skip=1 -> -SkipBuild; skip=auto, key=all only -> -AutoBuild)
                            -> runs the matching bin\*.ps1 in a HIDDEN console; its
                            output goes to bin\monitor\logs\<id>.log and /api/status
                            lists the task (elapsed, last line, exit code)
@@ -22,9 +23,9 @@
    No terminal window ever appears and the processes survive when the launcher or
    this monitor closes. Stop kills the LISTENING pid tree.
 
-   On launch every component is started from the existing build output
-   (flay.ps1 start -SkipBuild, shown as a task in the UI; components already
-   up are skipped) unless -NoAutoStart is given.
+   On launch every component is started, rebuilding only the ones whose sources
+   changed since their last build (flay.ps1 start -AutoBuild, shown as a task in
+   the UI; components already up are skipped) unless -NoAutoStart is given.
 
    Usage:  powershell -NoProfile -WindowStyle Hidden -File bin\monitor.ps1 [-NoAutoStart]
    ASCII only. Windows PowerShell 5.1 (no ??, no ternary, no &&).
@@ -253,12 +254,12 @@ $server = New-Worker {
     $tasks = New-Object Collections.ArrayList          # newest first: @{ id; key; action; started; ended; log; proc }
 
     function Start-Task {
-        <# start bin\<script> <action> [-SkipBuild] in a hidden console with stdout+stderr -> log; remembers it in $tasks #>
-        param([string]$Key, [string]$Action, [bool]$SkipBuild)
+        <# start bin\<script> <action> [$Flag: -SkipBuild | -AutoBuild] in a hidden console with stdout+stderr -> log; remembers it in $tasks #>
+        param([string]$Key, [string]$Action, [string]$Flag)
         $id = '{0}-{1}-{2}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $Key, $Action
         $log = Join-Path $logDir "$id.log"
         $line = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f (Join-Path $BinDir $Scripts[$Key]), $Action
-        if ($SkipBuild) { $line += ' -SkipBuild' }
+        if ($Flag) { $line += " $Flag" }
         $p = Start-Hidden -File $env:ComSpec -Arguments ('/c {0} > "{1}" 2>&1' -f $line, $log) -Dir $Root
         $tasks.Insert(0, @{ id = $id; key = $Key; action = $Action; started = Get-Date; ended = $null; log = $log; proc = $p })
         if ($tasks.Count -gt 20) { $tasks.RemoveRange(20, $tasks.Count - 20) }
@@ -333,9 +334,11 @@ $server = New-Worker {
                 '/api/action' {
                     $key = "$($q['key'])"; $action = "$($q['action'])"
                     if (-not $Scripts.ContainsKey($key) -or $action -notmatch '^(start|stop|restart)$') { Send-Text $res 'bad request' 'text/plain' 400; break }
-                    # -SkipBuild exists only on flay.ps1 and the scripts of components with Build steps
-                    $canSkip = ($key -eq 'all') -or [bool]$Components[$key].Build
-                    Start-Task $key $action ($canSkip -and $q['skip'] -eq '1')
+                    # -SkipBuild exists only on flay.ps1 and the scripts of components with Build steps, -AutoBuild only on flay.ps1
+                    $flag = ''
+                    if ($q['skip'] -eq '1' -and ($key -eq 'all' -or $Components[$key].Build)) { $flag = '-SkipBuild' }
+                    if ($q['skip'] -eq 'auto' -and $key -eq 'all') { $flag = '-AutoBuild' }
+                    Start-Task $key $action $flag
                     Send-Text $res '{"ok":true}' 'application/json'
                 }
                 '/api/log' {
@@ -376,8 +379,8 @@ if ($server.Handle.IsCompleted) {                      # listener failed (port i
     try { $server.Ps.EndInvoke($server.Handle) } catch { [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Flay-Ground Monitor') }
     $Shared.Stop = $true; $collector.Ps.Stop(); exit 1
 }
-if (-not $NoAutoStart) {                               # bring everything up from the existing build output; shows as a task in the UI
-    try { Invoke-RestMethod "${Url}api/action?key=all&action=start&skip=1" -Method Post | Out-Null } catch { }
+if (-not $NoAutoStart) {                               # bring everything up, building only what changed; shows as a task in the UI
+    try { Invoke-RestMethod "${Url}api/action?key=all&action=start&skip=auto" -Method Post | Out-Null } catch { }
 }
 Open-Window
 

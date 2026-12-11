@@ -1,4 +1,4 @@
-import { Actress } from '../domain/actress';
+import { Actress, createActress } from '../domain/actress';
 import { getInstanceFlayList } from '../sources/flay-source';
 import { actressInfoSource } from '../sources/info-sources';
 import { renameFlayActress } from './flay-file-handler';
@@ -91,15 +91,20 @@ export function rename(actress: Actress, oldName: string): void {
 
 /**
  * 있으면 수정, 없으면 생성.
+ * 보낸 값만 덮어쓴다 — 요청에 없는 값(코멘트·다른 이름 등)은 기존 값을 유지하고, 새로 만들 때는 기본값으로 채운다.
  * Java ActressInfoService.persist() 대응
+ *
+ * @param actress 저장할 값(name 은 필수, 나머지는 바꿀 것만)
  */
-export function persist(actress: Actress): void {
-  if (actressInfoSource.contains(actress.name)) {
-    actressInfoSource.update(actress);
+export function persist(actress: Partial<Actress> & Pick<Actress, 'name'>): void {
+  const existing = actressInfoSource.find(actress.name);
+  const merged: Actress = { ...(existing ?? createActress(actress.name)), ...actress };
+  if (existing) {
+    actressInfoSource.update(merged);
   } else {
-    actressInfoSource.create(actress);
+    actressInfoSource.create(merged);
   }
-  sseSend(actress);
+  sseSend(merged);
 }
 
 /**

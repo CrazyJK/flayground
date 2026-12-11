@@ -7,7 +7,9 @@
 - POST /api/talk/sessions/{id}/regenerate  (SSE) 마지막 답변 다시 생성
 - POST /api/talk/sessions/{id}/continue    (SSE) 마지막 답변 뒤에 답을 하나 더 생성
 - POST /api/talk/sessions/{id}/summarize   지금까지 대화를 요약으로 정리(수동 요약)
-- GET/PUT /api/talk/profile, POST/PUT/DELETE /api/talk/persons[/{id}]
+- GET/POST /api/talk/sets, PUT/DELETE /api/talk/sets/{id}   설정 세트(프로필 칸 + 인물 묶음)
+- GET/PUT /api/talk/profile?set_id=, POST /api/talk/persons?set_id=, PUT/DELETE /api/talk/persons/{id}
+  (set_id 를 빼면 첫 세트)
 
 SSE 이벤트: status(state=describing|summarizing) / token(text) /
 done(message, user_message, tokens) / error(message).
@@ -23,7 +25,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi import APIRouter, Body, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -57,6 +59,14 @@ class MessageRequest(BaseModel):
         default_factory=list,
         description="업로드된 asset URL(/static/talk-assets/..), 최대 8개",
     )
+
+
+class SessionCreateRequest(BaseModel):
+    set_id: int | None = Field(default=None, description="적용할 설정 세트(빼면 첫 세트)")
+
+
+class SetRequest(BaseModel):
+    name: str = ""
 
 
 class SessionUpdateRequest(BaseModel):
@@ -128,14 +138,26 @@ def _require_session(session_id: int) -> dict[str, Any]:
     return s
 
 
+def _set_id(set_id: int | None) -> int:
+    """요청의 세트 id 확인 — None 이면 첫 세트, 없는 세트면 404."""
+    if set_id is None:
+        return store.first_set_id()
+    if not store.get_set(set_id):
+        raise HTTPException(404, "set not found")
+    return set_id
+
+
 @router.get("/api/talk/sessions")
 def talk_sessions() -> dict[str, Any]:
     return {"sessions": store.list_sessions()}
 
 
 @router.post("/api/talk/sessions")
-def talk_session_create() -> dict[str, Any]:
-    return store.create_session()
+def talk_session_create(
+    req: SessionCreateRequest = Body(default_factory=SessionCreateRequest),
+) -> dict[str, Any]:
+    """새 대화 — 고른 설정 세트(빼면 첫 세트)를 이 대화에 고정한다."""
+    return store.create_session(_set_id(req.set_id))
 
 
 @router.get("/api/talk/sessions/{session_id}")
@@ -148,6 +170,7 @@ def talk_session_detail(session_id: int) -> dict[str, Any]:
         "summary_upto": s["summary_upto"],
         "last_prompt_tokens": s["last_prompt_tokens"],
         "imagine": bool(s["imagine"]),
+        "set_id": s["set_id"],
         "messages": store.list_messages(session_id),
     }
 
@@ -260,10 +283,44 @@ def talk_asset(name: str) -> FileResponse:
     return FileResponse(str(p))
 
 
+@router.get("/api/talk/sets")
+def talk_sets() -> dict[str, Any]:
+    return {"sets": store.list_sets()}
+
+
+@router.post("/api/talk/sets")
+def talk_set_create(req: SetRequest = Body(default_factory=SetRequest)) -> dict[str, Any]:
+    """새 세트 — 마지막 세트의 프로필 칸과 인물을 복사해 채운다(이름을 비우면 '세트 N')."""
+    return store.create_set(req.name)
+
+
+@router.put("/api/talk/sets/{set_id}")
+def talk_set_rename(set_id: int, req: SetRequest) -> dict[str, bool]:
+    if not req.name.strip():
+        raise HTTPException(422, "name is empty")
+    if not store.rename_set(set_id, req.name):
+        raise HTTPException(404, "set not found")
+    return {"ok": True}
+
+
+@router.delete("/api/talk/sets/{set_id}")
+def talk_set_delete(set_id: int) -> dict[str, Any]:
+    """세트 삭제 — 이 세트를 쓰던 대화는 남은 첫 세트로 옮긴다. 마지막 세트는 409."""
+    _set_id(set_id)
+    try:
+        moved_to = store.delete_set(set_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"ok": True, "moved_to": moved_to}
+
+
 @router.get("/api/talk/profile")
-def talk_profile() -> dict[str, Any]:
+def talk_profile(set_id: int | None = None) -> dict[str, Any]:
+    """세트의 프로필 칸·인물 + 칸별 기본값·입력 안내 등 화면 설정. set_id 를 빼면 첫 세트."""
+    sid = _set_id(set_id)
     return {
-        **store.get_profile(),
+        "set_id": sid,
+        **store.get_profile(sid),
         "default_persona": prompts.DEFAULT_PERSONA,
         "default_imagine": prompts.DEFAULT_IMAGINE_PROMPT,
         "default_imagine_tail": prompts.DEFAULT_IMAGINE_TAIL,
@@ -271,21 +328,21 @@ def talk_profile() -> dict[str, Any]:
         "input_placeholder": prompts.input_placeholder(),
         "model": load_config()["models"]["talk_llm"],
         "summarize_at_tokens": int(load_config()["talk"]["summarize_at_tokens"]),
-        "persons": store.list_persons(),
+        "persons": store.list_persons(sid),
     }
 
 
 @router.put("/api/talk/profile")
-def talk_profile_save(req: ProfileRequest) -> dict[str, bool]:
-    store.set_profile(**req.model_dump(exclude_none=True))
+def talk_profile_save(req: ProfileRequest, set_id: int | None = None) -> dict[str, bool]:
+    store.set_profile(_set_id(set_id), **req.model_dump(exclude_none=True))
     return {"ok": True}
 
 
 @router.post("/api/talk/persons")
-def talk_person_add(req: PersonRequest) -> dict[str, Any]:
+def talk_person_add(req: PersonRequest, set_id: int | None = None) -> dict[str, Any]:
     if not req.name.strip():
         raise HTTPException(422, "name is empty")
-    return store.add_person(req.name, req.nickname, req.info)
+    return store.add_person(_set_id(set_id), req.name, req.nickname, req.info)
 
 
 @router.put("/api/talk/persons/{person_id}")

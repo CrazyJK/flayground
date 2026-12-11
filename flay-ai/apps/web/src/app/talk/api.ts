@@ -1,7 +1,16 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
-/** 대화 목록 항목 */
-export type SessionItem = { id: number; title: string; updated_at: string; message_count: number };
+/** 대화 목록 항목 — set_id 는 이 대화에 적용한 설정 세트 */
+export type SessionItem = {
+  id: number;
+  title: string;
+  updated_at: string;
+  message_count: number;
+  set_id: number;
+};
+
+/** 설정 세트(성격·말투, 내 정보, 인물, 상상, 강조 묶음) — session_count 는 이 세트를 쓰는 대화 수 */
+export type TalkSet = { id: number; name: string; session_count: number };
 
 /** 첨부 사진·동영상 — url 은 서버 경로(/static/talk-assets/..) 또는 전송 전 미리보기(blob:), caption 은 비전 모델의 묘사 */
 export type Attachment = { kind: "image" | "video"; url: string; caption: string };

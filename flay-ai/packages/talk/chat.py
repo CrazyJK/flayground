@@ -268,10 +268,11 @@ async def route_talk(
 
         # --- 모델 입력 구성: system(성격·정보·인물·요약) + 요약 안 된 원문 --------
         sess = store.get_session(session_id) or sess
-        profile = store.get_profile()
+        # 프로필·인물은 이 대화를 만들 때 고른 설정 세트의 것을 쓴다
+        profile = store.get_profile(sess["set_id"])
         imagine = bool(sess["imagine"])  # '상상해서 답하기' 스위치(대화별)
         system = prompts.build_system(
-            profile["persona"], profile["me"], store.list_persons(), sess["summary"]
+            profile["persona"], profile["me"], store.list_persons(sess["set_id"]), sess["summary"]
         )
         # 답하는 방식: 상상 모드면 상상 지시문(설정에서 비워 두면 기본값), 아니면 지난 일을 지어내지 말라는 한 줄
         system += "\n\n" + (

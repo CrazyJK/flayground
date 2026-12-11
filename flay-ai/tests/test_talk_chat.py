@@ -326,7 +326,7 @@ def test_emphasis_words_are_sent_as_vocabulary(monkeypatch):
     sid = store.create_session()["id"]
     run(sid, "안녕")
     assert prompts.VOCAB_NOTE not in fake.chat_calls[0][0]["content"]
-    store.set_profile(emphasis="가나, 다라\n마바")
+    store.set_profile(1, emphasis="가나, 다라\n마바")
     run(sid, "안녕")
     assert fake.chat_calls[1][0]["content"].endswith(prompts.VOCAB_NOTE + "\n단어: 가나, 다라, 마바")
 
@@ -348,7 +348,21 @@ def test_imagine_switch_changes_system_and_temperature(monkeypatch):
     assert prompts.FACT_NOTE not in fake.chat_calls[1][0]["content"]
     assert fake.temperatures[1] == cfg["imagine_temperature"]
     # 설정에서 고친 문구가 있으면 기본값 대신 그 문구를 쓴다
-    store.set_profile(imagine="내 상상 지시", imagine_tail="(내 끝 지시)")
+    store.set_profile(1, imagine="내 상상 지시", imagine_tail="(내 끝 지시)")
     run(sid, "창가로 갔어")
     assert fake.chat_calls[2][0]["content"].endswith("내 상상 지시")
     assert fake.chat_calls[2][-1]["content"] == "창가로 갔어\n\n(내 끝 지시)"
+
+
+def test_session_uses_its_own_set(monkeypatch):
+    """대화는 만들 때 고른 세트의 성격·인물로 system 을 만든다."""
+    fake = Fake(monkeypatch)
+    store.set_profile(1, persona="첫 세트 성격")
+    s2 = store.create_set()["id"]
+    store.set_profile(s2, persona="둘째 세트 성격")
+    store.add_person(s2, "영희", "", "")
+    run(store.create_session()["id"], "안녕")
+    run(store.create_session(s2)["id"], "안녕")
+    first, second = fake.chat_calls[0][0]["content"], fake.chat_calls[1][0]["content"]
+    assert "첫 세트 성격" in first and "영희" not in first
+    assert "둘째 세트 성격" in second and "- 영희" in second

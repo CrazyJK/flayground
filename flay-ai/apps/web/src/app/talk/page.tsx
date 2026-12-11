@@ -9,11 +9,14 @@ import {
   assetSrc,
   type SessionItem,
   type TalkMessage,
+  type TalkSet,
   type ViewMessage,
 } from "./api";
 import SettingsPanel from "./SettingsPanel";
 
 const STORAGE_KEY = "flayai-talk-session";
+// 마지막으로 고른 설정 세트 — 세트를 고르지 않고 시작한 대화(첫 말·스위치로 자동 생성)에 쓴다
+const SET_STORAGE_KEY = "flayai-talk-set";
 // 컨텍스트 사용량 고리의 둘레(반지름 6)
 const RING_LENGTH = 2 * Math.PI * 6;
 const SUB_BTN =
@@ -252,6 +255,9 @@ export default function TalkPage() {
   const [summarizing, setSummarizing] = useState(false); // 수동 요약이 도는 중인지(busy 와 함께 켠다)
   const [tokens, setTokens] = useState(0); // 직전 턴의 입력+출력 토큰 수(다음 자동 요약까지의 사용량)
   const [imagine, setImagine] = useState(false); // 이 대화의 '상상해서 답하기' 스위치
+  const [sets, setSets] = useState<TalkSet[]>([]); // 설정 세트 목록
+  const [activeSetId, setActiveSetId] = useState<number | null>(null); // 열린 대화에 적용된 설정 세트
+  const [pickingSet, setPickingSet] = useState(false); // 새 대화의 설정 세트를 고르는 중인지
   const [tokenLimit, setTokenLimit] = useState(0); // 자동 요약이 도는 기준(talk.summarize_at_tokens)
   const [showSettings, setShowSettings] = useState(false);
   const [showList, setShowList] = useState(false); // 세로 화면에서 대화 목록을 펼쳤는지
@@ -270,12 +276,26 @@ export default function TalkPage() {
   const [placeholder, setPlaceholder] = useState("");
   const [emphasisWords, setEmphasisWords] = useState<string[]>([]); // 대화에서 강조색으로 칠할 단어(긴 단어가 앞)
 
+  // 설정 세트 목록 — 설정 창을 닫을 때마다 다시 읽는다(세트 추가·이름 변경·삭제 반영)
+  useEffect(() => {
+    if (showSettings) return;
+    api<{ sets: TalkSet[] }>("/api/talk/sets")
+      .then((r) => {
+        setSets(r.sets);
+        // 지운 세트를 쓰던 대화는 서버가 남은 첫 세트로 옮긴다 — 화면도 맞춘다
+        setActiveSetId((cur) =>
+          cur !== null && !r.sets.some((s) => s.id === cur) ? (r.sets[0]?.id ?? null) : cur
+        );
+      })
+      .catch(() => {});
+  }, [showSettings]);
+
   // 입력창 안내 문구(talk_prompts.yaml 의 input_placeholder)·자동 요약 기준·강조 단어는 서버가 준다.
-  // 설정 창을 닫을 때마다 다시 읽어 고친 강조 단어를 바로 반영한다
+  // 강조 단어는 열린 대화의 설정 세트 것이고, 설정 창을 닫거나 대화를 바꿀 때마다 다시 읽는다
   useEffect(() => {
     if (showSettings) return;
     api<{ input_placeholder?: string; summarize_at_tokens?: number; emphasis?: string }>(
-      "/api/talk/profile"
+      `/api/talk/profile${activeSetId === null ? "" : `?set_id=${activeSetId}`}`
     )
       .then((p) => {
         setPlaceholder(p.input_placeholder ?? "");
@@ -289,7 +309,7 @@ export default function TalkPage() {
         );
       })
       .catch(() => {});
-  }, [showSettings]);
+  }, [showSettings, activeSetId]);
   const [dragging, setDragging] = useState(false); // 파일을 화면 위로 끌고 있는 중인지
   const dragDepth = useRef(0); // 자식 요소를 드나들 때마다 오는 dragenter/leave 를 세어 깜빡임을 막는다
 
@@ -307,14 +327,17 @@ export default function TalkPage() {
     setError("");
     setShowSummary(false);
     setShowList(false);
+    setPickingSet(false);
     try {
       const d = await api<{
         summary: string | null;
         last_prompt_tokens: number;
         imagine: boolean;
+        set_id: number;
         messages: TalkMessage[];
       }>(`/api/talk/sessions/${id}`);
       setActiveId(id);
+      setActiveSetId(d.set_id);
       setSummary(d.summary ?? "");
       setTokens(d.last_prompt_tokens);
       setImagine(d.imagine);
@@ -347,11 +370,18 @@ export default function TalkPage() {
     })();
   }, []);
 
-  /** 새 대화를 만들어 목록 맨 위에 추가하고 연다. @returns 새 대화 id */
-  async function createSession(): Promise<number> {
-    const s = await api<SessionItem>("/api/talk/sessions", "POST");
+  /**
+   * 새 대화를 만들어 목록 맨 위에 추가하고 연다.
+   * @param setId 적용할 설정 세트. 빼면 마지막으로 고른 세트(없거나 지워졌으면 서버의 첫 세트)
+   * @returns 새 대화 id
+   */
+  async function createSession(setId?: number): Promise<number> {
+    const remembered = Number(window.localStorage.getItem(SET_STORAGE_KEY));
+    const chosen = setId ?? (sets.some((x) => x.id === remembered) ? remembered : undefined);
+    const s = await api<SessionItem>("/api/talk/sessions", "POST", { set_id: chosen });
     setSessions((prev) => [s, ...prev]);
     setActiveId(s.id);
+    setActiveSetId(s.set_id);
     setMessages([]);
     setSummary("");
     setTokens(0);
@@ -362,11 +392,21 @@ export default function TalkPage() {
     return s.id;
   }
 
-  async function newSession() {
+  /**
+   * 새 대화 버튼 — 설정 세트가 여럿이면 먼저 세트 목록을 펼쳐 고르게 하고, 하나뿐이면 바로 만든다.
+   * @param setId 목록에서 고른 세트(고른 세트는 다음 자동 생성 대화의 기본값으로 기억한다)
+   */
+  async function newSession(setId?: number) {
     if (busy) return;
+    if (setId === undefined && sets.length > 1) {
+      setPickingSet((v) => !v);
+      return;
+    }
+    setPickingSet(false);
     setError("");
+    if (setId !== undefined) window.localStorage.setItem(SET_STORAGE_KEY, String(setId));
     try {
-      await createSession();
+      await createSession(setId);
     } catch (e) {
       setError(`새 대화를 만들지 못했습니다: ${(e as Error).message}`);
     }
@@ -397,6 +437,7 @@ export default function TalkPage() {
         setSummary("");
         setTokens(0);
         setImagine(false);
+        setActiveSetId(null);
         window.localStorage.removeItem(STORAGE_KEY);
       }
     } catch (e) {
@@ -644,6 +685,24 @@ export default function TalkPage() {
 
   const lastMsg = messages[messages.length - 1];
   const activeSession = sessions.find((s) => s.id === activeId);
+  const activeSet = sets.find((s) => s.id === activeSetId);
+
+  /** 새 대화의 설정 세트 고르기 목록(새 대화 버튼 아래에 펼친다). */
+  const setPicker = pickingSet && (
+    <div className="flex flex-col gap-1 rounded-[18px] border border-border bg-card p-2 text-sm">
+      <p className="px-2 py-1 text-xs text-muted-foreground">어떤 설정으로 시작할까요?</p>
+      {sets.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          onClick={() => newSession(s.id)}
+          className="truncate rounded-lg px-2 py-1.5 text-left hover:bg-background hover:text-[var(--diary-accent)]"
+        >
+          {s.name}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <main
@@ -694,12 +753,14 @@ export default function TalkPage() {
         >
           <button
             type="button"
-            onClick={newSession}
+            onClick={() => newSession()}
             disabled={busy}
+            aria-expanded={sets.length > 1 ? pickingSet : undefined}
             className="font-sans rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-sm text-background transition-transform active:scale-95 disabled:opacity-50"
           >
             새 대화
           </button>
+          {!(ready && activeId === null && messages.length === 0) && setPicker}
           <ul className="flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto">
             {sessions.map((s) => (
               <li
@@ -833,6 +894,15 @@ export default function TalkPage() {
               )}
             </button>
             <div className="ml-auto flex items-center gap-3">
+              {/* 설정 세트가 여럿일 때만 이 대화에 적용된 세트 이름을 보여 준다 */}
+              {sets.length > 1 && activeSet && (
+                <span
+                  className="max-w-[160px] truncate text-xs text-muted-foreground"
+                  title="이 대화에 적용된 설정 세트"
+                >
+                  {activeSet.name}
+                </span>
+              )}
               <GpuBadge />
               <button type="button" onClick={() => setShowSettings(true)} className={SUB_BTN}>
                 설정
@@ -867,11 +937,13 @@ export default function TalkPage() {
                 </p>
                 <button
                   type="button"
-                  onClick={newSession}
+                  onClick={() => newSession()}
+                  aria-expanded={sets.length > 1 ? pickingSet : undefined}
                   className="rounded-full bg-[var(--diary-accent)] px-[22px] py-[11px] text-background transition-transform active:scale-95"
                 >
                   새 대화
                 </button>
+                {setPicker}
               </div>
             )}
             <div className="flex flex-col gap-3">
@@ -1059,7 +1131,12 @@ export default function TalkPage() {
           </div>
         </section>
       </div>
-      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
+      {showSettings && (
+        <SettingsPanel
+          initialSetId={activeSetId ?? undefined}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
       {/* 사진 크게 보기 — 아무 곳이나 누르면 닫힌다 */}
       {viewer && (
         <div

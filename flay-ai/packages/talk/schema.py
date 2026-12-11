@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 
 TALK_SCHEMA = """
 -- 대화 세션. summary_upto = 요약에 반영된 마지막 메시지 id(이 id 이하는 모델 입력에서 제외),
 -- last_prompt_tokens = 직전 응답의 prompt_eval_count + eval_count(요약 시점 판단용 근사치),
--- imagine = '상상해서 답하기' 스위치(1 이면 이 대화에서 모델이 장면을 지어내며 이야기를 끌고 간다)
+-- imagine = '상상해서 답하기' 스위치(1 이면 이 대화에서 모델이 장면을 지어내며 이야기를 끌고 간다),
+-- set_id = 이 대화에 적용하는 설정 세트(talk_sets.id, 대화를 만들 때 정한다)
 CREATE TABLE IF NOT EXISTS talk_sessions (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   title               TEXT NOT NULL DEFAULT '',
@@ -16,7 +18,8 @@ CREATE TABLE IF NOT EXISTS talk_sessions (
   summary             TEXT NOT NULL DEFAULT '',
   summary_upto        INTEGER NOT NULL DEFAULT 0,
   last_prompt_tokens  INTEGER NOT NULL DEFAULT 0,
-  imagine             INTEGER NOT NULL DEFAULT 0
+  imagine             INTEGER NOT NULL DEFAULT 0,
+  set_id              INTEGER NOT NULL DEFAULT 1
 );
 
 -- 대화 메시지: role = 'user' | 'assistant'
@@ -32,20 +35,30 @@ CREATE TABLE IF NOT EXISTS talk_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_talk_msg_session ON talk_messages(session_id);
 
--- 프로필: key = 'persona'(챗봇 성격·말투) | 'me'(사용자 기본 정보)
-CREATE TABLE IF NOT EXISTS talk_profile (
-  key         TEXT PRIMARY KEY,
-  value       TEXT NOT NULL,
+-- 설정 세트: 프로필 칸과 인물 목록을 묶은 단위. 대화마다 하나를 골라 쓴다
+CREATE TABLE IF NOT EXISTS talk_sets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
 
--- 자주 언급하는 인물
+-- 프로필(세트별): key = store.PROFILE_KEYS 중 하나
+CREATE TABLE IF NOT EXISTS talk_profile (
+  set_id      INTEGER NOT NULL DEFAULT 1,
+  key         TEXT NOT NULL,
+  value       TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (set_id, key)
+);
+
+-- 자주 언급하는 인물(세트별)
 CREATE TABLE IF NOT EXISTS talk_persons (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   name        TEXT NOT NULL,
   nickname    TEXT NOT NULL DEFAULT '',
   info        TEXT NOT NULL DEFAULT '',
-  updated_at  TEXT NOT NULL
+  updated_at  TEXT NOT NULL,
+  set_id      INTEGER NOT NULL DEFAULT 1
 );
 """
 
@@ -63,4 +76,26 @@ def init_talk_schema(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_sessions)")}
     if "imagine" not in cols:
         conn.execute("ALTER TABLE talk_sessions ADD COLUMN imagine INTEGER NOT NULL DEFAULT 0")
+    # 설정 세트 도입 전 DB: 기존 프로필·인물·대화는 모두 1번 세트로 옮긴다
+    if "set_id" not in cols:
+        conn.execute("ALTER TABLE talk_sessions ADD COLUMN set_id INTEGER NOT NULL DEFAULT 1")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_persons)")}
+    if "set_id" not in cols:
+        conn.execute("ALTER TABLE talk_persons ADD COLUMN set_id INTEGER NOT NULL DEFAULT 1")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(talk_profile)")}
+    if "set_id" not in cols:
+        # 기본 키가 key 하나라 컬럼 추가로는 세트별 행을 둘 수 없다 → (set_id, key) 키로 다시 만든다
+        conn.execute("ALTER TABLE talk_profile RENAME TO talk_profile_old")
+        conn.executescript(TALK_SCHEMA)
+        conn.execute(
+            "INSERT INTO talk_profile(set_id, key, value, updated_at) "
+            "SELECT 1, key, value, updated_at FROM talk_profile_old"
+        )
+        conn.execute("DROP TABLE talk_profile_old")
+    # 세트가 하나도 없으면 1번 세트를 만든다(새 DB, 또는 세트 도입 전 DB)
+    if not conn.execute("SELECT 1 FROM talk_sets LIMIT 1").fetchone():
+        conn.execute(
+            "INSERT INTO talk_sets(id, name, updated_at) VALUES(1, '세트 1', ?)",
+            (datetime.now().isoformat(timespec="seconds"),),
+        )
     conn.commit()

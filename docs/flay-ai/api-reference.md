@@ -178,13 +178,15 @@ multipart/form-data:
 
 일상 대화 챗봇(`/talk` 화면, `packages/talk`). 모델은 `config.yaml.models.talk_llm`, 수치는 `talk:` 절.
 
+프로필 칸(`persona`·`me`·`imagine`·`imagine_tail`·`emphasis`)과 인물 목록은 **설정 세트**(`talk_sets`) 단위로 둔다. 대화는 만들 때 세트 하나를 골라 고정하고(`talk_sessions.set_id`), 매 턴 그 세트의 프로필·인물로 system 을 만든다. 새 세트는 마지막(id 가 가장 큰) 세트의 프로필 칸과 인물을 복사해 시작하고, 그 뒤로는 서로 따로 고친다. 세트를 지우면 그 세트를 쓰던 대화는 남은 첫 세트로 옮겨지며, 마지막 하나는 지울 수 없다. `set_id` 를 받는 요청에서 값을 빼면 첫(id 가 가장 작은) 세트를 쓴다.
+
 매 턴 모델 입력은 system 한 개(성격·말투 → 사용자 정보 → 자주 나오는 사람 → 지금까지 대화 요약)와 요약되지 않은 최근 대화 원문이다. 직전 응답의 토큰 수(`prompt_eval_count + eval_count`)가 `talk.summarize_at_tokens` 를 넘으면 다음 턴을 시작할 때 최근 `talk.keep_recent` 개를 뺀 앞부분을 기존 요약에 합쳐 다시 쓴다. 수동 요약(`/summarize`)은 토큰 수와 상관없이 마지막 한 쌍(2개)만 남기고 앞부분을 모두 요약에 합친다 — 예전 답의 원문이 입력에서 빠지므로 고친 성격·말투가 진행 중인 대화에도 바로 적용된다. 요약은 세 항목(`[사용자에 대해 알게 된 것]` → `[지금 이야기 중인 화제]` → `[있었던 일]`)으로 저장하며, `[있었던 일]`은 최근 `talk.summary_keep_events` 줄만 그대로 두고 넘친 오래된 줄은 모델에 한 번 더 물어 `- 그 전: …` 한 줄로 뭉친다 — 요약이 응답 상한(`talk.summary_max_tokens`)에서 잘리지 않게 길이를 묶는다. 원문은 DB(`talk_messages`)에 그대로 남는다. 최근 대화의 마지막이 챗봇 답이면(이어 말하기) 같은 화제로 계속 말하라는 지시(`prompts.CONTINUE_PROMPT`)를 그 턴의 입력 끝에만 붙이고 저장하지 않는다. 대화별 스위치 `imagine`('상상해서 답하기')이 켜져 있으면 system 끝에 상상 지시문(프로필의 `imagine`, 비어 있으면 `prompts.DEFAULT_IMAGINE_PROMPT`)을 붙이고 온도를 `talk.imagine_temperature` 로 올리며, 사용자의 마지막 말 뒤에 다음 순간부터 쓰라는 지시(프로필의 `imagine_tail`, 비어 있으면 `prompts.DEFAULT_IMAGINE_TAIL`)를 그 턴의 입력에만 붙인다. 꺼져 있으면 지난 일을 지어내지 말라는 한 줄(`prompts.FACT_NOTE`)을 붙인다. 프로필의 `emphasis`(강조 단어)는 화면이 답에서 강조색으로 칠하는 목록이며, 값이 있으면 그 단어를 다른 말로 바꾸지 말라는 블록(`prompts.VOCAB_NOTE` + 단어 목록)으로 system 끝에도 붙인다. 새 인물 정보 칸의 항목 틀은 `talk_prompts.yaml`(gitignore, 예시 `talk_prompts.example.yaml`)의 `person_template` 로, 입력창 안내 문구는 같은 파일의 `input_placeholder` 로 바꾼다.
 
 | 메서드·경로 | 본문 | 응답 |
 | --- | --- | --- |
-| `GET /api/talk/sessions` | — | `{sessions: [{id, title, updated_at, message_count}]}` |
-| `POST /api/talk/sessions` | — | `{id, title, updated_at, message_count}` |
-| `GET /api/talk/sessions/{id}` | — | `{id, title, summary, summary_upto, last_prompt_tokens, imagine, messages: [{id, role, content, created_at, attachments}]}` |
+| `GET /api/talk/sessions` | — | `{sessions: [{id, title, updated_at, message_count, set_id}]}` |
+| `POST /api/talk/sessions` | `{set_id?}` (본문 생략 가능) | `{id, title, updated_at, message_count, set_id}` (없는 세트는 404) |
+| `GET /api/talk/sessions/{id}` | — | `{id, title, summary, summary_upto, last_prompt_tokens, imagine, set_id, messages: [{id, role, content, created_at, attachments}]}` |
 | `PUT /api/talk/sessions/{id}` | `{title?, imagine?}` (보낸 항목만 변경) | `{ok}` |
 | `DELETE /api/talk/sessions/{id}` | — | `{ok}` (메시지 포함 삭제, 다른 대화가 쓰지 않는 첨부 파일도 삭제) |
 | `POST /api/talk/sessions/{id}/messages` | `{content?, attachments?: [url]}` (둘 중 하나는 필수, 첨부 최대 8개) | SSE |
@@ -193,9 +195,13 @@ multipart/form-data:
 | `POST /api/talk/sessions/{id}/regenerate` | — | SSE (마지막 답을 지우고 다시 생성) |
 | `POST /api/talk/sessions/{id}/continue` | — | SSE (마지막 답 뒤에 답을 하나 더 생성, 마지막 메시지가 챗봇 답이어야 함) |
 | `POST /api/talk/sessions/{id}/summarize` | — | `{updated, summary, summary_upto}` (수동 요약. 요약할 원문이 없으면 `updated: false`, 모델 호출 실패는 502) |
-| `GET /api/talk/profile` | — | `{persona, me, imagine, imagine_tail, emphasis, default_persona, default_imagine, default_imagine_tail, person_template, input_placeholder, model, summarize_at_tokens, persons: [{id, name, nickname, info}]}` |
-| `PUT /api/talk/profile` | `{persona?, me?, imagine?, imagine_tail?, emphasis?}` (보낸 항목만 변경) | `{ok}` |
-| `POST /api/talk/persons` | `{name, nickname?, info?}` | `{id, name, nickname, info}` |
+| `GET /api/talk/sets` | — | `{sets: [{id, name, session_count}]}` |
+| `POST /api/talk/sets` | `{name?}` (비우면 `세트 N`) | `{id, name, session_count}` (마지막 세트의 프로필 칸·인물을 복사) |
+| `PUT /api/talk/sets/{id}` | `{name}` | `{ok}` |
+| `DELETE /api/talk/sets/{id}` | — | `{ok, moved_to}` (이 세트를 쓰던 대화를 `moved_to` 세트로 옮김. 마지막 세트는 409) |
+| `GET /api/talk/profile?set_id=` | — | `{set_id, persona, me, imagine, imagine_tail, emphasis, default_persona, default_imagine, default_imagine_tail, person_template, input_placeholder, model, summarize_at_tokens, persons: [{id, name, nickname, info}]}` |
+| `PUT /api/talk/profile?set_id=` | `{persona?, me?, imagine?, imagine_tail?, emphasis?}` (보낸 항목만 변경) | `{ok}` |
+| `POST /api/talk/persons?set_id=` | `{name, nickname?, info?}` | `{id, name, nickname, info}` |
 | `PUT /api/talk/persons/{id}` | `{name, nickname?, info?}` | `{ok}` |
 | `DELETE /api/talk/persons/{id}` | — | `{ok}` |
 

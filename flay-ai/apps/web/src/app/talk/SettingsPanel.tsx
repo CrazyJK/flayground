@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, type TalkSet } from "./api";
 
 type PersonFields = { name: string; nickname: string; info: string };
 /** 인물 한 건의 화면 상태. saved 는 서버에 저장된 값(보기 모드 표시·수정 취소용), 새 인물은 null. */
@@ -41,31 +41,60 @@ const FIELD =
 const SUB_BTN =
   "rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground active:scale-95 transition-transform";
 
+const NO_DRAFT: Record<ProfileKey, string | null> = {
+  persona: null,
+  me: null,
+  imagine: null,
+  imagine_tail: null,
+  emphasis: null,
+};
+// 세트 고르기 단추(작은 pill)
+const SET_PILL = "max-w-[160px] truncate rounded-full border px-3 py-1 text-xs";
+
 /**
- * 대화 설정 모달 — 탭으로 나눠 챗봇 성격·말투, 내 정보, 인물 목록, 상상 지시문, 강조 단어를 편집한다. 닫기는 × 버튼으로만 한다.
+ * 대화 설정 모달 — 설정 세트를 고른 뒤, 탭으로 나눠 그 세트의 챗봇 성격·말투, 내 정보, 인물 목록, 상상 지시문,
+ * 강조 단어를 편집한다. 새 세트는 마지막 세트의 내용을 복사해 시작한다. 닫기는 × 버튼으로만 한다.
  * @param onClose 닫기 콜백
+ * @param initialSetId 처음 보여 줄 세트(열린 대화의 세트). 빼거나 없는 세트면 첫 세트
  */
-export default function SettingsPanel({ onClose }: { onClose: () => void }) {
+export default function SettingsPanel({
+  onClose,
+  initialSetId,
+}: {
+  onClose: () => void;
+  initialSetId?: number;
+}) {
+  const [sets, setSets] = useState<TalkSet[]>([]);
+  const [setId, setSetId] = useState<number | null>(null); // 편집 중인 세트
+  const [renaming, setRenaming] = useState<string | null>(null); // 세트 이름을 고치는 중이면 초안
   const [tab, setTab] = useState<TabId>("persona");
   // 프로필 칸: saved 는 서버에 저장된 값, draft 는 수정 중인 초안(null 이면 보기 모드), defaults 는 비워 뒀을 때 쓰이는 기본값
   const [saved, setSaved] = useState<Record<ProfileKey, string>>(EMPTY);
-  const [draft, setDraft] = useState<Record<ProfileKey, string | null>>({
-    persona: null,
-    me: null,
-    imagine: null,
-    imagine_tail: null,
-    emphasis: null,
-  });
+  const [draft, setDraft] = useState<Record<ProfileKey, string | null>>(NO_DRAFT);
   const [defaults, setDefaults] = useState<Record<ProfileKey, string>>(EMPTY);
   const [personTemplate, setPersonTemplate] = useState("");
   const [persons, setPersons] = useState<Person[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // 열릴 때 프로필 로드
+  // 열릴 때 세트 목록 로드 — 열린 대화의 세트를 먼저 보여 준다
   useEffect(() => {
-    api<Profile>("/api/talk/profile")
+    api<{ sets: TalkSet[] }>("/api/talk/sets")
+      .then((r) => {
+        setSets(r.sets);
+        setSetId(
+          r.sets.some((x) => x.id === initialSetId) ? initialSetId! : (r.sets[0]?.id ?? null)
+        );
+      })
+      .catch((e: Error) => setNotice({ ok: false, text: `불러오기 실패: ${e.message}` }));
+  }, [initialSetId]);
+
+  // 세트를 고를 때마다 그 세트의 프로필·인물 로드(수정 중이던 초안은 버린다)
+  useEffect(() => {
+    if (setId === null) return;
+    api<Profile>(`/api/talk/profile?set_id=${setId}`)
       .then((p) => {
+        setDraft(NO_DRAFT);
         setSaved({
           persona: p.persona ?? "",
           me: p.me ?? "",
@@ -92,7 +121,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
         setLoaded(true);
       })
       .catch((e: Error) => setNotice({ ok: false, text: `불러오기 실패: ${e.message}` }));
-  }, []);
+  }, [setId]);
 
   /** 비동기 작업을 실행하고 성공·실패를 알림 줄에 표시한다. */
   async function run(label: string, job: () => Promise<void>) {
@@ -104,11 +133,73 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
+  const currentSet = sets.find((x) => x.id === setId);
+
+  /** 다른 세트로 바꾼다. 저장하지 않은 수정이 있으면 버릴지 먼저 묻는다. */
+  function selectSet(id: number) {
+    if (id === setId) return;
+    const dirty = Object.values(draft).some((v) => v !== null) || persons.some((p) => p.editing);
+    if (dirty && !window.confirm("저장하지 않은 수정이 있습니다. 버리고 다른 세트로 바꿀까요?")) {
+      return;
+    }
+    setRenaming(null);
+    setLoaded(false);
+    setSetId(id);
+  }
+
+  /** 새 세트 — 서버가 마지막 세트의 내용을 복사해 만든다. 만든 세트로 바로 옮겨 간다. */
+  async function addSet() {
+    const last = sets[sets.length - 1];
+    try {
+      const s = await api<TalkSet>("/api/talk/sets", "POST", {});
+      setSets((prev) => [...prev, s]);
+      selectSet(s.id);
+      setNotice({
+        ok: true,
+        text: `'${last.name}' 세트의 내용을 복사해 '${s.name}' 세트를 만들었습니다`,
+      });
+    } catch (e) {
+      setNotice({ ok: false, text: `세트 추가 실패: ${(e as Error).message}` });
+    }
+  }
+
+  /** 세트 이름 저장(비었거나 그대로면 저장하지 않는다). */
+  const saveSetName = () => {
+    const name = (renaming ?? "").trim();
+    setRenaming(null);
+    if (!currentSet || !name || name === currentSet.name) return;
+    run("세트 이름 변경", async () => {
+      await api(`/api/talk/sets/${currentSet.id}`, "PUT", { name });
+      setSets((prev) => prev.map((x) => (x.id === currentSet.id ? { ...x, name } : x)));
+    });
+  };
+
+  /** 세트 삭제(확인 후) — 이 세트를 쓰던 대화는 남은 첫 세트로 옮겨진다. */
+  const deleteSet = () => {
+    if (!currentSet || sets.length <= 1) return;
+    const rest = sets.filter((x) => x.id !== currentSet.id);
+    const moved =
+      currentSet.session_count > 0
+        ? `\n이 세트를 쓰는 대화 ${currentSet.session_count}개는 '${rest[0].name}' 세트로 바뀝니다.`
+        : "";
+    if (!window.confirm(`'${currentSet.name}' 세트를 삭제할까요?${moved}`)) return;
+    run("세트 삭제", async () => {
+      await api(`/api/talk/sets/${currentSet.id}`, "DELETE");
+      setSets(
+        rest.map((x, i) =>
+          i === 0 ? { ...x, session_count: x.session_count + currentSet.session_count } : x
+        )
+      );
+      setLoaded(false);
+      setSetId(rest[0].id);
+    });
+  };
+
   /** 프로필 한 칸 저장 — 수정한 칸만 서버에 보낸다. 성공하면 보기 모드로 돌아간다. */
   const saveProfile = (key: ProfileKey) =>
     run("저장", async () => {
       const value = draft[key] ?? "";
-      await api("/api/talk/profile", "PUT", { [key]: value });
+      await api(`/api/talk/profile?set_id=${setId}`, "PUT", { [key]: value });
       setSaved((s) => ({ ...s, [key]: value }));
       setDraft((d) => ({ ...d, [key]: null }));
     });
@@ -189,7 +280,8 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
       const body = { name: p.name, nickname: p.nickname, info: p.info };
       let id = p.id;
       if (id === null) {
-        id = (await api<{ id: number | string }>("/api/talk/persons", "POST", body)).id;
+        id = (await api<{ id: number | string }>(`/api/talk/persons?set_id=${setId}`, "POST", body))
+          .id;
       } else {
         await api(`/api/talk/persons/${id}`, "PUT", body);
       }
@@ -214,7 +306,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       {/* 높이를 고정해 탭을 바꿔도 모달 크기가 흔들리지 않게 한다 */}
-      <div className="font-sans flex h-[min(90vh,760px)] w-full max-w-[640px] flex-col rounded-[18px] border border-border bg-card">
+      <div className="font-sans flex h-[min(90vh,988px)] w-full max-w-[640px] flex-col rounded-[18px] border border-border bg-card">
         <div className="flex items-center px-5 pt-3">
           <h2 className="text-base font-semibold tracking-tight">대화 설정</h2>
           <button
@@ -225,6 +317,73 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           >
             ×
           </button>
+        </div>
+
+        {/* 설정 세트 — 대화는 만들 때 이 중 하나를 골라 쓴다 */}
+        <div className="flex flex-wrap items-center gap-1.5 px-5 pb-2 pt-2">
+          {sets.map((x) =>
+            x.id === setId && renaming !== null ? (
+              // 세트 이름 고치기 — Enter·바깥 클릭으로 저장, Esc 로 취소
+              <input
+                key={x.id}
+                autoFocus
+                aria-label="세트 이름"
+                value={renaming}
+                onChange={(e) => setRenaming(e.target.value)}
+                onFocus={(e) => e.target.select()}
+                onBlur={saveSetName}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") e.currentTarget.blur();
+                  else if (e.key === "Escape") setRenaming(null);
+                }}
+                className="w-[140px] rounded-full border border-[var(--diary-accent)] bg-background px-3 py-1 text-xs outline-none"
+              />
+            ) : (
+              <button
+                key={x.id}
+                type="button"
+                aria-pressed={x.id === setId}
+                onClick={() => selectSet(x.id)}
+                title={`${x.name} — 이 세트를 쓰는 대화 ${x.session_count}개`}
+                className={`${SET_PILL} ${
+                  x.id === setId
+                    ? "border-[var(--diary-accent)] font-semibold text-[var(--diary-accent)]"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {x.name}
+              </button>
+            )
+          )}
+          <button
+            type="button"
+            onClick={addSet}
+            disabled={sets.length === 0}
+            title="마지막 세트의 내용을 복사해 새 세트를 만듭니다"
+            className={`${SET_PILL} border-dashed border-border text-muted-foreground hover:text-foreground`}
+          >
+            + 새 세트
+          </button>
+          <div className="ml-auto flex gap-3 text-xs text-muted-foreground">
+            <button
+              type="button"
+              disabled={!currentSet}
+              onClick={() => setRenaming(currentSet?.name ?? "")}
+              className="hover:text-foreground"
+            >
+              이름 바꾸기
+            </button>
+            <button
+              type="button"
+              disabled={sets.length <= 1}
+              onClick={deleteSet}
+              title={sets.length <= 1 ? "마지막 세트는 지울 수 없습니다" : undefined}
+              className="hover:text-red-500 disabled:opacity-40 disabled:hover:text-muted-foreground"
+            >
+              세트 삭제
+            </button>
+          </div>
         </div>
 
         <div role="tablist" className="flex gap-1 border-b border-border px-3 text-sm">

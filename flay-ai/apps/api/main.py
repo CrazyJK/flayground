@@ -353,6 +353,11 @@ def create_app() -> FastAPI:
 
     app.include_router(ico_router)
 
+    # ---- 크롤링(Hermes Agent 지시 + 수집 포스트 조회) ----
+    from apps.api.routers.crawl import router as crawl_router
+
+    app.include_router(crawl_router)
+
     # ---- 일기 첨부 이미지 서빙 (레거시 base64 추출분) ----
     @app.get("/static/diary-assets/{name}")
     def diary_asset(name: str):

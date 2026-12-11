@@ -12,6 +12,7 @@ const NAV = [
   { key: "face", href: "/face", label: "얼굴" },
   { key: "labels", href: "/labels", label: "라벨링" },
   { key: "subtitle", href: "/subtitle", label: "자막" },
+  { key: "crawl", href: "/crawl", label: "크롤링" },
   { key: "admin", href: "/admin", label: "관리자" },
   { key: "studio", href: "/studio", label: "스튜디오" },
 ] as const;

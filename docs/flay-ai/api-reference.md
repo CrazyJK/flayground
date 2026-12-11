@@ -203,6 +203,29 @@ multipart/form-data:
 
 SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}` × N → `done {message, user_message}` / `error {message}`. 스트림이 도중에 끊기면 그때까지 받은 답을 저장한다.
 
+## 크롤링
+
+새 포스트 수집을 로컬 에이전트(Hermes Agent)에 지시하고, 안 본 포스트를 가장 오래된 것부터 한 건씩 보는 화면(`/crawl`)의 API(`apps/api/routers/crawl.py`, `packages/crawl`). 설정은 `config.yaml` 의 `crawl:` 절.
+
+흐름: 웹 → `POST /api/crawl/run` → Hermes API 서버(`crawl.hermes_url`, 로컬 전용) → 스킬 `hermes/skills/flay-crawl` 의 스크립트 → flay-web 백엔드의 수집기(가져오기 → 파싱 → SQLite). Hermes 실행 API 에는 스킬을 지정하는 인자가 없어, 스킬 본문(`SKILL.md`)을 그 실행의 추가 지시문으로 넣는다. 에이전트 모델은 `crawl.hermes_model`(컨텍스트 65536 을 고정한 Ollama 태그)이고, 인증 키는 Hermes 데이터 폴더(`crawl.hermes_home`)의 `.env` 에서 읽는다.
+
+수집 결과(`crawl_post`)와 본 기록(`crawl_seen`)은 flay-web 백엔드가 만드는 SQLite(`crawl.db_path`)에 있고, 이 API 는 그 파일을 직접 열어 읽고 쓴다 — flay-web 서버가 꺼져 있어도 목록 조회와 봤음 표시는 동작한다. 수집 스크립트는 flay-web 서버가 떠 있으면 서버 API 로, 꺼져 있으면 flay-web 백엔드의 수집 CLI 로 실행한다(크롬 프로필은 한 프로세스만 열 수 있다).
+
+| 메서드·경로 | 본문 | 응답 |
+| --- | --- | --- |
+| `GET /api/crawl/status` | — | `{hermes: {up, model}, flayWeb: {up}, collect}` (`collect` 는 flay-web 수집 잡 상태, flay-web 이 꺼져 있으면 `null`) |
+| `POST /api/crawl/run` | `{prompt}` | SSE (localhost 전용) |
+| `GET /api/crawl/posts?unseen=true&oldest=false&limit=60&offset=0&context=0` | — | `{total, items: [{opus, opusHref, cover, release, posted, postedHref, title, actressList, downloadList, tagList, collectedAt, seenAt, video}], context?}` (기본 최신순, `oldest=true` 면 오래된 것부터. `context=N` 을 주면 가장 오래된 안 본 포스트보다 과거인 포스트 N건을 가까운 것부터 `context` 에 담는다 — 안 본 포스트가 없으면 가장 최근 N건. `video` 는 품번이 `videos` 에 있으면 `{rank, play, lastModified}`, 없으면 `null`. `actressList` 항목은 `{text, href, eng, jap, favorite}` — `eng` 는 일본어명이 `actresses.local_name` 과 같으면 컬렉션 표시명, 아니면 사이트 표기에서 뽑은 영문명) |
+| `PUT /api/crawl/seen/{opus}` | — | `{opus, date}` (localhost 전용. 저장소 파일이 없으면 503) |
+
+SSE 이벤트: `start {runId}` → `tool {phase: "started" | "completed" | "failed", name, preview}` × N → `token {text}` × N → `done {text}` / `error {message}`. 에이전트가 승인이 필요한 명령을 실행하려 하면 실행을 중단하고 `error` 를 보낸다. 스트림이 도중에 끊기면 Hermes 실행도 중단한다.
+
+선행 조건(저장소 밖):
+
+- Hermes Agent 가 `crawl.hermes_home` 에 설치되어 있고, 그 폴더의 `.env` 에 `API_SERVER_ENABLED=true`·`API_SERVER_HOST=127.0.0.1`·`API_SERVER_PORT=8642`·`API_SERVER_KEY=<임의 토큰>` 이, `config.yaml` 의 `model` 절에 `provider: custom`·`base_url: http://127.0.0.1:11434/v1`·`default: <crawl.hermes_model>`·`context_length: 65536` 이 있어야 한다.
+- 에이전트용 Ollama 태그: Hermes 는 컨텍스트 64K 이상을 요구하므로 `FROM huihui_ai/qwen3.5-abliterated:9b` + `PARAMETER num_ctx 65536` 두 줄짜리 Modelfile 로 `ollama create flay-agent:9b -f <Modelfile>` 한다.
+- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway run` — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다.
+
 ## 관리
 
 ### `GET /api/admin/stats`

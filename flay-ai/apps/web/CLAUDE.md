@@ -14,6 +14,8 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/diary` | `src/app/diary/page.tsx` | 일기형 대화 + 첨부 미디어(뷰 전환) |
 | `/talk` | `src/app/talk/page.tsx` | 일상 대화 챗봇 (SSE 스트리밍, 대화 목록·설정 패널) |
 | `/stabilize`, `/enhance`, `/subtitle` | 각 `page.tsx` | 영상 안정화 · 화질 개선 · 자막 생성 잡 |
+| `/crawl` | `src/app/crawl/page.tsx` | 로컬 에이전트(Hermes)에 새 포스트 수집 지시(SSE 진행 표시) + 안 본 포스트를 오래된 것부터 한 건씩 보기(띄운 포스트는 본 것으로 기록. ← · 휠 위 = 최근 쪽, → · 휠 아래 = 과거 쪽의 본 포스트. 상태 표시는 flay-web 크롤링 화면과 같다: 컬렉션에 있으면 주황 테두리 + 영상 정보 줄, 이전부터 본 것은 안쪽 초록 띠, 본 뒤에 다시 게시된 것은 안쪽 빨강 띠. 일본어 제목은 `POST /api/translate` 로 번역해 아래 줄에 표시하고, 다음 포스트의 커버·번역을 미리 준비한다. 포스트의 "영상 등록" 버튼은 품번·제목·제목 번역·배우(일본어 이름, 공백 구분)·출시일(yyyyMMdd)을 `/crawl/register` 창에 넘긴다) |
+| `/crawl/register` | `src/app/crawl/register/page.tsx` | 영상 등록 창(팝업 전용 — 헤더·네비게이션 링크 없음). flay-web 의 영상 등록 폼(`flay-register`)과 같은 기능: 품번으로 보유·보관 영상과 제작사 조회, 일본어 이름으로 배우 조회·저장, 제목·설명 번역(`POST /api/translate` — 입력란에서 Enter 로 검색할 때만. 포스트에서 넘어온 값은 함께 온 번역을 그대로 쓴다), 파일 이름 조합·복사, 품번 정보·DeepL·배우 검색·토렌트 검색 창 열기. 조회·저장은 브라우저에서 flay-web API(`/api/v1`)를 직접 호출한다. 넘겨받는 값은 주소의 `#` 뒤(`opus`·`title`·`titleKo`·`actress`·`release`)에 실려 오고, 창이 떠 있는 동안 다시 받으면 페이지를 새로 불러오지 않고 입력란만 새로 채워 검색한다. 이때는 창에 사용자 입력이 없어, 브라우저에서 이 사이트의 팝업을 허용해 두어야 품번 정보·DeepL 창이 열린다 |
 | `/admin` | `src/app/admin/page.tsx` | 시스템 모니터링(SSE push) + 인덱서 작업 트리거 |
 
 새 페이지 추가 시 우측 상단 네비게이션 링크(`AppHeader`)도 함께 추가.

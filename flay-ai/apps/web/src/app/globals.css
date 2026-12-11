@@ -23,6 +23,7 @@
   --primary: #0066cc; /* THE Action Blue */
   --primary-foreground: #ffffff;
   --success: #34c759;
+  --warning: #ff9500;
   --destructive: #ff3b30;
 }
 
@@ -42,6 +43,7 @@
   --primary: #2997ff; /* Sky Link Blue (다크 표면용) */
   --primary-foreground: #ffffff;
   --success: #30d158;
+  --warning: #ff9f0a;
   --destructive: #ff453a;
 }
 
@@ -61,6 +63,7 @@
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-destructive: var(--destructive);
   /* Apple 시스템 폰트 — macOS/iOS 는 진짜 SF Pro, Windows 는 Segoe UI 로 폴백 */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",

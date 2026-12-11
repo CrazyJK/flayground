@@ -16,7 +16,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsup",
     "build:tsc": "tsc",
-    "build:schema": "tsx --tsconfig scripts/tsconfig.json scripts/generate-swagger-schemas.ts"
+    "build:schema": "tsx --tsconfig scripts/tsconfig.json scripts/generate-swagger-schemas.ts",
+    "crawl:collect": "tsx --tsconfig scripts/tsconfig.json scripts/crawl-collect.ts"
   },
   "dependencies": {
     "archiver": "^7.0.1",

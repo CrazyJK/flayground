@@ -1,7 +1,8 @@
-import { exec } from 'child_process';
 import { Router } from 'express';
-import { fetchHtmlWithBrowser, isChallengePage } from '../services/browser-fetch.service';
+import { CrawlRecord } from '../domain/crawling';
+import { fetchPageHtml, getCollectStatus, startCollect } from '../services/crawling.service';
 import { sseSend } from '../services/sse-emitters';
+import { crawlingRepository as repo } from '../sources/crawling-repository';
 
 const router = Router();
 
@@ -73,36 +74,191 @@ router.get('/crawling/curl', (req, res) => {
   }
 
   console.log(`[Crawling] curl 시작: ${url}`);
-  const startTime = Date.now();
 
-  // 비동기로 curl 실행, 즉시 204 응답. 대상이 원래 매우 느린 페이지라 타임아웃은 두지 않는다.
-  // --compressed로 gzip 응답을 요청해 전송량만 줄인다.
-  exec(`curl -s --compressed "${url}"`, { maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
-    if (error) {
-      console.error(`[Crawling] curl 오류: ${url} - ${error.message} (${Date.now() - startTime}ms)`);
-      // 실패는 error 필드로 구분해 전달한다(프런트가 자동 재시도 판단에 사용).
-      sseSend({ type: 'CURL', message: '', error: error.message });
-      return;
-    }
-    if (!isChallengePage(stdout)) {
-      console.log(`[Crawling] curl 완료: ${url} (${stdout.length} bytes, ${Date.now() - startTime}ms)`);
-      sseSend({ type: 'CURL', message: stdout });
-      return;
-    }
-    // Cloudflare 챌린지 페이지 — curl 로는 통과 불가. 실제 크롬(전용 프로필)으로 다시 받는다.
-    console.log(`[Crawling] curl 차단(Cloudflare 챌린지) → 크롬으로 재시도: ${url}`);
-    fetchHtmlWithBrowser(url)
-      .then((html) => {
-        console.log(`[Crawling] 크롬 완료: ${url} (${html.length} bytes, ${Date.now() - startTime}ms)`);
-        sseSend({ type: 'CURL', message: html });
-      })
-      .catch((e: Error) => {
-        console.error(`[Crawling] 크롬 오류: ${url} - ${e.message} (${Date.now() - startTime}ms)`);
-        sseSend({ type: 'CURL', message: '', error: `Cloudflare 차단 — ${e.message}` });
-      });
-  });
+  // 비동기로 가져오고 즉시 204 응답. 결과는 SSE(CURL)로 전달한다.
+  fetchPageHtml(url)
+    .then((html) => sseSend({ type: 'CURL', message: html }))
+    // 실패는 error 필드로 구분해 전달한다(프런트가 자동 재시도 판단에 사용).
+    .catch((e: Error) => sseSend({ type: 'CURL', message: '', error: e.message }));
 
   res.status(204).end();
+});
+
+/**
+ * @openapi
+ * /crawling/records/lookup:
+ *   post:
+ *     tags: [Crawling]
+ *     summary: 품번 목록의 본 기록 조회 (존재하는 것만)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [opusList]
+ *             properties:
+ *               opusList: { type: array, items: { type: string } }
+ *     responses:
+ *       200:
+ *         description: 품번 → { opus, date(ms epoch) }
+ *       400:
+ *         description: opusList 형식 오류
+ */
+router.post('/crawling/records/lookup', (req, res) => {
+  const { opusList } = req.body as { opusList?: unknown };
+  if (!Array.isArray(opusList) || !opusList.every((o) => typeof o === 'string')) {
+    res.status(400).json({ error: 'opusList(string[]) 가 필요합니다' });
+    return;
+  }
+  res.json(repo.lookupSeen(opusList));
+});
+
+/**
+ * @openapi
+ * /crawling/records/{opus}:
+ *   put:
+ *     tags: [Crawling]
+ *     summary: 본 기록 저장 (upsert)
+ *     parameters:
+ *       - in: path
+ *         name: opus
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [date]
+ *             properties:
+ *               date: { type: number, description: 본 시각(ms epoch) }
+ *     responses:
+ *       200:
+ *         description: 저장한 기록 { opus, date }
+ *       400:
+ *         description: date 형식 오류
+ */
+router.put('/crawling/records/:opus', (req, res) => {
+  const { date } = req.body as { date?: unknown };
+  if (typeof date !== 'number' || !Number.isFinite(date)) {
+    res.status(400).json({ error: 'date(number) 가 필요합니다' });
+    return;
+  }
+  res.json(repo.putSeen(req.params.opus, date));
+});
+
+/**
+ * @openapi
+ * /crawling/records/import:
+ *   post:
+ *     tags: [Crawling]
+ *     summary: 본 기록 일괄 가져오기 (upsert, 기존 date 가 더 크면 유지)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [records]
+ *             properties:
+ *               records:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     opus: { type: string }
+ *                     date: { type: number }
+ *     responses:
+ *       200:
+ *         description: "{ imported: 실제로 추가·갱신된 건수, total: 가져온 뒤 전체 본 기록 건수 }"
+ *       400:
+ *         description: records 형식 오류
+ */
+router.post('/crawling/records/import', (req, res) => {
+  const { records } = req.body as { records?: unknown };
+  const valid = Array.isArray(records) && records.every((r) => r && typeof r.opus === 'string' && r.opus !== '' && typeof r.date === 'number' && Number.isFinite(r.date));
+  if (!valid) {
+    res.status(400).json({ error: 'records([{ opus: string, date: number }]) 가 필요합니다' });
+    return;
+  }
+  const imported = repo.importSeen(records as CrawlRecord[]);
+  res.json({ imported, total: repo.countSeen() });
+});
+
+/**
+ * @openapi
+ * /crawling/collect:
+ *   post:
+ *     tags: [Crawling]
+ *     summary: 목록 수집 잡 시작 (동시 1개)
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               maxPages: { type: integer, minimum: 1, maximum: 50, default: 10 }
+ *               refresh: { type: boolean, default: false, description: "이미 아는 항목을 만나도 멈추지 않고 maxPages 까지 다시 읽어 수집한 포스트의 내용(커버 주소 등)을 새로 받는다" }
+ *     responses:
+ *       202:
+ *         description: 시작함. 상태 객체
+ *       400:
+ *         description: maxPages 범위 오류
+ *       409:
+ *         description: 이미 실행 중. 현재 상태 객체
+ */
+router.post('/crawling/collect', (req, res) => {
+  const maxPages = (req.body as { maxPages?: unknown })?.maxPages ?? 10;
+  if (typeof maxPages !== 'number' || !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 50) {
+    res.status(400).json({ error: 'maxPages 는 1~50 정수여야 합니다' });
+    return;
+  }
+  const { started, status } = startCollect(maxPages, (req.body as { refresh?: unknown })?.refresh === true);
+  res.status(started ? 202 : 409).json(status);
+});
+
+/**
+ * @openapi
+ * /crawling/collect/status:
+ *   get:
+ *     tags: [Crawling]
+ *     summary: 수집 잡 상태
+ *     responses:
+ *       200:
+ *         description: "{ status, page, maxPages, collected, newCount, stoppedReason, error, startedAt, finishedAt }"
+ */
+router.get('/crawling/collect/status', (_req, res) => {
+  res.json(getCollectStatus());
+});
+
+/**
+ * @openapi
+ * /crawling/posts:
+ *   get:
+ *     tags: [Crawling]
+ *     summary: 수집 포스트 목록 (collected_at 내림차순, 동률이면 소스 페이지·삽입 순서)
+ *     parameters:
+ *       - in: query
+ *         name: unseen
+ *         schema: { type: boolean, default: false }
+ *         description: true 면 본 기록이 없는 것만
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 60, maximum: 200 }
+ *       - in: query
+ *         name: offset
+ *         schema: { type: integer, default: 0 }
+ *     responses:
+ *       200:
+ *         description: "{ total, items: [{ opus, opusHref, cover, release, posted, postedHref, title, actressList, downloadList, tagList, collectedAt, seenAt }] }"
+ */
+router.get('/crawling/posts', (req, res) => {
+  const unseen = req.query.unseen === 'true';
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '60'), 10) || 60, 1), 200);
+  const offset = Math.max(parseInt(String(req.query.offset ?? '0'), 10) || 0, 0);
+  res.json(repo.listPosts(unseen, limit, offset));
 });
 
 export default router;

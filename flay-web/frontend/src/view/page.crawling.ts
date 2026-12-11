@@ -1,4 +1,4 @@
-import NanoStore from '@flay/idb/nano/store/NanoStore';
+import type { CrawlRecord } from '@domain/crawling';
 import DateUtils from '@lib/common/DateUtils';
 import { showConfirm } from '@lib/components/showConfirm';
 import ApiClient from '@lib/services/ApiClient';
@@ -69,7 +69,42 @@ const CONFIG = {
 const LIST_URL = CONFIG.DOMAIN + '/jav/?order=new&type=jav&page=';
 const SEARCH_URL = CONFIG.DOMAIN + '/jav/search/?opr=AND&sort=release_date&q='; // release_date | new
 const domParser = new DOMParser();
-const nanoStore = new NanoStore();
+
+/**
+ * 이 브라우저의 IndexedDB(`nano-db` / `Nano`)에 남아 있는 본 기록을 서버 저장소로 옮긴다.
+ * 서버는 같은 품번이면 더 최근 시각을 유지하므로 여러 브라우저에서 실행돼도 안전하다.
+ * 모두 옮긴 뒤 IndexedDB 를 지워 한 번만 실행된다. DB 가 없으면 아무것도 하지 않는다.
+ * @returns 이전이 끝나면(또는 할 것이 없으면) resolve
+ */
+async function migrateNanoRecords(): Promise<void> {
+  const DB_NAME = 'nano-db';
+  const CHUNK = 1000; // 요청 본문 한도(100kb) 안에 들도록 나눠 보낸다
+  try {
+    if (!(await indexedDB.databases()).some((d) => d.name === DB_NAME)) return;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const records = db.objectStoreNames.contains('Nano')
+      ? await new Promise<CrawlRecord[]>((resolve, reject) => {
+          const req = db.transaction('Nano').objectStore('Nano').getAll();
+          req.onsuccess = () => resolve(req.result as CrawlRecord[]);
+          req.onerror = () => reject(req.error);
+        })
+      : [];
+    db.close();
+    const valid = records.filter((r) => typeof r.opus === 'string' && r.opus !== '' && Number.isFinite(r.date));
+    for (let i = 0; i < valid.length; i += CHUNK) {
+      await ApiClient.post('/crawling/records/import', { records: valid.slice(i, i + CHUNK).map(({ opus, date }) => ({ opus, date })) });
+    }
+    indexedDB.deleteDatabase(DB_NAME);
+    console.log(`✅ [Store] 브라우저 본 기록 ${valid.length}건을 서버로 옮겼습니다`);
+  } catch (err) {
+    console.error('❌ [Store] 브라우저 본 기록 이전 실패(다음 접속 때 다시 시도):', err);
+  }
+}
+const nanoMigrated = migrateNanoRecords();
 
 /**
  * DOM 요소 관리 및 유틸리티 클래스
@@ -425,7 +460,7 @@ class Page {
   }
 
   /**
-   * 구한 페이지의 사각형을 done 으로 바꾸고, 그 페이지에서 이미 본(브라우저 IndexedDB 에 기록이 있는) 영상 수를 표시한다.
+   * 구한 페이지의 사각형을 done 으로 바꾸고, 그 페이지에서 이미 본(서버에 본 기록이 있는) 영상 수를 표시한다.
    * 본 영상 비율만큼 사각형 아래쪽이 채워지고, STOP_VIEWED_COUNT 이상이면 강조(stop)한다.
    * #renderItemList 이후(레코드 캐시가 채워진 뒤)에 호출한다.
    * @param pageNo 소스 페이지 번호
@@ -570,8 +605,8 @@ class Page {
       console.error(`❌ [Display] 아이템을 찾을 수 없습니다: ${data.opus.text}`);
     }
 
-    // Update store in background, don't wait for it
-    nanoStore.update(data.opus.text, Date.now()).catch((err) => console.error('❌ [Store] 저장소 업데이트 실패:', err));
+    // 본 기록을 서버에 저장(백그라운드, 기다리지 않음)
+    ApiClient.put(`/crawling/records/${encodeURIComponent(data.opus.text)}`, { date: Date.now() }).catch((err) => console.error('❌ [Store] 본 기록 저장 실패:', err));
 
     this.#notice('', true); // 카드를 표시했으면 잔존 로딩/안내 메시지 숨김
     this.#updateFootMessage();
@@ -639,20 +674,21 @@ class Page {
       }
     });
 
-    // 배치 레코드 가져오기
-    const recordPromises = opusList.map(async (opus: string) => {
-      if (!this.cacheManager.getRecord(opus)) {
-        try {
-          const record = await nanoStore.select(opus);
-          this.cacheManager.setRecord(opus, record as { date: number } | null);
-        } catch (err) {
-          this.cacheManager.setRecord(opus, null);
-        }
+    // 본 기록 가져오기: 캐시에 없는 품번을 페이지 단위로 한 번에 조회
+    const recordOpusList = opusList.filter((opus: string) => !this.cacheManager.getRecord(opus));
+    const recordPromise = (async () => {
+      if (recordOpusList.length === 0) return;
+      await nanoMigrated; // 브라우저에 남은 본 기록 이전이 끝난 뒤 조회
+      try {
+        const records = (await ApiClient.post<Record<string, CrawlRecord>>('/crawling/records/lookup', { opusList: recordOpusList })) ?? {};
+        recordOpusList.forEach((opus) => this.cacheManager.setRecord(opus, records[opus] ?? null));
+      } catch (err) {
+        recordOpusList.forEach((opus) => this.cacheManager.setRecord(opus, null));
       }
-    });
+    })();
 
     // 모든 Promise를 병렬로 실행
-    await Promise.all([Promise.all(videoPromises), Promise.all(actressPromises), Promise.all(recordPromises)]);
+    await Promise.all([Promise.all(videoPromises), Promise.all(actressPromises), recordPromise]);
   }
 
   /**

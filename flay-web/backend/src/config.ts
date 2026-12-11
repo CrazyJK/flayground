@@ -70,6 +70,14 @@ export interface WebPushConfig {
   subject: string;
 }
 
+/** 크롤링(수집) 대상 사이트 설정 */
+export interface CrawlingConfig {
+  /** 사이트 도메인(상대 href 를 절대 URL 로 바꾸는 기준) */
+  domain: string;
+  /** 목록 페이지 경로. 뒤에 페이지 번호를 붙인다 */
+  listPath: string;
+}
+
 /** 서버 설정 */
 export interface ServerConfig {
   port: number;
@@ -80,6 +88,7 @@ export interface ServerConfig {
 export interface AppConfig {
   server: ServerConfig;
   flay: FlayConfig;
+  crawling: CrawlingConfig;
   webPush: WebPushConfig;
 }
 

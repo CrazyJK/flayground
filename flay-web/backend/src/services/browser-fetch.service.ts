@@ -92,3 +92,13 @@ export async function fetchHtmlWithBrowser(url: string): Promise<string> {
     await page.close().catch(() => {});
   }
 }
+
+/**
+ * 열려 있는 크롬 컨텍스트를 닫는다(CLI 처럼 끝나면 프로세스가 스스로 종료돼야 할 때 사용).
+ * @returns 닫기 완료 Promise
+ */
+export async function closeBrowser(): Promise<void> {
+  const ctx = context ?? (launching ? await launching.catch(() => null) : null);
+  context = null;
+  await ctx?.close().catch(() => {});
+}

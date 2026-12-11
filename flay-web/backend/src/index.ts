@@ -12,6 +12,7 @@ import { HttpError, errorHandler } from './middleware/error-handler';
 import { createFileLogger } from './middleware/logger';
 import { startDirectoryWatcher } from './services/directory-watcher';
 import { initWebPush } from './services/web-push.service';
+import { crawlingRepository } from './sources/crawling-repository';
 import { financialNoteRepository } from './sources/financial-note-repository';
 import { loadAllFlaySources } from './sources/flay-source';
 import { historyRepository } from './sources/history-repository';
@@ -190,6 +191,9 @@ function bootstrap(): void {
 
   // 5-1. FinancialNote DB 초기화
   financialNoteRepository.init();
+
+  // 5-2. Crawling DB 초기화
+  crawlingRepository.init();
 
   // 6. Web Push 초기화
   initWebPush();

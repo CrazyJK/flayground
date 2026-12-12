@@ -211,26 +211,37 @@ SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}`
 
 ## 크롤링
 
-새 포스트 수집을 로컬 에이전트(Hermes Agent)에 지시하고, 안 본 포스트를 가장 오래된 것부터 한 건씩 보는 화면(`/crawl`)의 API(`apps/api/routers/crawl.py`, `packages/crawl`). 설정은 `config.yaml` 의 `crawl:` 절.
+새 포스트 수집을 시작시키고, 안 본 포스트를 가장 오래된 것부터 한 건씩 보는 화면(`/crawl`)의 API(`apps/api/routers/crawl.py`, `packages/crawl`). 설정은 `config.yaml` 의 `crawl:` 절.
 
-흐름: 웹 → `POST /api/crawl/run` → Hermes API 서버(`crawl.hermes_url`, 로컬 전용) → 스킬 `hermes/skills/flay-crawl` 의 스크립트 → flay-web 백엔드의 수집기(가져오기 → 파싱 → SQLite). Hermes 실행 API 에는 스킬을 지정하는 인자가 없어, 스킬 본문(`SKILL.md`)을 그 실행의 추가 지시문으로 넣는다. 에이전트 모델은 `crawl.hermes_model`(컨텍스트 65536 을 고정한 Ollama 태그)이고, 인증 키는 Hermes 데이터 폴더(`crawl.hermes_home`)의 `.env` 에서 읽는다.
+수집은 flay-web 백엔드의 수집 잡이 한다. 화면의 "새 포스트 가져오기" 버튼이 브라우저에서 flay-web API 를 직접 호출한다 — `POST /api/v1/crawling/collect` 로 시작하고(최대 50쪽, 이미 아는 구간에 닿으면 멈춘다), 끝날 때까지 `GET /api/v1/crawling/collect/status` 를 2초마다 조회해 읽은 쪽수·신규 건수·멈춘 이유를 보여 준다. flay-web 서버가 꺼져 있으면 버튼은 비활성이다.
 
-수집 결과(`crawl_post`)와 본 기록(`crawl_seen`)은 flay-web 백엔드가 만드는 SQLite(`crawl.db_path`)에 있고, 이 API 는 그 파일을 직접 열어 읽고 쓴다 — flay-web 서버가 꺼져 있어도 목록 조회와 봤음 표시는 동작한다. 수집 스크립트는 flay-web 서버가 떠 있으면 서버 API 로, 꺼져 있으면 flay-web 백엔드의 수집 CLI 로 실행한다(크롬 프로필은 한 프로세스만 열 수 있다).
+수집 결과(`crawl_post`)와 본 기록(`crawl_seen`)은 flay-web 백엔드가 만드는 SQLite(`crawl.db_path`)에 있고, 이 API 는 그 파일을 직접 열어 읽고 쓴다 — flay-web 서버가 꺼져 있어도 목록 조회와 봤음 표시는 동작한다.
 
 | 메서드·경로 | 본문 | 응답 |
 | --- | --- | --- |
-| `GET /api/crawl/status` | — | `{hermes: {up, model}, flayWeb: {up}, collect}` (`collect` 는 flay-web 수집 잡 상태, flay-web 이 꺼져 있으면 `null`) |
-| `POST /api/crawl/run` | `{prompt}` | SSE (localhost 전용) |
 | `GET /api/crawl/posts?unseen=true&oldest=false&limit=60&offset=0&context=0` | — | `{total, items: [{opus, opusHref, cover, release, posted, postedHref, title, actressList, downloadList, tagList, collectedAt, seenAt, video}], context?}` (기본 최신순, `oldest=true` 면 오래된 것부터. `context=N` 을 주면 가장 오래된 안 본 포스트보다 과거인 포스트 N건을 가까운 것부터 `context` 에 담는다 — 안 본 포스트가 없으면 가장 최근 N건. `video` 는 품번이 `videos` 에 있으면 `{rank, play, lastModified}`, 없으면 `null`. `actressList` 항목은 `{text, href, eng, jap, favorite}` — `eng` 는 일본어명이 `actresses.local_name` 과 같으면 컬렉션 표시명, 아니면 사이트 표기에서 뽑은 영문명) |
 | `PUT /api/crawl/seen/{opus}` | — | `{opus, date}` (localhost 전용. 저장소 파일이 없으면 503) |
 
-SSE 이벤트: `start {runId}` → `tool {phase: "started" | "completed" | "failed", name, preview}` × N → `token {text}` × N → `done {text}` / `error {message}`. 에이전트가 승인이 필요한 명령을 실행하려 하면 실행을 중단하고 `error` 를 보낸다. 스트림이 도중에 끊기면 Hermes 실행도 중단한다.
+## 에이전트
+
+로컬 에이전트(Hermes Agent)에 일을 시키고 진행을 보는 화면(`/agent`)의 API(`apps/api/routers/agent.py`). 설정은 `config.yaml` 의 `agent:` 절.
+
+흐름: 웹 → `POST /api/agent/run` → Hermes API 서버(`agent.hermes_url`, 로컬 전용). 어떤 모델로 실행할지는 Hermes 자신의 설정(데이터 폴더 `agent.hermes_home` 의 `config.yaml` `model` 절)이 정하고, 이 API 는 지시만 넘긴다. 인증 키는 같은 폴더의 `.env`(`API_SERVER_KEY`)에서 읽는다. `start` 이벤트의 `sessionId` 를 다음 요청에 넣으면 같은 대화로 이어져 에이전트가 앞선 내용을 기억한다.
+
+| 메서드·경로 | 본문 | 응답 |
+| --- | --- | --- |
+| `GET /api/agent/status` | — | `{hermes: {up, model}}` (`model` 은 Hermes 에 설정된 기본 모델 이름) |
+| `POST /api/agent/run` | `{prompt, sessionId?}` | SSE (localhost 전용) |
+| `POST /api/agent/runs/{run_id}/approval` | `{choice: "once" \| "deny", requestId, generation}` | `{ok}` (localhost 전용. Hermes 가 거절하면 그 상태 코드와 사유) |
+
+SSE 이벤트: `start {runId, sessionId}` → `tool {phase: "started" | "completed" | "failed", name, preview}` × N → `token {text}` × N → `done {text}` / `error {message}`. 에이전트가 승인이 필요한 명령을 실행하려 하면 `approval {requestId, generation, command, description}` 을 보내고, 그 두 값을 그대로 담은 `/approval` 응답을 기다린다. 스트림이 도중에 끊기면 Hermes 실행도 중단한다.
 
 선행 조건(저장소 밖):
 
-- Hermes Agent 가 `crawl.hermes_home` 에 설치되어 있고, 그 폴더의 `.env` 에 `API_SERVER_ENABLED=true`·`API_SERVER_HOST=127.0.0.1`·`API_SERVER_PORT=8642`·`API_SERVER_KEY=<임의 토큰>` 이, `config.yaml` 의 `model` 절에 `provider: custom`·`base_url: http://127.0.0.1:11434/v1`·`default: <crawl.hermes_model>`·`context_length: 65536` 이 있어야 한다.
-- 에이전트용 Ollama 태그: Hermes 는 컨텍스트 64K 이상을 요구하므로 `FROM huihui_ai/qwen3.5-abliterated:9b` + `PARAMETER num_ctx 65536` 두 줄짜리 Modelfile 로 `ollama create flay-agent:9b -f <Modelfile>` 한다.
-- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway run` — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다.
+- Hermes Agent 가 `agent.hermes_home` 에 설치되어 있고, 그 폴더의 `.env` 에 `API_SERVER_ENABLED=true`·`API_SERVER_HOST=127.0.0.1`·`API_SERVER_PORT=8642`·`API_SERVER_KEY=<임의 토큰>` 이 있어야 한다.
+- 모델: Hermes `config.yaml` 의 `model` 절이 `provider: anthropic`·`default: claude-opus-5-5` 이고, Hermes 에 Anthropic 인증이 있어야 한다 — Claude 구독 로그인(`hermes auth add anthropic --type oauth`, 사용량은 구독 한도에서 차감) 또는 같은 폴더 `.env` 의 `ANTHROPIC_API_KEY`. 지시와 도구 실행 결과는 Anthropic API 로 전송된다.
+- 승인 방식: Hermes `config.yaml` 의 `approvals.mode` 가 `manual` 이면 위험하다고 판정한 명령마다 `approval` 이벤트로 묻는다(`smart` 는 Hermes 가 스스로 판정해 대부분 묻지 않고 실행한다).
+- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway run` — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다. 로그인할 때 자동으로 띄우려면 `hermes gateway install --start-on-login`(해제는 `hermes gateway uninstall`).
 
 ## 관리
 

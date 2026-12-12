@@ -1,6 +1,6 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
-/** 수집 작업 상태 — status 가 running 이면 진행 중 */
+/** flay-web 수집 잡 상태 — status 가 running 이면 진행 중 */
 export type CollectState = {
   status: "idle" | "running" | "done" | "error";
   page: number;
@@ -11,13 +11,6 @@ export type CollectState = {
   error: string | null;
   startedAt: number | null;
   finishedAt: number | null;
-};
-
-/** GET /api/crawl/status 응답 */
-export type CrawlStatus = {
-  hermes: { up: boolean; model: string | null };
-  flayWeb: { up: boolean };
-  collect: CollectState | null;
 };
 
 /** flay-web 주소 — 배우·영상 팝업을 여는 데 쓴다 */
@@ -50,14 +43,6 @@ export type CrawlPost = {
 /** GET /api/crawl/posts 응답 — context 는 `context` 쿼리를 줬을 때만(가장 오래된 안 본 포스트보다 과거인 포스트, 가까운 것부터) */
 export type CrawlPostPage = { total: number; items: CrawlPost[]; context?: CrawlPost[] };
 
-/** POST /api/crawl/run 스트림 이벤트 */
-export type RunEvent =
-  | { type: "start"; runId: string }
-  | { type: "tool"; phase: "started" | "completed" | "failed"; name: string; preview?: string }
-  | { type: "token"; text: string }
-  | { type: "done"; text: string }
-  | { type: "error"; message: string };
-
 /**
  * JSON API 호출. 응답이 실패면 서버 `detail`(없으면 HTTP 코드)을 담은 Error 를 던진다.
  * @param path `/api/crawl/...` 경로
@@ -79,51 +64,35 @@ export async function api<T>(path: string, method = "GET"): Promise<T> {
   return (await r.json()) as T;
 }
 
+/** 한 번의 수집에서 읽을 최대 페이지 수 — 이미 아는 구간에 닿으면 그 전에 스스로 멈춘다 */
+const COLLECT_MAX_PAGES = 50;
+
 /**
- * 에이전트에 지시를 보내고 SSE 이벤트를 하나씩 콜백으로 전달한다. 스트림이 끝나면 resolve.
- * `: ping` 코멘트와 JSON 이 아닌 프레임은 무시한다. HTTP 오류면 Error 를 던진다.
- * @param prompt 자연어 지시
- * @param onEvent 이벤트 수신 콜백
- * @param signal 중단용 AbortSignal(선택)
- * @returns 스트림 종료 시 resolve 되는 Promise<void>
+ * flay-web 수집 잡의 상태를 조회한다(flay-web 서버를 직접 호출).
+ * @returns 수집 상태. flay-web 서버가 응답하지 않으면 null
  */
-export async function runCrawl(
-  prompt: string,
-  onEvent: (ev: RunEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  const r = await fetch(`${API_BASE}/api/crawl/run`, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ prompt }),
-    signal,
-  });
-  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    // SSE 이벤트 경계: 빈 줄
-    const parts = buf.split(/\r?\n\r?\n/);
-    buf = parts.pop() ?? "";
-    for (const block of parts) {
-      const payload = block
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("data:"))
-        .map((l) => l.slice(5).trimStart())
-        .join("\n")
-        .trim();
-      if (!payload) continue;
-      try {
-        onEvent(JSON.parse(payload) as RunEvent);
-      } catch {
-        // JSON 이 아닌 프레임은 무시
-      }
-    }
+export async function collectStatus(): Promise<CollectState | null> {
+  try {
+    const r = await fetch(`${FLAY_WEB}/api/v1/crawling/collect/status`);
+    return r.ok ? ((await r.json()) as CollectState) : null;
+  } catch {
+    return null;
   }
+}
+
+/**
+ * flay-web 에 새 포스트 수집을 시작시킨다. 이미 수집 중이면 진행 중인 상태를 그대로 돌려준다.
+ * @returns 시작 직후(또는 진행 중인) 수집 상태
+ */
+export async function startCollect(): Promise<CollectState> {
+  const r = await fetch(`${FLAY_WEB}/api/v1/crawling/collect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maxPages: COLLECT_MAX_PAGES }),
+  });
+  // 202 = 시작함, 409 = 이미 실행 중(둘 다 본문은 상태 객체)
+  if (r.status !== 202 && r.status !== 409) throw new Error(`HTTP ${r.status}`);
+  return (await r.json()) as CollectState;
 }
 
 /** 이번 세션에 번역한 제목(원문 → 번역문). 같은 제목은 다시 요청하지 않는다 */

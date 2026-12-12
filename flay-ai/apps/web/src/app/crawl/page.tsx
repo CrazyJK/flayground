@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppHeader from "../_components/AppHeader";
+import StatusDot from "../_components/StatusDot";
 import {
   api,
+  collectStatus,
   FLAY_WEB,
+  startCollect,
   translatedTitles,
   translateTitle,
-  runCrawl,
+  type CollectState,
   type CrawlPost,
   type CrawlPostPage,
-  type CrawlStatus,
 } from "./api";
 
 const BATCH_SIZE = 60;
@@ -18,8 +20,14 @@ const BATCH_SIZE = 60;
 const SEEN_CONTEXT = 10;
 /** 커버·제목 번역을 미리 준비할 포스트 수(최근 쪽). 과거 쪽은 1건 */
 const PRELOAD_AHEAD = 3;
-const QUICK_PROMPT = "새 포스트를 가져와서 건수를 알려줘.";
-const PHASE_LABEL = { started: "시작", completed: "완료", failed: "실패" } as const;
+/** 수집 중일 때 상태를 다시 조회하는 간격(ms) */
+const COLLECT_POLL_MS = 2000;
+/** 수집이 멈춘 이유 표시 */
+const STOP_LABEL: Record<string, string> = {
+  known: "아는 구간에서 멈춤",
+  empty: "마지막 페이지까지 읽음",
+  maxPages: "최대 페이지 도달",
+};
 /** 커버를 받지 못했을 때 다시 요청하기까지 기다리는 시간(ms) */
 const COVER_RETRY_MS = 1000;
 /** 한 번의 휠 제스처(관성 스크롤 포함)를 한 번의 이동으로 묶는 대기 시간(ms) */
@@ -46,9 +54,6 @@ function formatDate(ms: number, withTime: boolean): string {
 
 /** 일본어 글자(가나·한자)가 들어 있는지 — 번역 대상 제목 판별 */
 const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/;
-
-/** 진행 패널의 도구 이벤트 한 줄 */
-type ToolLine = { phase: keyof typeof PHASE_LABEL; name: string; preview?: string };
 
 /**
  * flay-web 의 페이지를 새 창으로 연다.
@@ -94,23 +99,16 @@ function openRegister(post: CrawlPost, titleKo: string) {
 }
 
 /**
- * 상태 점 + 라벨 표시.
- * @param label 항목 이름
- * @param up 연결 여부
- * @param extra 라벨 뒤에 붙일 부가 문구(선택)
+ * 수집 상태를 한 줄 문구로 만든다.
+ * @param c 수집 상태(idle 이 아닌 것)
+ * @returns 화면에 보일 문구
  */
-function StatusDot({ label, up, extra }: { label: string; up: boolean | null; extra?: string }) {
-  return (
-    <span className="flex items-center gap-1.5 text-sm">
-      <span
-        aria-hidden
-        className={`h-2 w-2 rounded-full ${up ? "bg-primary" : "bg-muted-foreground/40"}`}
-      />
-      <span className="font-semibold">{label}</span>
-      <span className="text-muted-foreground">{up === null ? "확인 중" : up ? "켜짐" : "꺼짐"}</span>
-      {extra && <span className="font-mono text-xs text-muted-foreground">{extra}</span>}
-    </span>
-  );
+function collectSummary(c: CollectState): string {
+  if (c.status === "error") return `수집 오류: ${c.error ?? "알 수 없는 오류"}`;
+  const counts = `${c.page}쪽 읽음 · 신규 ${c.newCount}/${c.collected}`;
+  if (c.status === "running") return `수집 중 · ${counts}`;
+  const stopped = c.stoppedReason ? ` · ${STOP_LABEL[c.stoppedReason] ?? c.stoppedReason}` : "";
+  return `마지막 수집 · ${counts}${stopped}`;
 }
 
 /**
@@ -355,19 +353,16 @@ function PostView({
 }
 
 /**
- * /crawl — 에이전트(Hermes)에 수집 지시를 보내고, 안 본 포스트를 가장 오래된 것부터 한 건씩 본다.
+ * /crawl — 새 포스트 수집을 시작시키고(flay-web 수집 잡), 안 본 포스트를 가장 오래된 것부터 한 건씩 본다.
  * 화면에 띄운 포스트는 본 것으로 기록한다.
  *
  * 이동 방향: (최근 · 1페이지 첫 포스트) … (가장 오래된 안 본 포스트 = 시작 위치) … (과거 · 본 것 몇 건).
  * ← · 휠 위 = 최근 쪽, → · 휠 아래 = 과거 쪽.
  */
 export default function CrawlPage() {
-  const [status, setStatus] = useState<CrawlStatus | null>(null);
-  const [prompt, setPrompt] = useState("");
-  const [running, setRunning] = useState(false);
-  const [tools, setTools] = useState<ToolLine[]>([]);
-  const [answer, setAnswer] = useState("");
-  const [runError, setRunError] = useState("");
+  // flay-web 수집 잡 상태 — undefined 는 확인 중, null 은 flay-web 서버가 꺼져 있음
+  const [collect, setCollect] = useState<CollectState | null | undefined>(undefined);
+  const [collectError, setCollectError] = useState("");
   // 불러온 안 본 포스트(오래된 순). 본 뒤에도 남겨 두어 되돌아갈 수 있다
   const [queue, setQueue] = useState<CrawlPost[]>([]);
   // 시작 위치보다 과거인 본 포스트(가까운 것부터)
@@ -388,14 +383,8 @@ export default function CrawlPage() {
 
   const current: CrawlPost | undefined = pos >= 0 ? queue[pos] : older[-pos - 1];
 
-  /** 연결 상태를 조회한다. 실패하면 상태 없음(확인 불가)으로 둔다. */
-  const loadStatus = useCallback(async () => {
-    try {
-      setStatus(await api<CrawlStatus>("/api/crawl/status"));
-    } catch {
-      setStatus(null);
-    }
-  }, []);
+  /** flay-web 수집 잡 상태를 조회해 반영한다(서버가 꺼져 있으면 null). */
+  const loadCollect = useCallback(async () => setCollect(await collectStatus()), []);
 
   /**
    * 요청을 앞선 요청이 끝난 뒤에 보낸다.
@@ -440,9 +429,9 @@ export default function CrawlPage() {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadStatus();
+    void loadCollect();
     void syncList();
-  }, [loadStatus, syncList]);
+  }, [loadCollect, syncList]);
 
   // 화면에 띄운 포스트를 본 것으로 기록
   useEffect(() => {
@@ -538,44 +527,28 @@ export default function CrawlPage() {
     else toPast();
   };
 
-  /**
-   * 지시를 보내 실행하고 진행 이벤트를 화면에 반영한다. 종료 시 상태 재조회, done 이면 남은 건수 새로고침.
-   * @param text 보낼 지시문
-   */
-  const run = useCallback(
-    async (text: string) => {
-      const p = text.trim();
-      if (!p || running) return;
-      setRunning(true);
-      setTools([]);
-      setAnswer("");
-      setRunError("");
-      let finished = false;
-      try {
-        await runCrawl(p, (ev) => {
-          if (ev.type === "tool") {
-            setTools((list) => [...list, { phase: ev.phase, name: ev.name, preview: ev.preview }]);
-          } else if (ev.type === "token") {
-            setAnswer((a) => a + ev.text);
-          } else if (ev.type === "done") {
-            finished = true;
-            setAnswer(ev.text);
-          } else if (ev.type === "error") {
-            setRunError(ev.message);
-          }
-        });
-      } catch (e) {
-        setRunError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setRunning(false);
-        void loadStatus();
-        if (finished) void syncList();
-      }
-    },
-    [running, loadStatus, syncList],
-  );
+  /** 새 포스트 수집을 시작한다. 진행은 아래 effect 가 따라간다. */
+  const collectNew = useCallback(async () => {
+    setCollectError("");
+    try {
+      setCollect(await startCollect());
+    } catch (e) {
+      setCollectError(`수집 시작 실패: ${e instanceof Error ? e.message : String(e)}`);
+      void loadCollect();
+    }
+  }, [loadCollect]);
 
-  const collect = status?.collect;
+  // 수집 중이면 끝날 때까지 상태를 다시 조회하고, 끝나면 남은 건수를 새로 고친다
+  useEffect(() => {
+    if (collect?.status !== "running") return;
+    const timer = setTimeout(async () => {
+      const next = await collectStatus();
+      setCollect(next);
+      if (next?.status === "done") void syncList();
+    }, COLLECT_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [collect, syncList]);
+
   const canRecent = pos < queue.length - 1 || remaining > 0;
   const canPast = pos > -older.length;
 
@@ -584,75 +557,27 @@ export default function CrawlPage() {
       <AppHeader active="crawl" />
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
         <div className="mx-auto w-full max-w-[1100px] portrait:max-w-none flex flex-col gap-3">
-          {/* 상태 */}
+          {/* 수집 — flay-web 수집 잡을 직접 시작하고, 끝날 때까지 상태를 따라간다 */}
           <div className="flex items-center gap-4 flex-wrap">
-            <StatusDot
-              label="Hermes"
-              up={status ? status.hermes.up : null}
-              extra={status?.hermes.model ?? undefined}
-            />
-            <StatusDot label="flay-web" up={status ? status.flayWeb.up : null} />
-            {collect && collect.status !== "idle" && (
-              <span className="text-xs text-muted-foreground font-mono">
-                마지막 수집 {collect.status} · {collect.page}쪽 읽음 · 신규 {collect.newCount}/
-                {collect.collected}
-              </span>
-            )}
-          </div>
-
-          {/* 지시 입력 */}
-          <form
-            className="flex items-center gap-2 flex-wrap"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(prompt);
-            }}
-          >
-            <input
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              disabled={running}
-              placeholder="에이전트에 지시할 내용을 입력하세요"
-              className="flex-1 min-w-[240px] rounded-full border border-border bg-background px-4 py-2 text-sm outline-none focus:border-primary disabled:opacity-50"
-            />
-            <button
-              type="submit"
-              disabled={running || !prompt.trim()}
-              className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-default"
-            >
-              전송
-            </button>
             <button
               type="button"
-              disabled={running}
-              onClick={() => void run(QUICK_PROMPT)}
-              className="rounded-lg border border-border px-3 py-2 text-sm cursor-pointer active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-default"
+              disabled={!collect || collect.status === "running"}
+              onClick={() => void collectNew()}
+              title={collect === null ? "flay-web 서버가 꺼져 있어 수집할 수 없습니다" : undefined}
+              className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-default"
             >
               새 포스트 가져오기
             </button>
-          </form>
-
-          {/* 진행 패널 */}
-          {(running || tools.length > 0 || answer || runError) && (
-            <div className="border border-border bg-card rounded-[18px] p-4 flex flex-col gap-2 text-sm">
-              {tools.map((t, i) => (
-                <div key={i} className="flex items-baseline gap-2 min-w-0">
-                  <span
-                    className={`text-xs shrink-0 ${t.phase === "failed" ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {PHASE_LABEL[t.phase]}
-                  </span>
-                  <span className="font-mono shrink-0">{t.name}</span>
-                  {t.preview && (
-                    <span className="text-xs text-muted-foreground truncate">{t.preview}</span>
-                  )}
-                </div>
-              ))}
-              {running && !answer && <div className="text-muted-foreground">진행 중…</div>}
-              {answer && <div className="whitespace-pre-wrap">{answer}</div>}
-              {runError && <div className="text-destructive">오류: {runError}</div>}
-            </div>
-          )}
+            <StatusDot label="flay-web" up={collect === undefined ? null : collect !== null} />
+            {collect && collect.status !== "idle" && (
+              <span
+                className={`text-xs font-mono ${collect.status === "error" ? "text-destructive" : "text-muted-foreground"}`}
+              >
+                {collectSummary(collect)}
+              </span>
+            )}
+            {collectError && <span className="text-xs text-destructive">{collectError}</span>}
+          </div>
 
           {/* 안 본 포스트 — 오래된 것부터 한 건씩 */}
           <div className="flex items-center gap-3 pt-1">

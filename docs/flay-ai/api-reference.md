@@ -231,6 +231,7 @@ SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}`
 | 메서드·경로 | 본문 | 응답 |
 | --- | --- | --- |
 | `GET /api/agent/status` | — | `{hermes: {up, model}}` (`model` 은 Hermes 에 설정된 기본 모델 이름) |
+| `POST /api/agent/power` | `{on: boolean}` | `/status` 와 같은 모양 (localhost 전용. Hermes 의 `gateway start` / `gateway stop --yes` 를 실행하고 상태가 바뀔 때까지 최대 40초 기다린다. 이미 그 상태면 아무것도 하지 않는다) |
 | `POST /api/agent/run` | `{prompt, sessionId?}` | SSE (localhost 전용) |
 | `POST /api/agent/runs/{run_id}/approval` | `{choice: "once" \| "deny", requestId, generation}` | `{ok}` (localhost 전용. Hermes 가 거절하면 그 상태 코드와 사유) |
 
@@ -239,9 +240,14 @@ SSE 이벤트: `start {runId, sessionId}` → `tool {phase: "started" | "complet
 선행 조건(저장소 밖):
 
 - Hermes Agent 가 `agent.hermes_home` 에 설치되어 있고, 그 폴더의 `.env` 에 `API_SERVER_ENABLED=true`·`API_SERVER_HOST=127.0.0.1`·`API_SERVER_PORT=8642`·`API_SERVER_KEY=<임의 토큰>` 이 있어야 한다.
-- 모델: Hermes `config.yaml` 의 `model` 절이 `provider: anthropic`·`default: claude-opus-5-5` 이고, Hermes 에 Anthropic 인증이 있어야 한다 — Claude 구독 로그인(`hermes auth add anthropic --type oauth`, 사용량은 구독 한도에서 차감) 또는 같은 폴더 `.env` 의 `ANTHROPIC_API_KEY`. 지시와 도구 실행 결과는 Anthropic API 로 전송된다.
-- 승인 방식: Hermes `config.yaml` 의 `approvals.mode` 가 `manual` 이면 위험하다고 판정한 명령마다 `approval` 이벤트로 묻는다(`smart` 는 Hermes 가 스스로 판정해 대부분 묻지 않고 실행한다).
-- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway run` — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다. 로그인할 때 자동으로 띄우려면 `hermes gateway install --start-on-login`(해제는 `hermes gateway uninstall`).
+- 모델: Hermes `config.yaml` 의 `model` 절이 로컬 Ollama 를 가리킨다 — `provider: custom`·`base_url: http://127.0.0.1:11434/v1`·`default: flay-agent:9b`·`context_length: 65536`. 지시와 도구 실행 결과는 PC 밖으로 나가지 않는다.
+- 안전장치(Hermes `config.yaml`): 작은 로컬 모델이 엉뚱한 명령을 내도 피해가 없도록 조회 전용으로 묶는다.
+  - `platform_toolsets.api_server: [terminal, todo, web]` — 이 화면에서 쓰는 도구는 터미널·할 일 목록·웹 조회뿐이다(파일 쓰기·코드 실행·브라우저·메모리·스킬·예약 작업·하위 에이전트 없음).
+  - `approvals.deny` — 삭제·이동·덮어쓰기(리다이렉트 포함), 프로세스·서비스 종료, 전원, 레지스트리·네트워크 설정, 설치, git·docker 상태 변경, 스크립트 파일 실행에 해당하는 명령은 승인을 묻지 않고 차단한다.
+  - `approvals.mode: manual` — 차단 목록에 없더라도 Hermes 가 위험하다고 판정한 명령(`powershell -Command …` 등)은 `approval` 이벤트로 묻는다.
+  - `agent.max_turns: 30`·`tool_loop_guardrails.hard_stop_enabled: true` — 한 지시의 도구 호출은 30회에서 끝나고, 같은 실패를 되풀이하면 먼저 멈춘다.
+  - `terminal.cwd` 는 Hermes 폴더 안의 `cache/scratch` — 상대 경로는 이 폴더를 기준으로 한다.
+- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway start`(중지는 `gateway stop`) — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다. Windows 로그인 때 자동으로 뜨지 않으므로 쓸 때 직접 띄운다(`/agent` 화면의 켜기·끄기 버튼이 `POST /api/agent/power` 로 같은 명령을 실행한다).
 
 ## 관리
 

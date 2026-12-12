@@ -7,6 +7,7 @@ import {
   agentStatus,
   answerApproval,
   runAgent,
+  setHermesPower,
   type AgentEvent,
   type AgentStatus,
   type ApprovalChoice,
@@ -77,6 +78,9 @@ export default function AgentPage() {
   const [prompt, setPrompt] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  // Hermes 를 켜거나 끄는 중
+  const [switching, setSwitching] = useState(false);
+  const [powerError, setPowerError] = useState("");
   const aborter = useRef<AbortController | null>(null);
   const nextId = useRef(1);
   const bottom = useRef<HTMLDivElement>(null);
@@ -173,6 +177,20 @@ export default function AgentPage() {
 
   const up = status === undefined ? null : !!status?.hermes.up;
 
+  /** Hermes 가 켜져 있으면 끄고, 꺼져 있으면 켠다. */
+  const togglePower = async () => {
+    setSwitching(true);
+    setPowerError("");
+    try {
+      setStatus(await setHermesPower(!up));
+    } catch (e) {
+      setPowerError(e instanceof Error ? e.message : String(e));
+      void agentStatus().then(setStatus);
+    } finally {
+      setSwitching(false);
+    }
+  };
+
   return (
     <main className="flex-1 flex flex-col w-full min-h-0">
       <AppHeader active="agent" />
@@ -181,9 +199,21 @@ export default function AgentPage() {
           {/* 상태 */}
           <div className="flex items-center gap-4 flex-wrap">
             <StatusDot label="Hermes" up={up} extra={status?.hermes.model ?? undefined} />
+            {status && (
+              <button
+                type="button"
+                disabled={running || switching}
+                onClick={() => void togglePower()}
+                title={up ? "Hermes 를 내립니다" : "Hermes 를 띄웁니다"}
+                className="rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:opacity-40 disabled:cursor-default"
+              >
+                {switching ? (up ? "끄는 중…" : "켜는 중…") : up ? "끄기" : "켜기"}
+              </button>
+            )}
             {status === null && (
               <span className="text-xs text-destructive">flayAI API 가 응답하지 않습니다</span>
             )}
+            {powerError && <span className="text-xs text-destructive">{powerError}</span>}
             <button
               type="button"
               disabled={running || turns.length === 0}

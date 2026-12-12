@@ -35,6 +35,24 @@ export async function agentStatus(): Promise<AgentStatus | null> {
 }
 
 /**
+ * Hermes 를 켜거나 끈다. 상태가 바뀔 때까지 서버가 기다렸다가 답한다.
+ * @param on true 면 켜고 false 면 끈다
+ * @returns 명령 뒤의 상태. 실패면 서버 `detail` 을 담은 Error 를 던진다
+ */
+export async function setHermesPower(on: boolean): Promise<AgentStatus> {
+  const r = await fetch(`${API_BASE}/api/agent/power`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  });
+  if (!r.ok) {
+    const j = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+    throw new Error(typeof j?.detail === "string" ? j.detail : `HTTP ${r.status}`);
+  }
+  return (await r.json()) as AgentStatus;
+}
+
+/**
  * 에이전트에 지시를 보내고 SSE 이벤트를 하나씩 콜백으로 전달한다. 스트림이 끝나면 resolve.
  * `: ping` 코멘트와 JSON 이 아닌 프레임은 무시한다. HTTP 오류면 Error 를 던진다.
  * @param prompt 자연어 지시

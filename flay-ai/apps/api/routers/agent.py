@@ -5,17 +5,22 @@ Hermes 자신의 설정(데이터 폴더 config.yaml 의 model 절)이 정하고
 
 엔드포인트(prefix=/api/agent):
   GET  /status                   Hermes API 서버 응답 여부 + Hermes 에 설정된 모델 이름
+  POST /power                    {on} -> Hermes API 서버를 켜거나 끈다 — localhost 전용
   POST /run                      {prompt, sessionId?} -> 실행, 진행 이벤트를 SSE 로 중계 — localhost 전용
   POST /runs/{run_id}/approval   {choice, requestId, generation} -> 승인 요청에 답한다 — localhost 전용
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
+import subprocess
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
 
+import anyio
 import httpx
 import yaml
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +35,12 @@ log = logging.getLogger(__name__)
 
 # Hermes 실행 이벤트 -> 화면 tool 이벤트의 phase
 _TOOL_PHASE = {"tool.started": "started", "tool.completed": "completed", "tool.failed": "failed"}
+# 켜기·끄기 명령 뒤 Hermes 상태가 바뀔 때까지 기다리는 최대 시간(초)
+_POWER_WAIT_SEC = 40
+
+
+class PowerRequest(BaseModel):
+    on: bool = Field(..., description="True 면 켜고 False 면 끈다")
 
 
 class RunRequest(BaseModel):
@@ -79,16 +90,52 @@ def _hermes_model() -> str | None:
         return None
 
 
+async def _hermes_up() -> bool:
+    """Hermes API 서버가 응답하는지 확인한다."""
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        try:
+            return (await client.get(_cfg()["hermes_url"] + "/health")).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+
 @router.get("/status")
 async def status() -> dict[str, Any]:
     """Hermes API 서버의 응답 여부와 Hermes 에 설정된 모델 이름."""
-    up = False
-    async with httpx.AsyncClient(timeout=3.0) as client:
+    return {"hermes": {"up": await _hermes_up(), "model": _hermes_model()}}
+
+
+@router.post("/power")
+async def power(req: PowerRequest, request: Request) -> dict[str, Any]:
+    """Hermes API 서버(게이트웨이)를 켜거나 끈다.
+
+    Hermes 의 `gateway start` / `gateway stop` 명령을 실행하고, 상태가 바뀔 때까지 기다린 뒤
+    /status 와 같은 모양으로 답한다. 이미 원하는 상태면 명령을 실행하지 않는다.
+    끌 때는 진행 중인 실행이 있어도 끈다(--yes).
+    """
+    _localhost_only(request)
+    if await _hermes_up() != req.on:
+        home = repo_path(_cfg()["hermes_home"])
+        args = ["gateway", "start"] if req.on else ["gateway", "stop", "--yes"]
         try:
-            up = (await client.get(_cfg()["hermes_url"] + "/health")).status_code == 200
-        except httpx.HTTPError:
-            pass
-    return {"hermes": {"up": up, "model": _hermes_model()}}
+            # 출력은 받지 않는다 — start 가 띄운 게이트웨이가 파이프를 물려받으면 명령이 끝나지 않는다.
+            await asyncio.to_thread(
+                subprocess.run,
+                [str(home / "bin" / "hermes.exe"), *args],
+                env={**os.environ, "HERMES_HOME": str(home)},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(502, f"Hermes 명령 실행 실패: {e}") from e
+        for _ in range(_POWER_WAIT_SEC):
+            if await _hermes_up() == req.on:
+                break
+            await asyncio.sleep(1)
+    return await status()
 
 
 async def _run_events(prompt: str, session_id: str | None) -> AsyncGenerator[bytes, None]:
@@ -169,11 +216,14 @@ async def _run_events(prompt: str, session_id: str | None) -> AsyncGenerator[byt
         yield sse_frame({"type": "error", "message": f"Hermes 호출 실패: {e}"})
     finally:
         if run_id and not finished:
-            try:
-                async with httpx.AsyncClient(timeout=5.0, headers=_hermes_headers()) as client:
-                    await client.post(f"{base}/v1/runs/{run_id}/stop")
-            except Exception:  # noqa: BLE001 — best-effort 정리
-                log.debug("hermes run stop failed", exc_info=True)
+            # 클라이언트가 끊겨 이 제너레이터가 취소되는 중에도 중단 요청은 끝까지 보낸다(shield).
+            # 보내지 못하면 Hermes 실행이 승인 대기·재시도로 남아 모델을 계속 붙잡는다.
+            with anyio.CancelScope(shield=True):
+                try:
+                    async with httpx.AsyncClient(timeout=5.0, headers=_hermes_headers()) as client:
+                        await client.post(f"{base}/v1/runs/{run_id}/stop")
+                except Exception:  # noqa: BLE001 — best-effort 정리
+                    log.debug("hermes run stop failed", exc_info=True)
 
 
 @router.post("/run")

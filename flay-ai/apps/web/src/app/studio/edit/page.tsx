@@ -1,0 +1,980 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import AppHeader from "../../_components/AppHeader";
+import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
+const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
+// 마지막으로 편집에 쓴 모델·지시문 — 다음에 화면을 열 때 되살린다
+const MODEL_STORAGE_KEY = "flayai-edit-model";
+const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것
+const KEEP_STORAGE_KEY = "flayai-edit-keep"; // 지킬 것
+const MEMO_STORAGE_KEY = "flayai-edit-memo"; // 임시 메모 — 적는 대로 브라우저에 둔다
+const MAX_PROMPT = 2000; // 서버가 받는 지시문 길이 상한(바꿀 것과 지킬 것을 합친 길이)
+
+/** 요청마다 바꿀 수 있는 값 하나 — value 는 서버 설정의 기본값 */
+type Param = { name: string; value: number; min: number; max: number; step: number };
+
+/** 고를 수 있는 편집 모델 — ready 는 서버에 모델 파일이 모두 있는지 */
+type Model = { name: string; label: string; note: string; ready: boolean; params: Param[] };
+
+/** 제목을 붙여 저장한 지시문 — 바꿀 것과 지킬 것 중 한쪽은 비어 있어도 된다 */
+type SavedPrompt = { title: string; change: string; keep: string };
+
+/** 서버가 보내는 진행 이벤트 */
+type EditEvent =
+  | { type: "stage"; label: string }
+  | { type: "progress"; value: number; max: number }
+  | { type: "preview"; image: string }
+  | {
+      type: "done";
+      image: string;
+      file: string;
+      width: number;
+      height: number;
+      seed: number;
+      seconds: number;
+      stages: [string, number][];
+    }
+  | { type: "error"; message: string };
+
+/** 편집 결과 하나 — 어떤 모델·지시문·값으로 만들었는지와 걸린 시간을 함께 둔다 */
+type Result = {
+  id: number;
+  file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 모델이름-원본이름-날짜_시간.png
+  image: string;
+  width: number;
+  height: number;
+  seconds: number;
+  stages: [string, number][];
+  model: string;
+  settings: string; // 쓴 값 요약(단계 수·시드 등)
+  prompt: string;
+};
+
+// 바꿀 수 있는 값의 화면 이름과 설명 — 키는 서버가 주는 값 이름
+const PARAM_TEXT: Record<string, { label: string; hint: string }> = {
+  steps: { label: "그리는 단계", hint: "많을수록 느리고 정교해집니다" },
+  cfg: { label: "CFG 세기", hint: "1보다 크면 단계마다 두 번 계산해 느려집니다" },
+  guidance: { label: "지시 강도", hint: "높이면 지시문을 더 따르고 낮추면 원본을 더 지킵니다" },
+  megapixels: { label: "편집 크기", hint: "백만 화소 — 클수록 느리고 GPU 메모리를 더 씁니다" },
+};
+
+const SMALL_BUTTON =
+  "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
+const FIELD =
+  "rounded-full border border-border bg-card text-sm outline-none focus:border-primary disabled:opacity-40";
+const PHOTO = "w-full object-contain max-h-[70vh] landscape:lg:max-h-[calc(100vh-17rem)]";
+const PROMPT_BOX =
+  "w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-sm outline-none focus:border-primary";
+const TIDYING = "정리하는 중"; // 결과를 받은 뒤 서버가 뒷정리를 마칠 때까지의 단계 이름
+
+/**
+ * 편집을 요청하고 서버가 보내는 진행 이벤트(SSE)를 차례로 넘긴다.
+ * @param form 사진·지시문·모델과 바꿀 값을 담은 요청 본문
+ * @param onEvent 이벤트를 받을 함수
+ * @param signal 중지 신호 — 끊으면 서버도 편집을 그만둔다
+ */
+async function runEdit(form: FormData, onEvent: (ev: EditEvent) => void, signal: AbortSignal) {
+  const r = await fetch(`${API_BASE}/api/photo/edit`, { method: "POST", body: form, signal });
+  if (!r.ok || !r.body) {
+    const detail = await r
+      .json()
+      .then((j) => (typeof j.detail === "string" ? j.detail : ""))
+      .catch(() => "");
+    throw new Error(detail || (r.status === 422 ? "입력한 값을 확인하세요" : `HTTP ${r.status}`));
+  }
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    // SSE 이벤트 경계: 빈 줄
+    const parts = buf.split(/\r?\n\r?\n/);
+    buf = parts.pop() ?? "";
+    for (const block of parts) {
+      const payload = block
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).trimStart())
+        .join("\n")
+        .trim();
+      if (payload) onEvent(JSON.parse(payload) as EditEvent);
+    }
+  }
+}
+
+/**
+ * 편집 엔진이 켜져 있는지 서버에 묻는다. 묻지 못하면 꺼진 것으로 본다.
+ * @returns 켜져 있으면 true
+ */
+async function fetchEngineOn(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/photo/edit/engine`);
+    return res.ok && ((await res.json()) as { on: boolean }).on;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 지시 편집 — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다.
+ * 모델을 고르면 그 모델에서 바꿀 수 있는 값(단계 수 등)이 아래에 나오고, 지시문 칸은 늘 아래쪽에 붙어 있다.
+ * 지시문은 "바꿀 것"과 "지킬 것" 두 칸에 나눠 적고, 요청할 때 바꿀 것 · 지킬 것 순서로 합쳐 보낸다.
+ * 자주 쓰는 지시문은 제목을 붙여 서버에 저장해 두고 "저장한 지시문" 창에서 불러온다.
+ * 같은 창의 "한글로 쓰기" 탭은 한글로 적은 것을 서버의 번역 모델로 영문 지시문으로 옮겨 저장하고,
+ * "임시 메모" 탭에는 다듬는 중인 지시문을 자유롭게 적어 둔다(브라우저에 보관).
+ * 편집은 수십 초에서 수 분이 걸려, 그동안 결과 자리에 그리는 도중의 모습과 지금 단계를 보여 주고 중지할 수 있다.
+ * 편집 엔진은 첫 편집 때 켜져 편집이 끝나도 켜져 있고(다음 편집이 바로 시작), 왼쪽 칸 아래의 버튼으로 끈다.
+ * 결과는 서버가 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
+ * 만든 결과는 오른쪽 목록에 쌓이고 누르면 화면 가득 크게 보며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
+ */
+export default function PhotoEditPage() {
+  const [models, setModels] = useState<Model[] | null>(null);
+  const [saveDir, setSaveDir] = useState(""); // 서버가 결과를 자동 저장하는 폴더
+  const [engineOn, setEngineOn] = useState(false); // 편집 엔진이 켜져 있는지(GPU 메모리를 쥐고 있다)
+  const [model, setModel] = useState("");
+  // 모델 이름 -> 값 이름 -> 입력한 값. 빈칸이면 서버 기본값을 쓴다
+  const [tweaks, setTweaks] = useState<Record<string, Record<string, string>>>({});
+  const [seed, setSeed] = useState(""); // 빈칸이면 무작위
+  const [file, setFile] = useState<File | null>(null);
+  const [srcUrl, setSrcUrl] = useState("");
+  const [change, setChange] = useState(""); // 지시문 중 바꿀 것
+  const [keep, setKeep] = useState(""); // 지시문 중 지킬 것 — 비워 두면 바꿀 것만 보낸다
+  const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
+  const [libraryOpen, setLibraryOpen] = useState(false); // 저장한 지시문 창이 열려 있는지
+  const [saveTitle, setSaveTitle] = useState(""); // 저장할 때 붙일 제목
+  const [libraryTab, setLibraryTab] = useState<"saved" | "translate" | "memo">("saved"); // 창에서 보는 탭
+  const [koChange, setKoChange] = useState(""); // 한글로 적은 바꿀 것
+  const [koKeep, setKoKeep] = useState(""); // 한글로 적은 지킬 것
+  const [enChange, setEnChange] = useState(""); // 영문으로 옮긴 바꿀 것(고칠 수 있다)
+  const [enKeep, setEnKeep] = useState(""); // 영문으로 옮긴 지킬 것(고칠 수 있다)
+  const [translating, setTranslating] = useState(false); // 번역이 도는 중인지
+  const [memo, setMemo] = useState(""); // 임시 메모 — 다듬는 중인 지시문을 적어 두는 곳
+  const [results, setResults] = useState<Result[]>([]);
+  const [shownId, setShownId] = useState<number | null>(null); // 가운데에 보이는 결과 — 새로 만들면 그것
+  const [zoomId, setZoomId] = useState<number | null>(null); // 화면 가득 크게 보는 결과
+  const [running, setRunning] = useState(false); // 편집이 도는 중인지
+  const [stage, setStage] = useState(""); // 지금 단계
+  const [elapsed, setElapsed] = useState(0); // 지금 편집을 시작한 뒤 지난 시간(초)
+  const [preview, setPreview] = useState(""); // 그리는 도중의 모습(data URL) — 도는 동안만 있다
+  const [error, setError] = useState("");
+  const aborter = useRef<AbortController | null>(null);
+  const nextId = useRef(1);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const shown = results.find((r) => r.id === shownId) ?? null;
+  const zoomed = results.find((r) => r.id === zoomId) ?? null;
+  const picked = models?.find((m) => m.name === model) ?? null;
+  const tweaked = Object.values(tweaks[model] ?? {}).some((v) => v.trim()) || seed.trim() !== "";
+
+  // 모델 목록 — 마지막에 쓴 모델을 고르고, 없거나 파일이 없으면 준비된 첫 모델을 고른다.
+  // 지시문도 마지막에 쓴 것을 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? "");
+    setKeep(window.localStorage.getItem(KEEP_STORAGE_KEY) ?? "");
+    setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");
+    fetch(`${API_BASE}/api/photo/edit/models`)
+      .then((r) => r.json())
+      .then((j: { models: Model[]; save_dir: string }) => {
+        setModels(j.models);
+        setSaveDir(j.save_dir);
+        const last = window.localStorage.getItem(MODEL_STORAGE_KEY);
+        const usable = j.models.filter((m) => m.ready);
+        setModel((usable.find((m) => m.name === last) ?? usable[0] ?? j.models[0])?.name ?? "");
+      })
+      .catch(() => setError("모델 목록을 가져오지 못했습니다(API 서버 확인)"));
+    void fetchEngineOn().then(setEngineOn);
+    fetch(`${API_BASE}/api/photo/edit/prompts`)
+      .then((r) => r.json())
+      .then((j: { prompts: SavedPrompt[] }) => setSaved(j.prompts))
+      .catch(() => {});
+  }, []);
+
+  // 도는 동안 지난 시간을 센다
+  useEffect(() => {
+    if (!running) return;
+    const started = Date.now();
+    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 250);
+    return () => clearInterval(id);
+  }, [running]);
+
+  // 크게 보기·저장한 지시문 창은 Esc 로 닫는다
+  useEffect(() => {
+    if (zoomId === null && !libraryOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setZoomId(null);
+      setLibraryOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomId, libraryOpen]);
+
+  /**
+   * 원본 사진을 바꾼다.
+   * @param f 새 사진(없으면 그대로 둔다)
+   */
+  const onPick = useCallback((f: File | null) => {
+    if (!f) return;
+    setFile(f);
+    setSrcUrl((old) => {
+      if (old) URL.revokeObjectURL(old);
+      return URL.createObjectURL(f);
+    });
+    setError("");
+  }, []);
+  const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
+
+  /** 고른 모델로 편집을 한 건 돌려 진행을 화면에 반영하고 결과를 목록에 더한다. */
+  async function run() {
+    const m = picked;
+    if (!file || !change.trim() || !m?.ready || running) return;
+    // 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
+    const text = [change.trim(), keep.trim()].filter(Boolean).join(" ");
+    if (text.length > MAX_PROMPT) {
+      setError(`바꿀 것과 지킬 것을 합쳐 ${MAX_PROMPT}자를 넘습니다(지금 ${text.length}자)`);
+      return;
+    }
+    window.localStorage.setItem(MODEL_STORAGE_KEY, m.name);
+    window.localStorage.setItem(PROMPT_STORAGE_KEY, change.trim());
+    window.localStorage.setItem(KEEP_STORAGE_KEY, keep.trim());
+    const form = new FormData();
+    form.append("file", file);
+    form.append("prompt", text);
+    form.append("model", m.name);
+    if (seed.trim()) form.append("seed", seed.trim());
+    // 이 모델에 입력해 둔 값만 보낸다 — 빈칸은 서버 기본값
+    const used: string[] = [];
+    for (const p of m.params) {
+      const typed = tweaks[m.name]?.[p.name]?.trim() ?? "";
+      if (typed) form.append(p.name, typed);
+      used.push(`${PARAM_TEXT[p.name]?.label ?? p.name} ${typed || p.value}`);
+    }
+    const controller = new AbortController();
+    aborter.current = controller;
+    setError("");
+    setElapsed(0);
+    setPreview("");
+    setStage("요청하는 중");
+    setRunning(true);
+    try {
+      await runEdit(
+        form,
+        (ev) => {
+          if (ev.type === "stage") setStage(ev.label);
+          else if (ev.type === "progress") setStage(`그리는 중 ${ev.value}/${ev.max}`);
+          else if (ev.type === "preview") setPreview(ev.image);
+          else if (ev.type === "error") setError(ev.message);
+          else {
+            const id = nextId.current++;
+            const { image, file, width, height, seconds, stages } = ev;
+            const made = {
+              id,
+              file,
+              image,
+              width,
+              height,
+              seconds,
+              stages,
+              model: m.label,
+              settings: [...used, `시드 ${ev.seed}`].join(" · "),
+              prompt: text,
+            };
+            setResults((list) => [...list, made].slice(-KEPT_RESULTS));
+            setShownId(id);
+            // 서버가 뒷정리를 마칠 때까지 미리보기를 치워 결과가 바로 보이게 한다
+            setPreview("");
+            setStage(TIDYING);
+          }
+        },
+        controller.signal
+      );
+    } catch (e) {
+      setError(
+        controller.signal.aborted ? "중지했습니다" : e instanceof Error ? e.message : String(e)
+      );
+    } finally {
+      setRunning(false);
+      setPreview("");
+      // 끝까지 갔으면 엔진이 켜져 있고, 실패·중지면 서버가 꺼 둔다
+      setEngineOn(await fetchEngineOn());
+    }
+  }
+
+  /**
+   * 지시문 칸에서 Ctrl+Enter 를 누르면 편집을 시작한다.
+   * @param e 키 이벤트
+   */
+  function onPromptKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void run();
+  }
+
+  /** 편집 엔진을 꺼서 GPU 메모리를 돌려준다 — 다음 편집 때 다시 켜진다. */
+  async function stopEngine() {
+    try {
+      const res = await fetch(`${API_BASE}/api/photo/edit/engine`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setEngineOn(false);
+    } catch (e) {
+      setError(`엔진을 끄지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * 저장한 지시문 목록을 서버에 통째로 바꿔 쓰고 화면에 반영한다.
+   * @param next 새 목록 전체
+   */
+  async function storePrompts(next: SavedPrompt[]) {
+    try {
+      const res = await fetch(`${API_BASE}/api/photo/edit/prompts`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompts: next }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSaved(((await res.json()) as { prompts: SavedPrompt[] }).prompts);
+      setError("");
+    } catch (e) {
+      setError(`지시문을 저장하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * 지시문을 적어 둔 제목으로 저장한다 — 같은 제목이 있으면 물어본 뒤 그 자리에 덮어쓴다.
+   * @param changeText 바꿀 것
+   * @param keepText 지킬 것
+   * @returns 저장했으면 true(제목·내용이 비었거나 덮어쓰기를 거절하면 false)
+   */
+  async function savePrompt(changeText: string, keepText: string): Promise<boolean> {
+    const item = { title: saveTitle.trim(), change: changeText.trim(), keep: keepText.trim() };
+    if (!item.title || (!item.change && !item.keep)) return false;
+    const exists = saved.some((p) => p.title === item.title);
+    if (exists && !window.confirm(`"${item.title}" 에 덮어쓸까요?`)) return false;
+    await storePrompts(
+      exists ? saved.map((p) => (p.title === item.title ? item : p)) : [...saved, item]
+    );
+    setSaveTitle("");
+    return true;
+  }
+
+  /** 한글로 적은 바꿀 것·지킬 것을 서버의 번역 모델로 영문 지시문으로 옮긴다. */
+  async function translateNotes() {
+    if (translating || (!koChange.trim() && !koKeep.trim())) return;
+    setTranslating(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/photo/edit/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ change: koChange, keep: koKeep }),
+      });
+      const j = (await res.json()) as { change: string; keep: string; detail?: string };
+      if (!res.ok) throw new Error(j.detail ?? `HTTP ${res.status}`);
+      setEnChange(j.change);
+      setEnKeep(j.keep);
+    } catch (e) {
+      setError(`번역하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTranslating(false);
+    }
+  }
+
+  /**
+   * 저장해 둔 지시문 하나를 지금 두 칸의 내용으로 덮어쓴다(제목과 자리는 그대로).
+   * @param title 덮어쓸 지시문의 제목
+   */
+  async function overwritePrompt(title: string) {
+    const item = { title, change: change.trim(), keep: keep.trim() };
+    if (!item.change && !item.keep) return;
+    if (!window.confirm(`"${title}" 을(를) 지금 지시문으로 덮어쓸까요?`)) return;
+    await storePrompts(saved.map((p) => (p.title === title ? item : p)));
+  }
+
+  /**
+   * 저장한 지시문을 두 칸에 넣고 창을 닫는다 — 저장할 때 비어 있던 쪽은 지금 칸을 그대로 둔다.
+   * @param p 불러올 지시문
+   */
+  function loadPrompt(p: SavedPrompt) {
+    if (p.change) setChange(p.change);
+    if (p.keep) setKeep(p.keep);
+    setLibraryOpen(false);
+  }
+
+  /** 보이는 결과를 원본 자리로 옮긴다 — 그 위에 이어서 편집한다. */
+  async function continueFromResult() {
+    if (!shown) return;
+    const blob = await (await fetch(shown.image)).blob();
+    onPick(new File([blob], shown.file, { type: "image/png" }));
+    if (fileRef.current) fileRef.current.value = "";
+  }
+
+  /**
+   * 결과 하나를 지운다 — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다).
+   * @param r 지울 결과
+   */
+  async function remove(r: Result) {
+    try {
+      const url = `${API_BASE}/api/photo/edit/results/${encodeURIComponent(r.file)}`;
+      const res = await fetch(url, { method: "DELETE" });
+      // 404 = 파일이 이미 없다 — 화면에서만 뺀다
+      if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+    } catch (e) {
+      setError(`지우지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    const rest = results.filter((x) => x.id !== r.id);
+    setResults(rest);
+    if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
+    if (zoomId === r.id) setZoomId(null);
+  }
+
+  // 도는 편집의 단계 · 지난 시간 — 결과 자리 위에 겹쳐 보여 준다
+  const badge = running && (
+    <div
+      role="status"
+      className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-border bg-background/90 px-3.5 py-1.5 text-xs text-foreground tabular-nums"
+    >
+      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-primary" />
+      {stage} · {elapsed}초
+    </div>
+  );
+
+  /**
+   * 결과 그림 귀퉁이에 놓는 작은 지우기 버튼.
+   * @param r 지울 결과
+   * @param small 썸네일용으로 더 작게 그릴지
+   */
+  const removeButton = (r: Result, small = false) => (
+    <button
+      onClick={() => void remove(r)}
+      aria-label={`${r.model} 결과 지우기`}
+      title="이 결과 지우기 — 저장된 파일도 지웁니다"
+      className={`absolute flex items-center justify-center rounded-full border border-border bg-background/90 leading-none cursor-pointer active:scale-95 transition-transform ${
+        small ? "right-0.5 top-0.5 h-5 w-5 text-xs" : "right-2 top-2 h-6 w-6 text-sm"
+      }`}
+    >
+      ×
+    </button>
+  );
+
+  return (
+    <div className="relative flex-1 flex flex-col min-h-0" {...dropProps}>
+      {dragOver && <DropOverlay reject={dragReject} />}
+      <AppHeader active="edit" />
+
+      {/* 화면 높이 안에 가둔다. 위쪽(사진·모델·원본·결과)만 스크롤하고 지시문 칸은 아래에 붙어 있다.
+          가로로 넓은 화면(landscape + lg 이상)은 왼쪽 칸(설정 위, 지시문 아래) · 가운데 칸(원본·결과) ·
+          오른쪽 끝의 좁은 칸(만든 결과 목록)으로 나눈다 */}
+      <main className="flex-1 min-h-0 flex flex-col landscape:lg:grid landscape:lg:grid-cols-[400px_minmax(0,1fr)_168px] landscape:lg:grid-rows-[minmax(0,1fr)_auto]">
+        <div className="flex-1 min-h-0 overflow-y-auto landscape:lg:contents">
+          <div className="mx-auto w-full max-w-[900px] space-y-6 px-4 py-6 landscape:lg:contents">
+            <div className="space-y-6 landscape:lg:col-start-1 landscape:lg:row-start-1 landscape:lg:mb-0 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-r landscape:lg:border-border landscape:lg:p-6">
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold tracking-tight">사진</h2>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => onPick(e.target.files?.[0] ?? null)}
+                  className="text-sm w-full"
+                />
+                <p className="text-xs text-muted-foreground">
+                  끌어다 놓거나 붙여 넣어도 됩니다. 결과는 편집 크기(기본 약 100만 화소)로 나오고
+                  저장 폴더에 자동 저장됩니다.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold tracking-tight">모델</h2>
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  disabled={!models || running}
+                  aria-label="편집 모델"
+                  className={`${FIELD} w-full px-4 py-2`}
+                >
+                  {models?.map((m) => (
+                    <option key={m.name} value={m.name} disabled={!m.ready}>
+                      {m.label}
+                      {m.ready ? "" : " (파일 없음)"}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  {picked
+                    ? picked.ready
+                      ? picked.note
+                      : "이 모델의 파일이 서버에 없습니다."
+                    : "모델 목록을 불러오는 중입니다."}
+                </p>
+              </div>
+
+              {picked && (
+                <div className="space-y-2">
+                  <h2 className="text-sm font-semibold tracking-tight">바꿀 수 있는 값</h2>
+                  {picked.params.map((p) => (
+                    <label
+                      key={p.name}
+                      className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm"
+                    >
+                      <span>{PARAM_TEXT[p.name]?.label ?? p.name}</span>
+                      <input
+                        type="number"
+                        min={p.min}
+                        max={p.max}
+                        step={p.step}
+                        value={tweaks[picked.name]?.[p.name] ?? ""}
+                        placeholder={String(p.value)}
+                        onChange={(e) =>
+                          setTweaks((t) => ({
+                            ...t,
+                            [picked.name]: { ...t[picked.name], [p.name]: e.target.value },
+                          }))
+                        }
+                        disabled={running}
+                        className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                      />
+                      <span className="text-xs text-muted-foreground">
+                        {PARAM_TEXT[p.name]?.hint} ({p.min}~{p.max})
+                      </span>
+                    </label>
+                  ))}
+                  <label className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm">
+                    <span>시드</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={seed}
+                      placeholder="무작위"
+                      onChange={(e) => setSeed(e.target.value)}
+                      disabled={running}
+                      className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      같은 값이면 같은 결과가 나옵니다
+                    </span>
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    빈칸이면 흐리게 보이는 기본값을 씁니다. 값은 모델마다 따로 둡니다(시드는 모든
+                    모델에 같이 씁니다).
+                  </p>
+                  {tweaked && (
+                    <button
+                      onClick={() => {
+                        setTweaks((t) => ({ ...t, [picked.name]: {} }));
+                        setSeed("");
+                      }}
+                      disabled={running}
+                      className={SMALL_BUTTON}
+                    >
+                      기본값으로
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold tracking-tight">편집 엔진</h2>
+                <p className="text-xs text-muted-foreground">
+                  {engineOn
+                    ? "켜져 있습니다. 다음 편집은 바로 시작합니다. 켜져 있는 동안 GPU 메모리를 쥐고 있어 검색·대화가 느려질 수 있습니다. 사진 편집·영상 작업을 시작하면 저절로 꺼집니다."
+                    : "꺼져 있습니다. 첫 편집 때 켜지고 편집이 끝나도 켜 둡니다. 편집하는 동안 대화·검색 모델은 내려갔다가 다음에 쓸 때 다시 올라옵니다."}
+                </p>
+                <button
+                  onClick={() => void stopEngine()}
+                  disabled={!engineOn || running}
+                  className={SMALL_BUTTON}
+                >
+                  엔진 끄기
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-6 landscape:lg:col-start-2 landscape:lg:row-span-2 landscape:lg:row-start-1 landscape:lg:min-h-0 landscape:lg:min-w-0 landscape:lg:overflow-y-auto landscape:lg:p-6">
+              {!srcUrl && (
+                <div className="hidden h-full min-h-48 items-center justify-center rounded-[18px] border border-border bg-muted text-xs text-muted-foreground landscape:lg:flex">
+                  사진을 올리면 여기에 원본과 결과가 나옵니다
+                </div>
+              )}
+
+              {srcUrl && (
+                <div className="grid gap-8 md:grid-cols-2 items-start">
+                  <section className="space-y-2">
+                    <h2 className="text-sm font-semibold tracking-tight">원본</h2>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={srcUrl}
+                      alt="원본 사진"
+                      className={`${PHOTO} rounded-[18px] border border-border bg-muted`}
+                    />
+                    <p className="break-all text-xs text-muted-foreground">{file?.name}</p>
+                  </section>
+
+                  <section className="space-y-2">
+                    <h2 className="text-sm font-semibold tracking-tight">결과</h2>
+                    <div className="relative flex min-h-48 items-center justify-center rounded-[18px] border border-border bg-muted">
+                      {preview ? (
+                        // 그리는 도중 — 서버가 단계마다 보내는 작은 미리보기를 결과 크기로 늘려 보여 준다
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={preview}
+                          alt="그리는 중인 모습"
+                          className={`${PHOTO} rounded-[18px]`}
+                        />
+                      ) : shown ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={shown.image}
+                          alt="편집 결과"
+                          className={`${PHOTO} rounded-[18px]`}
+                        />
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          편집하면 여기에 결과가 나옵니다
+                        </span>
+                      )}
+                      {shown && !preview && removeButton(shown)}
+                      {badge}
+                    </div>
+                    {shown && (
+                      <>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {shown.model} · {shown.width}×{shown.height}px · {shown.seconds}초 (
+                          {shown.stages.map(([label, sec]) => `${label} ${sec}`).join(" · ")})
+                        </p>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {shown.settings}
+                        </p>
+                        <p className="break-words text-xs text-muted-foreground">{shown.prompt}</p>
+                        <p className="break-all text-xs text-muted-foreground">{shown.file}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            onClick={() => void continueFromResult()}
+                            disabled={running}
+                            className={SMALL_BUTTON}
+                          >
+                            이 결과에 이어서 편집
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </section>
+                </div>
+              )}
+            </div>
+
+            {/* 만든 결과 — 가로로 넓은 화면은 오른쪽 끝에 세로 한 줄(최근 것이 위), 좁은 화면은 결과 아래에 여러 줄.
+                누르면 화면 가득 크게 본다(가운데에 보이는 결과는 바꾸지 않는다) */}
+            <aside className="space-y-3 landscape:lg:col-start-3 landscape:lg:row-span-2 landscape:lg:row-start-1 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-l landscape:lg:border-border landscape:lg:p-3">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold tracking-tight">만든 결과</h2>
+                <p className="break-all text-xs text-muted-foreground">저장 폴더: {saveDir}</p>
+              </div>
+              {results.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  편집하면 여기에 쌓입니다. 누르면 화면 가득 봅니다.
+                </p>
+              )}
+              <div className="flex flex-wrap gap-3 landscape:lg:flex-col landscape:lg:flex-nowrap">
+                {[...results].reverse().map((r) => (
+                  <div key={r.id} className="relative">
+                    <button
+                      onClick={() => setZoomId(r.id)}
+                      aria-pressed={r.id === shownId}
+                      title={r.prompt}
+                      className={`w-28 space-y-1 rounded-lg border p-1 text-left cursor-zoom-in active:scale-95 transition-transform landscape:lg:w-full ${
+                        r.id === shownId ? "border-primary" : "border-border"
+                      }`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={r.image}
+                        alt=""
+                        className="aspect-[2/3] w-full rounded-md object-cover object-top"
+                      />
+                      <span className="block truncate text-xs">{r.model}</span>
+                      <span className="block text-xs text-muted-foreground tabular-nums">
+                        {r.seconds}초
+                      </span>
+                    </button>
+                    {removeButton(r, true)}
+                  </div>
+                ))}
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        {/* 지시문 — 스크롤과 상관없이 늘 아래쪽에 붙어 있다. 창이 낮아도 위쪽 설정이 가려지지 않게
+            화면 높이의 70% 까지만 차지하고 넘으면 이 칸 안에서 스크롤한다 */}
+        <div className="max-h-[70vh] overflow-y-auto border-t border-border bg-background landscape:lg:col-start-1 landscape:lg:row-start-2 landscape:lg:border-r">
+          <div className="mx-auto w-full max-w-[900px] space-y-2 px-4 py-3 landscape:lg:max-w-none landscape:lg:px-6 landscape:lg:py-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold tracking-tight">바꿀 것</h2>
+              <button onClick={() => setLibraryOpen(true)} className={SMALL_BUTTON}>
+                저장한 지시문{saved.length > 0 && ` ${saved.length}`}
+              </button>
+            </div>
+            <textarea
+              value={change}
+              onChange={(e) => setChange(e.target.value)}
+              onKeyDown={onPromptKey}
+              rows={10}
+              maxLength={MAX_PROMPT}
+              placeholder="사진에서 바꿀 것을 적습니다(Ctrl+Enter 로 실행). 예: Change the background to a beach at sunset."
+              className={PROMPT_BOX}
+            />
+            <h2 className="text-sm font-semibold tracking-tight">지킬 것</h2>
+            <textarea
+              value={keep}
+              onChange={(e) => setKeep(e.target.value)}
+              onKeyDown={onPromptKey}
+              rows={8}
+              maxLength={MAX_PROMPT}
+              placeholder="그대로 둘 것을 적습니다(비워도 됩니다). 바꿀 것 뒤에 붙여 보냅니다. 예: Keep her pose and position exactly as they are."
+              className={PROMPT_BOX}
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => void run()}
+                disabled={!file || !change.trim() || !picked?.ready || running}
+                className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
+              >
+                편집하기
+              </button>
+              {running && (
+                <button onClick={() => aborter.current?.abort()} className={SMALL_BUTTON}>
+                  중지
+                </button>
+              )}
+              {error && <p className="text-xs text-destructive">{error}</p>}
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* 저장한 지시문 — 지금 지시문에 제목을 붙여 저장하고, 저장해 둔 것을 불러오거나 지운다.
+          "임시 메모" 탭은 자유롭게 적는 칸 하나다. 바깥을 누르거나 Esc 로 닫는다 */}
+      {libraryOpen && (
+        <div
+          role="dialog"
+          aria-label="저장한 지시문"
+          onClick={() => setLibraryOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-full w-full max-w-[1100px] flex-col gap-4 rounded-[18px] border border-border bg-card p-5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {(["saved", "translate", "memo"] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setLibraryTab(tab)}
+                    aria-pressed={libraryTab === tab}
+                    className={`${SMALL_BUTTON} ${libraryTab === tab ? "border-primary text-primary" : ""}`}
+                  >
+                    {{ saved: "저장한 지시문", translate: "한글로 쓰기", memo: "임시 메모" }[tab]}
+                  </button>
+                ))}
+              </div>
+              <button onClick={() => setLibraryOpen(false)} className={SMALL_BUTTON}>
+                닫기
+              </button>
+            </div>
+
+            {libraryTab === "memo" && (
+              <div className="flex min-h-0 flex-1 flex-col gap-2">
+                <textarea
+                  value={memo}
+                  onChange={(e) => {
+                    setMemo(e.target.value);
+                    window.localStorage.setItem(MEMO_STORAGE_KEY, e.target.value);
+                  }}
+                  rows={20}
+                  placeholder="다듬는 중인 지시문이나 생각나는 문장을 자유롭게 적어 둡니다."
+                  aria-label="임시 메모"
+                  className={`${PROMPT_BOX} min-h-0 flex-1 bg-background`}
+                />
+                <p className="text-xs text-muted-foreground">
+                  적는 대로 이 브라우저에 보관합니다. 지시문 칸과는 따로이고, 편집할 때 보내지
+                  않습니다.
+                </p>
+              </div>
+            )}
+
+            {/* 한글로 쓰기 — 왼쪽에 한글, 오른쪽에 옮긴 영문(고칠 수 있다). 영문을 제목을 붙여 저장한다 */}
+            {libraryTab === "translate" && (
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+                <div className="grid gap-3 md:grid-cols-2">
+                  {(
+                    [
+                      ["바꿀 것 — 한글", koChange, setKoChange, "예: 배경은 노을 지는 해변으로"],
+                      ["바꿀 것 — 영문", enChange, setEnChange, ""],
+                      ["지킬 것 — 한글", koKeep, setKoKeep, "예: 얼굴과 자세는 그대로"],
+                      ["지킬 것 — 영문", enKeep, setEnKeep, ""],
+                    ] as const
+                  ).map(([label, value, set, placeholder]) => (
+                    <label key={label} className="space-y-1">
+                      <span className="text-sm font-semibold tracking-tight">{label}</span>
+                      <textarea
+                        value={value}
+                        onChange={(e) => set(e.target.value)}
+                        rows={8}
+                        maxLength={MAX_PROMPT}
+                        placeholder={placeholder}
+                        className={`${PROMPT_BOX} bg-background`}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => void translateNotes()}
+                    disabled={translating || (!koChange.trim() && !koKeep.trim())}
+                    className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
+                  >
+                    {translating ? "번역하는 중…" : "영문으로 번역"}
+                  </button>
+                  <input
+                    value={saveTitle}
+                    onChange={(e) => setSaveTitle(e.target.value)}
+                    maxLength={100}
+                    placeholder="제목"
+                    aria-label="저장할 지시문의 제목"
+                    className={`${FIELD} min-w-0 flex-1 px-4 py-2`}
+                  />
+                  <button
+                    onClick={() =>
+                      void savePrompt(enChange, enKeep).then((ok) => ok && setLibraryTab("saved"))
+                    }
+                    disabled={!saveTitle.trim() || (!enChange.trim() && !enKeep.trim())}
+                    className={SMALL_BUTTON}
+                  >
+                    지시문으로 저장
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  한 줄에 하나씩 한글로 적고 번역하면 편집 모델이 잘 따르는 영문 문장으로 옮깁니다.
+                  영문은 고쳐 쓸 수 있고, 제목을 붙여 저장하면 저장한 지시문 목록에 들어갑니다. 편집
+                  엔진이 켜져 있으면 번역이 느릴 수 있고, 편집이 도는 중에는 번역하지 못합니다.
+                </p>
+              </div>
+            )}
+
+            {libraryTab === "saved" && (
+              <>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={saveTitle}
+                      onChange={(e) => setSaveTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void savePrompt(change, keep);
+                      }}
+                      maxLength={100}
+                      placeholder="제목"
+                      aria-label="저장할 지시문의 제목"
+                      className={`${FIELD} min-w-0 flex-1 px-4 py-2`}
+                    />
+                    <button
+                      onClick={() => void savePrompt(change, keep)}
+                      disabled={!saveTitle.trim() || (!change.trim() && !keep.trim())}
+                      className={SMALL_BUTTON}
+                    >
+                      지금 지시문 저장
+                    </button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    지금 적혀 있는 바꿀 것과 지킬 것을 이 제목으로 저장합니다. 한쪽만 적어 저장해도
+                    되고, 같은 제목이 있으면 덮어씁니다.
+                  </p>
+                </div>
+
+                {saved.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">저장한 지시문이 없습니다.</p>
+                ) : (
+                  <ul className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+                    {saved.map((p) => (
+                      <li
+                        key={p.title}
+                        className="space-y-2 rounded-[18px] border border-border bg-background p-4"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
+                            {p.title}
+                          </h3>
+                          <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
+                            불러오기
+                          </button>
+                          <button
+                            onClick={() => void overwritePrompt(p.title)}
+                            disabled={!change.trim() && !keep.trim()}
+                            title="지금 적혀 있는 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
+                            className={SMALL_BUTTON}
+                          >
+                            덮어쓰기
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
+                                void storePrompts(saved.filter((x) => x.title !== p.title));
+                            }}
+                            className={SMALL_BUTTON}
+                          >
+                            삭제
+                          </button>
+                        </div>
+                        {p.change && (
+                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                            <span className="text-foreground">바꿀 것</span> {p.change}
+                          </p>
+                        )}
+                        {p.keep && (
+                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                            <span className="text-foreground">지킬 것</span> {p.keep}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+            {error && <p className="text-xs text-destructive">{error}</p>}
+          </div>
+        </div>
+      )}
+
+      {/* 화면 가득 크게 보기 — 아무 곳이나 누르거나 Esc 로 닫는다 */}
+      {zoomed && (
+        <div
+          role="dialog"
+          aria-label={`${zoomed.model} 결과 크게 보기`}
+          onClick={() => setZoomId(null)}
+          className="fixed inset-0 z-50 flex cursor-zoom-out flex-col gap-2 bg-background/95 p-3"
+        >
+          <p className="text-sm font-semibold tracking-tight">
+            {zoomed.model}{" "}
+            <span className="font-normal text-muted-foreground">
+              {zoomed.seconds}초 · {zoomed.settings}
+            </span>
+          </p>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomed.image}
+            alt={`${zoomed.model} 결과`}
+            className="min-h-0 w-full flex-1 object-contain"
+          />
+        </div>
+      )}
+    </div>
+  );
+}

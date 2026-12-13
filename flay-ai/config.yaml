@@ -207,6 +207,88 @@ enhance:
     photo: "realesrgan-x4plus"
     anime: "realesrgan-x4plus-anime"
 
+photo:
+  # 사진 편집 — 누른 대상 뽑아내기. 분할 모델은 stabilize:, 화질 개선은 enhance: 설정을 함께 쓴다.
+  # 얼굴 복원 모델(ONNX) — 화면에서 고른 이름으로 찾는다. 입력 크기는 모델 파일에서 읽는다.
+  face_restore_models:
+    gfpgan: "data/photo/_models/gfpgan_1.4.onnx"    # GFPGAN 1.4(512) — 피부를 매끈하게 다듬는다
+    gpen: "data/photo/_models/gpen_bfr_1024.onnx"   # GPEN-BFR(1024) — 피부결과 원래 인상을 더 살린다
+  # 지시형 편집 — 사진 + 지시문 -> 편집된 사진. 편집 모델은 ComfyUI 가 돌리고, 첫 편집 때 띄워 켜 둔다.
+  edit:
+    comfy_dir:   "C:/kamoru/Apps/ComfyUI_windows_portable"  # python_embeded/ 와 ComfyUI/ 가 있는 폴더
+    comfy_port:  8189          # 편집 전용 포트 — 엔진을 새로 띄울 때 여기 남아 있는 프로그램은 끝낸다
+    comfy_args:  []            # ComfyUI 에 더 줄 실행 옵션(예: ["--reserve-vram", "1.0"])
+    start_timeout_sec: 120     # ComfyUI 가 뜰 때까지 기다리는 한도
+    work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
+    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름-원본이름-날짜_시간.png
+    prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
+    megapixels:  1.0           # 편집 크기(백만 화소) — flux2·longcat 계열. kontext·qwen 은 모델이 정한 크기(약 1)
+    # 고를 수 있는 모델. 파일은 ComfyUI models/ 아래 — unet: diffusion_models, clip·clip2: text_encoders,
+    # vae: vae, lora: loras. family 가 실행 구성을 정한다(flux2 | kontext | qwen | longcat).
+    models:
+      klein4:
+        label: "FLUX.2 klein 4B"
+        note: "가장 가볍고 빠름 · 4단계 · Apache 2.0"
+        family: flux2
+        unet: "flux-2-klein-4b-fp8.safetensors"
+        clip: "qwen_3_4b.safetensors"
+        vae: "flux2-vae.safetensors"
+        steps: 4
+      klein9:
+        label: "FLUX.2 klein 9B"
+        note: "klein 4B 의 큰 판 · 4단계 · 비상업 라이선스"
+        family: flux2
+        unet: "flux-2-klein-9b-Q6_K.gguf"
+        clip: "qwen_3_8b_fp8mixed.safetensors"
+        vae: "flux2-vae.safetensors"
+        steps: 4
+      kontext:
+        label: "FLUX.1 Kontext dev"
+        note: "원본을 잘 지키는 편집 · 20단계 · 영어 지시문만 · 비상업 라이선스"
+        family: kontext
+        unet: "flux1-kontext-dev-Q5_K_M.gguf"
+        clip: "clip_l.safetensors"
+        clip2: "t5xxl_fp8_e4m3fn_scaled.safetensors"
+        vae: "ae.safetensors"
+        steps: 20
+      qwen:
+        label: "Qwen-Image-Edit 2511 (4단계)"
+        note: "가장 큰 모델 · Q4 양자화 + 4단계 LoRA · Apache 2.0"
+        family: qwen
+        unet: "qwen-image-edit-2511-Q4_K_M.gguf"
+        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        vae: "qwen_image_vae.safetensors"
+        lora: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
+        steps: 4
+      qwen8:
+        label: "Qwen-Image-Edit 2511 (8단계)"
+        note: "같은 모델 + 8단계 LoRA — 더 느리고 더 꼼꼼함"
+        family: qwen
+        unet: "qwen-image-edit-2511-Q4_K_M.gguf"
+        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        vae: "qwen_image_vae.safetensors"
+        lora: "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors"
+        steps: 8
+      qwen_q3:
+        label: "Qwen-Image-Edit 2511 (Q3, 4단계)"
+        note: "더 작은 Q3 양자화 — GPU 메모리에 다 들어가지만 품질은 조금 낮음"
+        family: qwen
+        unet: "qwen-image-edit-2511-Q3_K_M.gguf"
+        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        vae: "qwen_image_vae.safetensors"
+        lora: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
+        steps: 4
+      longcat:
+        label: "LongCat-Image-Edit"
+        note: "50단계라 가장 느림 · 읽을 때 fp8 로 줄여 올림 · Apache 2.0"
+        family: longcat
+        unet: "longcat_image_edit_bf16.safetensors"
+        weight_dtype: "fp8_e4m3fn"
+        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        vae: "ae.safetensors"
+        steps: 50
+        cfg: 4.5
+
 showcase:
   # 연출 클립 — 구간 트림 → 안정화(person) → 화질 개선 체인. 세부는 stabilize:/enhance: 를 따름.
   work_dir:         "data/showcase"  # 잡 산출물 (.gitignore)

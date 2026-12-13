@@ -1,0 +1,215 @@
+"""지시형 사진 편집 — 모델별 실행 구성(노드 그래프) 검증. ComfyUI·GPU 없이 돈다."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from packages.photo.edit import (
+    EditError,
+    apply_options,
+    build_graph,
+    delete_result,
+    edit_config,
+    engine_on,
+    list_models,
+    load_prompts,
+    save_prompts,
+    save_result,
+    stop_engine,
+    tunables,
+)
+from packages.photo.edit_translate import to_instruction
+
+MODELS = edit_config()["models"]
+
+
+@pytest.mark.parametrize("name", list(MODELS))
+def test_graph_is_wired(name: str) -> None:
+    """설정된 모델마다 그래프가 닫혀 있다 — 모든 연결이 있는 노드를 가리키고 결과 저장으로 끝난다."""
+    model = MODELS[name]
+    graph, stages = build_graph(model, "source.png", "make it brighter", 7, 1.0)
+
+    assert set(stages) == set(graph)
+    for node in graph.values():
+        for value in node["inputs"].values():
+            if isinstance(value, list):
+                assert value[0] in graph and value[1] in (0, 1)
+    kinds = [n["class_type"] for n in graph.values()]
+    assert kinds.count("SaveImage") == 1 and kinds.count("LoadImage") == 1
+    # 양자화 파일(GGUF)은 전용 노드로, 나머지는 기본 노드로 읽는다
+    loader = "UnetLoaderGGUF" if model["unet"].endswith(".gguf") else "UNETLoader"
+    assert kinds.count(loader) == 1
+    # 지시문·시드·단계 수가 그래프에 들어간다
+    flat = [v for n in graph.values() for v in n["inputs"].values()]
+    assert "make it brighter" in flat and 7 in flat and model["steps"] in flat
+    assert ("LoraLoaderModelOnly" in kinds) == ("lora" in model)
+
+
+def test_seed_and_megapixels_reach_the_graph() -> None:
+    """시드와 편집 크기가 바뀌면 그래프도 바뀐다."""
+    a, _ = build_graph(MODELS["klein4"], "a.png", "x", 1, 1.0)
+    b, _ = build_graph(MODELS["klein4"], "a.png", "x", 2, 0.5)
+    noise = [
+        n["inputs"]["noise_seed"]
+        for g in (a, b)
+        for n in g.values()
+        if n["class_type"] == "RandomNoise"
+    ]
+    scale = [
+        n["inputs"]["megapixels"]
+        for g in (a, b)
+        for n in g.values()
+        if n["class_type"] == "ImageScaleToTotalPixels"
+    ]
+    assert noise == [1, 2] and scale == [1.0, 0.5]
+
+
+def test_unknown_family_is_rejected() -> None:
+    with pytest.raises(EditError):
+        build_graph({**MODELS["klein4"], "family": "nope"}, "a.png", "x", 1, 1.0)
+
+
+def test_list_models_reports_every_configured_model() -> None:
+    """모델 목록은 설정 순서 그대로이고 화면이 쓰는 항목을 모두 담는다."""
+    listed = list_models()
+    assert [m["name"] for m in listed] == list(MODELS)
+    assert all(set(m) == {"name", "label", "note", "ready", "params"} for m in listed)
+    # 바꿀 수 있는 값은 기본값이 설정과 같고 범위 안에 있다
+    for m in listed:
+        params = {p["name"]: p for p in m["params"]}
+        assert params["steps"]["value"] == MODELS[m["name"]]["steps"]
+        assert all(p["min"] <= p["value"] <= p["max"] for p in params.values())
+
+
+def test_tunables_follow_the_family() -> None:
+    """계열의 그래프에 실제로 쓰이는 값만 바꿀 수 있다."""
+    assert set(tunables(MODELS["klein4"])) == {"steps", "megapixels"}
+    assert set(tunables(MODELS["kontext"])) == {"steps", "guidance"}
+    assert set(tunables(MODELS["qwen"])) == {"steps"}
+    assert set(tunables(MODELS["longcat"])) == {"steps", "cfg", "guidance", "megapixels"}
+
+
+def test_apply_options_overrides_and_reaches_the_graph() -> None:
+    """요청이 준 값이 모델 설정을 덮어쓰고 그래프에 들어간다. 설정 자체는 바뀌지 않는다."""
+    before = dict(MODELS["kontext"])
+    model, megapixels = apply_options(MODELS["kontext"], {"steps": 12, "guidance": 3.5})
+    assert (model["steps"], model["guidance"]) == (12, 3.5)
+    assert megapixels == edit_config()["megapixels"] and MODELS["kontext"] == before
+    graph, _ = build_graph(model, "a.png", "x", 1, megapixels)
+    flat = [v for n in graph.values() for v in n["inputs"].values()]
+    assert 12 in flat and 3.5 in flat
+
+    _, megapixels = apply_options(MODELS["klein4"], {"megapixels": 0.5})
+    assert megapixels == 0.5
+    assert apply_options(MODELS["klein4"], None)[0] == MODELS["klein4"]
+
+
+def test_apply_options_rejects_bad_values() -> None:
+    """그 모델에서 못 바꾸는 값과 범위를 벗어난 값은 거절한다."""
+    with pytest.raises(EditError):
+        apply_options(MODELS["qwen"], {"guidance": 3.0})
+    with pytest.raises(EditError):
+        apply_options(MODELS["klein4"], {"steps": 0})
+    with pytest.raises(EditError):
+        apply_options(MODELS["klein4"], {"megapixels": 4.0})
+
+
+@pytest.fixture
+def save_folder(tmp_path, monkeypatch):
+    """결과 저장 폴더를 임시 폴더로 돌린다."""
+    monkeypatch.setattr("packages.photo.edit.save_dir", lambda: tmp_path)
+    return tmp_path
+
+
+def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) -> None:
+    """저장 이름은 모델이름-원본이름-날짜_시간.png 이고, 같은 초에 또 저장해도 덮어쓰지 않는다."""
+
+    class Frozen(datetime):
+        """now() 가 늘 같은 때를 돌려주는 시계 — 같은 초에 저장하는 경우를 만든다."""
+
+        @classmethod
+        def now(cls, tz=None):  # noqa: ARG003
+            return cls(2026, 12, 13, 18, 30, 50)
+
+    monkeypatch.setattr("packages.photo.edit.datetime", Frozen)
+    first = save_result(b"one", "trip/photo 1.webp", "klein4")
+    assert first == "klein4-photo 1-20261213_183050.png"
+    assert (save_folder / first).read_bytes() == b"one"
+
+    # 같은 초에 다시 저장하면 끝에 -2, -3 을 붙인다
+    assert save_result(b"two", "photo 1.webp", "klein4") == "klein4-photo 1-20261213_183050-2.png"
+    assert save_result(b"3", "photo 1.webp", "klein4") == "klein4-photo 1-20261213_183050-3.png"
+    assert (save_folder / first).read_bytes() == b"one"
+    # 파일 이름에 못 쓰는 글자는 바꾸고, 이름이 비면 photo 로 한다
+    assert save_result(b"x", "a*b?.png", "qwen8") == "qwen8-a_b_-20261213_183050.png"
+    assert save_result(b"x", " . ", "qwen") == "qwen-photo-20261213_183050.png"
+
+
+def test_saved_prompts_round_trip(tmp_path, monkeypatch) -> None:
+    """저장한 지시문은 파일이 없으면 빈 목록이고, 쓴 목록을 그대로(한글도) 돌려준다."""
+    path = tmp_path / "sub" / "prompts.json"
+    monkeypatch.setattr("packages.photo.edit.prompts_file", lambda: path)
+    assert load_prompts() == []
+
+    prompts = [{"title": "해변", "change": "Change the background.", "keep": ""}]
+    save_prompts(prompts)
+    assert load_prompts() == prompts
+    assert "해변" in path.read_text(encoding="utf-8")
+
+
+def test_to_instruction_sends_rules_and_returns_trimmed_answer(monkeypatch) -> None:
+    """한글 메모는 종류에 맞는 안내·예시와 함께 번역 모델에 가고, 답은 앞뒤 공백을 떼어 돌려준다."""
+    sent = {}
+
+    class Reply:
+        """Ollama 답을 흉내 낸다."""
+
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return {"message": {"content": self.content}}
+
+    def fake_post(url, json, timeout):  # noqa: ARG001
+        sent.update(json)
+        return Reply("  Keep the background unchanged.\n")
+
+    monkeypatch.setattr("packages.photo.edit_translate.httpx.post", fake_post)
+    assert to_instruction(" 배경은 그대로 ", "keep") == "Keep the background unchanged."
+    assert sent["think"] is False and sent["messages"][-1]["content"] == "배경은 그대로"
+    assert "STAY THE SAME" in sent["messages"][0]["content"]
+
+    # 빈 답은 오류로 알린다
+    monkeypatch.setattr("packages.photo.edit_translate.httpx.post", lambda *a, **k: Reply(" "))
+    with pytest.raises(EditError):
+        to_instruction("배경을 해변으로", "change")
+
+
+def test_delete_result_removes_only_plain_png_names(save_folder) -> None:
+    """폴더 안의 .png 파일 이름만 지운다 — 폴더를 벗어나는 이름과 없는 파일은 거절한다."""
+    name = save_result(b"one", "photo.webp", "klein4")
+    (save_folder / "keep.txt").write_text("x")
+    for bad in ("../" + name, "keep.txt", "sub/" + name, "nothing.png"):
+        with pytest.raises(EditError):
+            delete_result(bad)
+    delete_result(name)
+    assert not (save_folder / name).exists() and (save_folder / "keep.txt").exists()
+
+
+def test_stop_engine_is_harmless_when_off_and_refused_while_editing(monkeypatch) -> None:
+    """엔진이 꺼져 있으면 끄기는 포트 정리만 하고, 편집이 도는 중이면 거절한다."""
+    swept: list[int] = []
+    monkeypatch.setattr("packages.photo.edit._kill_port", swept.append)
+    assert not engine_on()
+    stop_engine()
+    assert swept == [int(edit_config()["comfy_port"])] and not engine_on()
+
+    monkeypatch.setattr("packages.photo.edit._running", True)
+    with pytest.raises(EditError):
+        stop_engine()
+    assert len(swept) == 1

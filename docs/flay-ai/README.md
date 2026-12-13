@@ -18,8 +18,8 @@
 이 폴더는 **이미 구현된 것을 기준으로 한 동작 설명서**입니다.
 검토로 드러난 문서·구현 불일치와 남은 작업은 [`TODO.md`](TODO.md) 에 정리되어 있습니다.
 
-**flayAI 스튜디오**(`/studio`, 전용 헤더) — 컬렉션 검색과 무관한 영상·이미지 도구 영역. flayAI 헤더의
-"스튜디오" 링크로 진입하며, 옛 경로(`/stabilize`·`/enhance`·`/showcase`·`/ico`)는 영구 리다이렉트된다.
+**영상·이미지 도구**(`/studio/*`) — 컬렉션 검색과 무관한 도구 화면. flayAI 헤더의 "영상 편집"·"사진 편집"·"지시 편집"·"ICO 만들기"
+링크로 바로 진입하며, 옛 경로(`/stabilize`·`/enhance`·`/showcase`·`/ico`)는 영구 리다이렉트된다.
 
 - **영상 스튜디오** `/studio/video` — [`video-studio-plan.md`](video-studio-plan.md). 구간 추출(0.1초)·처리 구역(사각형
   핸들 + 설정 패널 % 수치 입력, 파일별 기억)·오디오 제거 → **② 안정화**(끔/배경/인물, 강도·여백·주인공 클릭·크기 고정·저fps
@@ -32,6 +32,66 @@
   (`showcase.max_clip_seconds`), 끔 120초(`stabilize.max_input_seconds`).
   - 안정화 엔진 [`video-stabilization-plan.md`](video-stabilization-plan.md) — 배경(vidstab)/인물(클릭→추적 고정), 자동 강도, 여백 블러/크롭.
   - 화질 엔진 [`video-enhance-plan.md`](video-enhance-plan.md) — Real-ESRGAN 업스케일(4K) + 슬로모션 + RIFE 프레임 보간.
+- **사진 편집** `/studio/photo` — 사진에서 누른 사람·물건만 뽑아 배경이 투명한 PNG 로 저장하거나, 누르지 않고 사진
+  전체의 화질만 개선해 저장(동기 처리,
+  `POST /api/photo/cutout` — multipart `file` + 누른 위치 목록 `points`(JSON `[[x, y], ...]`, 0~1) + 경계 여유 `margin`(대상 크기 대비 %, 양수 = 바깥으로
+  넓힘·음수 = 안쪽으로 깎음, 기본 0. 대상 크기 = 고른 영역 넓이의 제곱근이며 응답의 `size`) + 브러시 칠
+  `strokes`(JSON `[{add, r, pts}, ...]` — `add` 더하기/빼기, `r` 붓 반지름(사진 긴 변 대비 비율), `pts` 붓이
+  지나간 위치 `[[x, y], ...]`. 기본 `[]`) + 밝게 `bright`(0 = 끔·1 = 조금·2 = 많이, 기본 0) + 화질 개선 `enhance`(0 = 끔·1·2·4 = 결과 배율, 기본 0. 응답의 `scale` 은 결과 배율이며 끄면 1) + 얼굴 복원 `face`(쓸 모델의 이름 `gfpgan`·`gpen`, 빈 값 = 끔(기본). 응답의 `faces` =
+  복원한 얼굴 수, 켜지 않았으면 null)). YOLO11-seg 로
+  클릭이 놓인 사람을 찾아 그 상자를 SAM2 에 주어 윤곽을 딴다(사람이 아니거나 사람 옆 물건이면 SAM2 점
+  프롬프트만). 클릭 하나가 대상 하나(누른 자리와 이어진 덩어리만)이고 여러 곳을 누르면 합쳐서 뽑는다(사람 + 가방). 브러시 칠은
+  그 위에 순서대로 더하거나 빼며(모델을 거치지 않는 덧칠), 더하는 칠이 있으면 `points` 는 비어도 된다. `points` 도
+  더하는 칠도 없으면 사진 전체가 대상이다(모델을 쓰지 않으며, 화면은 이때 밝게·화질 개선·얼굴 복원을 켰을 때만 요청한다). 경계 여유는
+  누른 선택에만 적용되고(기준인 대상 크기도 누른 선택의 넓이), 칠한 자리는 칠한 그대로가 경계다. 밝게를 켜면
+  어두운 곳을 끌어올린다 — 모델 없이, 밝기를 조명(큰 덩어리의 밝기)과 세부로 나눠 조명에만 감마를 걸어 밝은 곳과 세부
+  대비는 거의 그대로 둔다(많이 올린 곳은 채도를 덜어 색 잡음이 커지지 않게 한다. 사진 한 장에 0.5초 안팎). 대상을 고르는
+  데는 원래 사진을 쓰고 화질 개선·얼굴 복원은 밝게 한 사진으로 하며(밝게 한 뒤에 키워야 어두운 곳이 뭉개지지 않는다),
+  그늘의 경계선은 없애지 못한다. 화질 개선을 켜면
+  잘라 낸 부분을 Real-ESRGAN(영상 화질 개선과 같은 `enhance.realesrgan_bin`·`enhance.esrgan_models.photo`)으로 4배 키운 뒤
+  고른 배율로 줄여, 결과 PNG 가 `box` 크기의 `scale` 배가 된다(1배는 크기는 그대로 두고 윤곽만 또렷해진다. 잘라 낸
+  부분이 900만 화소를 넘거나 결과가 3400만 화소를 넘으면 400 — 4K 사진 전체는 2배까지이고 30초쯤 걸린다). 수 초 걸리는 일이라 새 요청이 들어오면 앞선 요청의
+  화질 개선은 그만두고 400 을 돌려주며, 마지막으로 4배 키운 결과 하나를 API 프로세스에 보관해 같은 대상에서 배율이나
+  얼굴 복원만 바꾼 요청은 다시 키우지 않는다(밝게를 바꾸면 다시 키운다. 1초 안팎. 보관본은 4K 사진 전체일 때 약 400MB). 얼굴 복원을 켜면
+  InsightFace 로 찾은 얼굴 가운데 뽑아낸 대상에 속한 것을 고른 모델(ONNX, `photo.face_restore_models` 의 이름 → 파일.
+  `gfpgan` = GFPGAN 1.4(512, 화면의 "매끈하게" — 피부를 곱게 다듬는다), `gpen` = GPEN-BFR 1024(화면의 "또렷하게" —
+  피부결과 원래 인상을 더 살린다). 파일은 `data/photo/_models/` 에 두며 facefusion-assets 릴리스 `models-3.0.0` 의
+  `gfpgan_1.4.onnx`·`gpen_bfr_1024.onnx` 다)로 다시 그려
+  붙인다(화질 개선을 함께 하면 4배로 키운 크기에서 복원한 뒤 줄인다. 얼굴 하나에 0.1초쯤이고, 모델마다 GPU 메모리를
+  2GB 쯤 쓴다). 화면은 원래 화질로 먼저
+  뽑아 보여 준 뒤 개선한 결과를 따로 요청해 결과에 보여 주고 저장하며, 원본 위에 겹쳐 보이는 것은 원래 화질 그대로다. 화면은 개선한 결과를 같은 선택 안에서 설정 조합별로 보관해, 이미 만든 조합을
+  다시 고르면 요청하지 않는다. 결과 PNG 는 완전히
+  투명한 곳의 색을 지워서 내보내고(투명도만 벗겨 배경을 되살릴 수 없게), 올린 사진에 투명한 곳이 있으면(뽑아낸 PNG 를
+  다시 넣은 경우) 결과가 그보다 불투명해지지 않으며 투명한 곳은 고를 수 없다. 분할 모델은 영상 편집 인물
+  모드와 같은 파일을 쓰며, 분할·얼굴 복원 모델은 첫 호출 때 API 프로세스에 올라 남는다. 본체
+  `packages/photo/cutout.py`, 얼굴 복원 `packages/photo/face.py`, 밝게 `packages/photo/tone.py`.
+- **지시 편집** `/studio/edit` — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다(배경 바꾸기·그늘 없애기·
+  화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
+  고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
+  그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
+  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 `prompt`(1~2000자) + 모델 이름 `model` +
+  `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
+  범위 밖이면 `error`) → SSE: `stage`(단계 이름 `label`) · `progress`(그리는 단계
+  `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·
+  `error`(`message`). localhost 전용이고, 다른 GPU 잡이 돌고 있으면 409 로 거절하며, 편집이 도는 동안에는 사진 편집 요청이
+  409 를 받는다. 편집 모델은 ComfyUI(`photo.edit.comfy_dir`)가 돌린다 — 첫 편집 때 전용 포트(`photo.edit.comfy_port`)로 띄우고
+  편집이 끝나도 켜 두어, 이어지는 편집은 기동을(같은 모델이면 적재도) 건너뛴다. 편집 전에 API 가 올려 둔 분할·얼굴 복원
+  모델과 Ollama 모델을 내려 GPU 메모리를 비운다. 켜 둔 엔진은 GPU 메모리를 쥐고 있어, `DELETE /api/photo/edit/engine`
+  (화면의 "엔진 끄기", 상태는 `GET /api/photo/edit/engine` → `{on}`)으로 끄고, 다른 GPU 잡(사진 편집·영상 안정화·화질
+  개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
+  그만둔다. 고를 수 있는 모델은 `photo.edit.models` 에 이름별로 적는다 — 계열
+  `family`(flux2 · kontext · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
+  `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`·`clip2`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
+  ComfyUI-GGUF 커스텀 노드로 읽는다. 편집 크기는 약 100만 화소(`photo.edit.megapixels`)이고 결과도 그 크기다. 결과는
+  `photo.edit.save_dir` 에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
+  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 그 폴더의 결과 파일
+  하나를 지운다(없으면 404). 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
+  다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨
+  이어서 편집할 수 있다. 자주 쓰는 지시문은 제목을 붙여 `photo.edit.prompts_file`(JSON)에 저장한다 —
+  `GET /api/photo/edit/prompts` → `{prompts: [{title, change, keep}]}`, `PUT /api/photo/edit/prompts`(같은 모양의 목록 전체)
+  로 통째로 바꿔 쓴다(제목 100자, 200개까지). `POST /api/photo/edit/translate`(`{change, keep}` 한글 메모) →
+  `{change, keep}` 는 번역 모델(`models.translator_llm`, Ollama)에 작성 규칙과 예시를 함께 줘 영문 편집 지시문으로
+  옮긴다(편집이 도는 중이면 409, 모델을 부르지 못하면 502 — `packages/photo/edit_translate.py`). 본체 `packages/photo/edit.py`.
 - **ICO 변환** `/studio/ico` — 이미지 → 멀티 해상도 아이콘(동기 처리).
 
 ## 한 줄 요약

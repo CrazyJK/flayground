@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppHeader from "./_components/AppHeader";
-import examples from "./examples.json";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const LIMIT_OPTIONS = [5, 10, 20, 30, 50];
@@ -15,7 +14,7 @@ const KIND_OPTIONS = [
 ] as const;
 const KIND_STORAGE_KEY = "flayai-search-kind";
 const RECENT_STORAGE_KEY = "flayai-search-recent";
-// 첫 화면 제안: examples.json + 최근 질의를 합쳐 최대 9개 (json 우선)
+// 첫 화면 제안: 최근 질의 최대 9개
 const MAX_SUGGESTIONS = 9;
 
 // 종류 표시 라벨 — 닫힘 상태에선 대문자로 시작하는 값만 노출 (All/Instance/Archive)
@@ -471,6 +470,15 @@ export default function SearchPage() {
     });
   }, []);
 
+  // 최근 질의 하나를 기록에서 지운다 (제안 칩의 x 버튼)
+  const removeRecent = (q: string) => {
+    setRecent((prev) => {
+      const next = prev.filter((x) => x !== q);
+      window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
   const send = useCallback(
     async (query: string) => {
       if (!query.trim() || busy) return;
@@ -614,12 +622,6 @@ export default function SearchPage() {
 
   // 아직 대화가 없는 첫 로딩 상태 — 입력창을 화면 중앙에 크고 밝게 배치
   const empty = messages.length === 0;
-
-  // 첫 화면 제안: examples.json 먼저, 나머지를 최근 질의로 채워 최대 9개
-  const suggestions = [...examples, ...recent.filter((q) => !examples.includes(q))].slice(
-    0,
-    MAX_SUGGESTIONS
-  );
 
   // 입력 폼: 질의 영역 전체를 하나의 박스로 감싸고, 박스 하단에 옵션(개수·종류)과
   // 전송 버튼을 배치(코파일럿/클로드/제미나이 스타일). hero(첫 로딩·중앙·크게) /
@@ -860,15 +862,28 @@ export default function SearchPage() {
           <h2 className="text-3xl sm:text-4xl font-semibold text-foreground">무엇을 찾을까요?</h2>
           {renderForm(true)}
           <div className="flex flex-wrap gap-2 justify-center max-w-[760px]">
-            {suggestions.map((q) => (
-              <button
+            {recent.map((q) => (
+              <span
                 key={q}
-                type="button"
-                onClick={() => send(q)}
-                className="px-3 py-1.5 text-sm rounded-full border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="inline-flex items-center rounded-full border border-border bg-card text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                {q}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => send(q)}
+                  className="pl-3 pr-1 py-1.5 cursor-pointer"
+                >
+                  {q}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeRecent(q)}
+                  aria-label={`"${q}" 지우기`}
+                  title="이 검색어 지우기"
+                  className="pl-1 pr-2.5 py-1.5 text-xs opacity-50 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </span>
             ))}
           </div>
         </div>

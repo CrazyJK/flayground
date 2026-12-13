@@ -125,26 +125,32 @@ multipart/form-data:
 
 ## 얼굴 검색
 
-### `POST /api/face/search`
+### `POST /api/face/search?top_k=5&face_neighbors=50`
 
-이미지에서 얼굴 검출 → 클러스터 매칭 → 출연작.
+이미지에서 가장 큰 얼굴 하나를 골라, 그 얼굴과 닮은 배우 순위와 가까운 얼굴을 돌려준다.
 
 ```
 multipart/form-data:
-  image: <file>
-  limit: 5
+  file: <image>
+query:
+  top_k: 반환할 배우 수 (1~20, 기본 5)
+  face_neighbors: 순위 계산에 쓸 가까운 얼굴 수 (10~200, 기본 50)
 ```
 
 응답:
 
 ```json
 {
-  "faces": [
-    { "bbox": [...], "matches": [ { "cluster_id": 12, "label": "alice", "votes": 152, "confidence": 1.0 }, ... ] }
-  ],
-  "items": [hit, ...]
+  "actresses": [ { "name": "alice", "faces": 4, "best_score": 0.344, "likeness": 0.618 }, ... ],
+  "neighbors": [ { "opus": "ABC-123", "face_idx": 0, "cluster_id": 12, "score": 0.344, "actresses": ["alice"] }, ... ],
+  "faces_detected": 1,
+  "elapsed_ms": 168
 }
 ```
+
+- `actresses` 는 `likeness`(닮은 정도) 내림차순이다. 얼굴 하나의 기여는 `(그 얼굴의 유사도 - 가져온 얼굴 중 최저 유사도) × 가중치`이고, 가중치는 클러스터 라벨로 배우를 알면 2, 단독 출연작이라 알면 1 이다. `faces` 는 가져온 얼굴 중 그 배우 얼굴 수, `best_score` 는 그중 최고 유사도.
+- `neighbors` 는 유사도 내림차순 상위 10개 — 같은 품번은 가장 가까운 얼굴 하나만 넣는다.
+- 얼굴을 찾지 못하면 두 목록이 비고 `message: "no face detected"` 가 붙는다.
 
 ## 얼굴 라벨링 (관리)
 

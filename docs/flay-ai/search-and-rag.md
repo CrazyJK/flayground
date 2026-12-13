@@ -213,10 +213,10 @@ RRF (Reciprocal Rank Fusion) = `Σ 1 / (k + rank_i)`. 점수 스케일이 다른
 
 ### 이미지 한 장 → 배우 매칭 (`/api/face/search`)
 
-1. InsightFace 로 얼굴들 검출.
-2. 각 얼굴 512d → Qdrant `faces` top-K.
-3. 결과들의 `cluster_id` 다수결 → 클러스터의 라벨(canonical_name) = 배우.
-4. `search_videos(actress=...)` 처럼 출연작 반환.
+1. InsightFace 로 얼굴들 검출 → 가장 큰 얼굴 하나를 쓴다.
+2. 그 얼굴 512d → Qdrant `faces` 에서 가까운 얼굴 N개(`face_neighbors`).
+3. 얼굴마다 배우를 정한다 — 클러스터의 라벨(canonical_name), 또는 단독 출연작의 배우.
+4. 배우별로 닮은 정도를 합산해 순위를 낸다. 얼굴의 기여는 유사도에서 N개 중 최저 유사도를 뺀 값이라, 가까운 얼굴일수록 크게 반영되고 멀리 있는 얼굴이 개수로 순위를 올리지 못한다.
 
 ### 포스터 OCR 텍스트 검색 (`/api/search/poster-ocr`)
 

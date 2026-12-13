@@ -122,7 +122,7 @@ export default function ImageSearchPage() {
 
   // 드래그&드롭·붙여넣기로 들어온 이미지 — 이미지 탭으로 전환하고 첨부
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const { dragOver, dropProps } = useImageDropPaste((f) => {
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((f) => {
     if (fileRef.current) fileRef.current.value = "";
     setTab("image");
     onPick(f);
@@ -130,7 +130,7 @@ export default function ImageSearchPage() {
 
   return (
     <div className="relative flex-1 flex flex-col" {...dropProps}>
-      {dragOver && <DropOverlay />}
+      {dragOver && <DropOverlay reject={dragReject} />}
       <AppHeader active="image" />
 
       <div className="px-4 py-3 border-b border-border space-y-3">

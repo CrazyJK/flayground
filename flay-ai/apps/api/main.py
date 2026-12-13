@@ -135,12 +135,23 @@ async def _lifespan(app: FastAPI):
     from apps.api.routers import admin_events as _admin_events
 
     _admin_events.bind_loop()
+    # 앞선 서버가 켜 둔 채 끝나 남은 사진 편집 엔진 정리 — GPU 메모리를 쥐고 있다
+    try:
+        from packages.photo import edit as _photo_edit
+
+        _photo_edit.stop_engine()
+    except Exception as e:
+        log.warning("photo edit engine cleanup failed: %s", e)
     # 백그라운드 워밍업 — 기동을 막지 않음
     asyncio.create_task(_warmup_face_model())
     # 검색 LLM(qwen)은 상주시키지 않는다 — 첫 사용 시 로드되고 Ollama 기본(5분) 유휴 후 해제.
     # (영상 시청 등 다른 GPU 작업에 VRAM 양보. 인덱싱 진입 시엔 ollama_vram 훅이 언로드.)
     yield
-    # 종료 정리 — SSE 샘플러 태스크·캐시 클라이언트
+    # 종료 정리 — 켜 둔 사진 편집 엔진, SSE 샘플러 태스크·캐시 클라이언트
+    try:
+        _photo_edit.stop_engine()
+    except Exception as e:
+        log.warning("photo edit engine stop failed: %s", e)
     try:
         await _admin_events.shutdown()
         await _admin.close_cached_clients()
@@ -352,6 +363,11 @@ def create_app() -> FastAPI:
     from apps.api.routers.ico import router as ico_router
 
     app.include_router(ico_router)
+
+    # ---- 사진 편집(누른 사람 뽑아내기) ----
+    from apps.api.routers.photo import router as photo_router
+
+    app.include_router(photo_router)
 
     # ---- 크롤링(수집 포스트 조회 + 본 기록) ----
     from apps.api.routers.crawl import router as crawl_router

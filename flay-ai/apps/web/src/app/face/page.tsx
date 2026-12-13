@@ -1,12 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AppHeader from "../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../_components/useImageDropPaste";
+import { FLAY_WEB } from "../crawl/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
-type Actress = { name: string; votes: number; best_score: number };
+// faces: 가까운 얼굴 중 그 배우 얼굴 수. 순서는 서버가 닮은 정도로 정렬
+type Actress = { name: string; faces: number; best_score: number };
 type Neighbor = {
   opus: string;
   face_idx: number;
@@ -23,6 +25,18 @@ type SearchResult = {
   message?: string;
 };
 
+/**
+ * flay-web 의 영상 상세 화면을 새 창으로 연다.
+ * @param opus 품번
+ */
+function openFlayPopup(opus: string) {
+  window.open(
+    `${FLAY_WEB}/dist/popup.flay.html?opus=${encodeURIComponent(opus)}`,
+    `flay_${opus}`,
+    "width=900,height=1400,resizable=yes,scrollbars=yes"
+  );
+}
+
 export default function FaceSearchPage() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -30,6 +44,18 @@ export default function FaceSearchPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  // 레이어로 크게 보고 있는 포스터의 품번
+  const [zoom, setZoom] = useState<string | null>(null);
+
+  // 포스터 레이어는 ESC 로 닫는다
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoom(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoom]);
 
   function onPick(f: File | null) {
     setFile(f);
@@ -39,7 +65,7 @@ export default function FaceSearchPage() {
   }
 
   // 드래그&드롭·붙여넣기로 들어온 이미지 — 파일 입력의 이전 선택 표시는 비운다
-  const { dragOver, dropProps } = useImageDropPaste((f) => {
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((f) => {
     if (fileRef.current) fileRef.current.value = "";
     onPick(f);
   });
@@ -67,7 +93,7 @@ export default function FaceSearchPage() {
 
   return (
     <div className="relative flex-1 flex flex-col" {...dropProps}>
-      {dragOver && <DropOverlay />}
+      {dragOver && <DropOverlay reject={dragReject} />}
       <AppHeader active="face" />
 
       <div className="px-4 py-3 border-b border-border flex gap-3 items-start">
@@ -103,45 +129,37 @@ export default function FaceSearchPage() {
             </div>
 
             <section>
-              <h2 className="text-sm font-semibold mb-2">Top {res.actresses.length} 배우</h2>
-              {res.actresses.length === 0 ? (
-                <div className="text-sm text-muted-foreground">매칭되는 배우 없음</div>
-              ) : (
-                <ol className="space-y-1 text-sm">
-                  {res.actresses.map((a, i) => (
-                    <li key={a.name} className="flex items-center gap-3">
-                      <span className="w-6 tabular-nums text-muted-foreground">{i + 1}.</span>
-                      <span className="flex-1">{a.name}</span>
-                      <span className="text-muted-foreground tabular-nums">{a.votes}표</span>
-                      <span className="text-success tabular-nums w-16 text-right">
-                        {a.best_score.toFixed(3)}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-
-            <section>
               <h2 className="text-sm font-semibold mb-2">가까운 얼굴 (상위 10)</h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                 {res.neighbors.map((n, i) => (
-                  <a
+                  <div
                     key={i}
-                    href={`${API_BASE}/static/posters/${encodeURIComponent(n.opus)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-[18px] border border-border overflow-hidden bg-card block"
+                    className="rounded-[18px] border border-border overflow-hidden bg-card"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={`${API_BASE}/static/posters/${encodeURIComponent(n.opus)}`}
-                      alt={n.opus}
-                      loading="lazy"
-                      className="w-full aspect-[400/269] object-cover bg-muted"
-                    />
+                    {/* 포스터(가로 400:269)의 오른쪽 절반만 세로로 보여 준다 — 오른쪽이 인물 단독 사진인 구성이 대부분 */}
+                    <button
+                      type="button"
+                      onClick={() => setZoom(n.opus)}
+                      title="포스터 전체 보기"
+                      className="block w-full cursor-zoom-in"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`${API_BASE}/static/posters/${encodeURIComponent(n.opus)}`}
+                        alt={n.opus}
+                        loading="lazy"
+                        className="w-full aspect-[200/269] object-cover object-right bg-muted"
+                      />
+                    </button>
                     <div className="p-1.5 text-xs">
-                      <div className="font-mono">{n.opus}</div>
+                      <button
+                        type="button"
+                        onClick={() => openFlayPopup(n.opus)}
+                        title="flay-web 상세 화면 열기"
+                        className="font-mono cursor-pointer hover:text-primary hover:underline"
+                      >
+                        {n.opus}
+                      </button>
                       <div className="flex justify-between text-muted-foreground">
                         <span>c{n.cluster_id ?? "-"}</span>
                         <span className="text-success">{n.score.toFixed(3)}</span>
@@ -150,13 +168,41 @@ export default function FaceSearchPage() {
                         {n.actresses?.join(", ")}
                       </div>
                     </div>
-                  </a>
+                  </div>
                 ))}
               </div>
             </section>
+
+            {res.actresses.length > 0 && (
+              <section>
+                <h2 className="text-sm font-semibold mb-1">닮은 배우</h2>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  {res.actresses.map((a, i) => (
+                    <span key={a.name} title={`가까운 얼굴 중 ${a.faces}개`}>
+                      {i + 1}. <span className="text-foreground">{a.name}</span> ×{a.faces}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>
+
+      {/* 포스터 전체 보기 레이어 — 아무 곳이나 누르거나 ESC 로 닫는다 */}
+      {zoom && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6 cursor-zoom-out"
+          onClick={() => setZoom(null)}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={`${API_BASE}/static/posters/${encodeURIComponent(zoom)}`}
+            alt={zoom}
+            className="max-w-full max-h-full object-contain rounded-[18px] shadow-[3px_5px_30px_rgba(0,0,0,0.22)]"
+          />
+        </div>
+      )}
     </div>
   );
 }

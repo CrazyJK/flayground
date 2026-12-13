@@ -10,8 +10,13 @@ from __future__ import annotations
 import subprocess
 
 
-def gpu_busy() -> str | None:
-    """실행 중인 GPU 잡이 있으면 사유 문자열, 없으면 None."""
+def gpu_busy(keep_edit_engine: bool = False) -> str | None:
+    """실행 중인 GPU 잡이 있으면 사유 문자열, 없으면 None.
+
+    None 을 돌려줄 때(= 새 잡이 시작될 때)는 쉬고 있는 사진 편집 엔진을 꺼서 GPU 메모리를 비운다 —
+    편집 엔진은 편집이 끝나도 모델을 올린 채 켜져 있기 때문이다. 지시 편집 자신은 그 엔진을 다시
+    쓰므로 keep_edit_engine=True 로 부른다.
+    """
     # showcase 를 먼저 검사 — 체인 잡의 서브 잡(stabilize/enhance)보다 상위 잡으로 안내
     try:
         from packages.showcase import job as CJ
@@ -38,6 +43,13 @@ def gpu_busy() -> str | None:
     except Exception:  # noqa: BLE001
         pass
     try:
+        from packages.photo import edit as PE
+
+        if PE.running():
+            return "사진 지시 편집 실행 중 — 완료 후 시도하세요."
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         from apps.api.routers.admin import PIPELINE_DEFS, _running_jobs
 
         for pj in PIPELINE_DEFS:
@@ -46,6 +58,13 @@ def gpu_busy() -> str | None:
                 return f"인덱싱 '{pj}' 파이프라인 실행 중 — 완료 후 시도하세요."
     except Exception:  # noqa: BLE001 — admin 미가용이어도 진행
         pass
+    if not keep_edit_engine:
+        try:
+            from packages.photo import edit as PE
+
+            PE.stop_engine()
+        except Exception:  # noqa: BLE001 — 끄지 못해도 잡은 시작한다(속도만 느려진다)
+            pass
     return None
 
 

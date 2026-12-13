@@ -3,8 +3,7 @@
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
-// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 컬렉션 검색·관리 기능만.
-// 영상·이미지 도구(안정화·화질·연출·ICO)는 별도 영역 "스튜디오"(/studio, StudioHeader)로 분리.
+// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 컬렉션 검색 기능, 영상·이미지 도구, 관리자 순.
 // 일기·대화는 컬렉션 도구가 아니라 사적 공간이라 NAV 에서 빼고 구분선 뒤에 따로 그린다(PRIVATE_NAV).
 const NAV = [
   { key: "search", href: "/", label: "검색" },
@@ -14,8 +13,11 @@ const NAV = [
   { key: "subtitle", href: "/subtitle", label: "자막" },
   { key: "crawl", href: "/crawl", label: "크롤링" },
   { key: "agent", href: "/agent", label: "에이전트" },
+  { key: "video", href: "/studio/video", label: "영상 편집" },
+  { key: "photo", href: "/studio/photo", label: "사진 편집" },
+  { key: "edit", href: "/studio/edit", label: "지시 편집" },
+  { key: "ico", href: "/studio/ico", label: "ICO 만들기" },
   { key: "admin", href: "/admin", label: "관리자" },
-  { key: "studio", href: "/studio", label: "스튜디오" },
 ] as const;
 
 // 사적 공간 링크 — icon 은 24x24 stroke 아이콘의 path(일기 = 책, 대화 = 말풍선)

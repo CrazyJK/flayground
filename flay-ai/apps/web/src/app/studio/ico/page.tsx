@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import StudioHeader from "../../_components/StudioHeader";
+import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
@@ -187,7 +187,7 @@ export default function IcoPage() {
   }
 
   // 드래그&드롭 / 붙여넣기 업로드
-  const { dragOver, dropProps } = useImageDropPaste((f) => {
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((f) => {
     if (fileRef.current) fileRef.current.value = "";
     onPick(f);
   });
@@ -243,8 +243,8 @@ export default function IcoPage() {
 
   return (
     <div className="relative flex-1 flex flex-col" {...dropProps}>
-      {dragOver && <DropOverlay />}
-      <StudioHeader active="ico" />
+      {dragOver && <DropOverlay reject={dragReject} />}
+      <AppHeader active="ico" />
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[900px] px-4 py-6 grid gap-8 md:grid-cols-2">

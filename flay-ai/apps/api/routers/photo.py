@@ -1,0 +1,312 @@
+"""사진 편집 라우터 — 사진에서 누른 대상(사람·물건)만 뽑아내기(동기) + 지시문으로 편집하기(SSE).
+
+클릭이나 브러시 칠 한 번이 요청 하나다. 화면은 사진과 지금까지 누른 위치·칠 전부를 매번 보내고,
+서버는 상태를 두지 않는다(모델만 프로세스에 남긴다). 처리 본체는 packages.photo.cutout.
+GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 동안에는 거절한다.
+
+지시 편집은 사진과 지시문을 받아 편집 모델로 새 사진을 만든다. 수십 초~수 분이 걸려 진행을 SSE 로
+알리고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.edit(ComfyUI 를 띄워 돌린다).
+
+엔드포인트(prefix=/api/photo):
+  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright)
+                 -> {image, box, width, height, size, scale, faces, elapsed_ms}
+  GET  /edit/models  -> {models: [{name, label, note, ready, params}], save_dir}
+  POST /edit     (multipart: file + prompt + model + seed? + steps? + cfg? + guidance? + megapixels?) -> SSE
+                 {type: stage, label} | {type: progress, value, max} | {type: preview, image}
+                 | {type: done, image, file, width, height, seed, seconds, stages}
+                 | {type: error, message}
+  DELETE /edit/results/{name}  -> {deleted} — 자동 저장한 결과 파일 지우기
+  GET  /edit/engine  -> {on} — 편집 엔진이 켜져 있는지(편집이 끝나도 켜 둔다)
+  DELETE /edit/engine  -> {on: false} — 편집 엔진 끄기(GPU 메모리 돌려주기)
+  GET  /edit/prompts  -> {prompts: [{title, change, keep}]} — 제목을 붙여 저장한 지시문
+  PUT  /edit/prompts  (json: {prompts}) -> {prompts} — 저장한 지시문 목록을 통째로 바꾸기
+  POST /edit/translate  (json: {change, keep}) -> {change, keep} — 한글 메모를 영문 지시문으로
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from apps.api.routers._gpu import gpu_busy
+from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
+from packages.photo import cutout as cutout_mod
+from packages.photo import face as face_mod
+from packages.photo.cutout import CutoutError, cutout
+from packages.photo.edit import (
+    MAX_PROMPT,
+    EditError,
+    delete_result,
+    edit,
+    engine_on,
+    list_models,
+    load_prompts,
+    save_dir,
+    save_prompts,
+    stop_engine,
+)
+from packages.photo.edit import (
+    running as edit_running,
+)
+from packages.photo.edit_translate import to_instruction
+
+router = APIRouter(prefix="/api/photo", tags=["photo"])
+log = logging.getLogger(__name__)
+
+# 가장 최근 요청의 번호 — 화면은 늘 마지막 요청의 결과만 쓰므로, 새 요청이 오면 앞선 요청이 하던
+# 화질 개선(수 초)은 그만둔다. 한 사람이 쓰는 도구라 요청을 구분하지 않고 번호 하나로 본다.
+_latest = 0
+
+
+def _localhost_only(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
+        raise HTTPException(403, "photo endpoints are localhost-only")
+
+
+@router.post("/cutout")
+async def cutout_photo(
+    request: Request,
+    file: UploadFile = File(...),
+    points: str = Form(...),  # JSON [[x, y], ...] — 누른 위치들(0~1). 각각 고른 대상을 합친다
+    margin: float = Form(0.0),  # 경계 여유(대상 크기 대비 %) — 양수 = 넓힘, 음수 = 깎음
+    # 브러시 칠 JSON [{"add": bool, "r": 반지름(긴 변 대비 비율), "pts": [[x, y], ...]}, ...]
+    # — 클릭으로 고른 영역 위에 순서대로 더하거나(add) 뺀다
+    strokes: str = Form("[]"),
+    # 화질 개선 — 0(끔)·1·2·4. Real-ESRGAN 으로 4배 키운 뒤 이 배율로 줄인다(1 = 크기 그대로)
+    enhance: int = Form(0),
+    # 얼굴 복원 — 뽑아낸 대상의 얼굴을 다시 그릴 모델의 이름(photo.face_restore_models), 빈 값 = 끔
+    face: str = Form(""),
+    # 밝게 — 어두운 곳을 끌어올린다. 0 = 끔, 1 = 조금, 2 = 많이
+    bright: int = Form(0),
+) -> dict[str, Any]:
+    """사진에서 클릭한 대상들을 뽑아 배경이 투명한 PNG 로 돌려준다.
+
+    Returns:
+        image: PNG data URL(대상 경계로 잘린 RGBA), box: 원본에서의 위치 [x, y, w, h] 픽셀,
+        width·height: 원본 크기, size: 대상 크기(고른 영역 넓이의 제곱근, 픽셀 — margin 의 기준),
+        scale: image 의 배율(image 의 크기는 box 의 w·h 에 이 값을 곱한 것 — enhance 가 0 이면 1),
+        faces: 복원한 얼굴 수(face 가 비었으면 null),
+        elapsed_ms: 처리 시간.
+    """
+    _localhost_only(request)
+    busy = gpu_busy()
+    if busy:
+        raise HTTPException(409, busy)
+    try:
+        pts = [(float(x), float(y)) for x, y in json.loads(points)]
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, "points 는 [[x, y], ...] 형식의 JSON 이어야 합니다") from e
+    try:
+        brush = [
+            (bool(s["add"]), float(s["r"]), [(float(x), float(y)) for x, y in s["pts"]])
+            for s in json.loads(strokes)
+        ]
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, "strokes 는 [{add, r, pts}, ...] 형식의 JSON 이어야 합니다") from e
+    data = await file.read()
+    await file.close()
+
+    global _latest
+    _latest += 1
+    mine = _latest
+    t0 = time.perf_counter()
+    try:
+        res = await asyncio.to_thread(
+            cutout, data, pts, margin, brush, enhance, face, lambda: mine != _latest, bright
+        )
+    except CutoutError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001 — 모델 로드·추론 실패
+        log.exception("photo cutout failed: %s", e)
+        raise HTTPException(
+            500, "처리하지 못했습니다. GPU 를 쓰는 다른 작업을 줄이고 다시 해 보세요."
+        ) from e
+
+    return {
+        "image": "data:image/png;base64," + base64.b64encode(res["png"]).decode("ascii"),
+        "box": list(res["box"]),
+        "width": res["width"],
+        "height": res["height"],
+        "size": res["size"],
+        "scale": max(enhance, 1),
+        "faces": res["faces"] if face else None,
+        "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+    }
+
+
+@router.get("/edit/models")
+def edit_models() -> dict[str, Any]:
+    """지시 편집에 고를 수 있는 모델 목록(ready = 모델 파일이 모두 있음)과 결과를 자동 저장하는 폴더."""
+    return {"models": list_models(), "save_dir": str(save_dir())}
+
+
+@router.delete("/edit/results/{name}")
+def delete_edit_result(request: Request, name: str) -> dict[str, str]:
+    """자동 저장한 편집 결과 파일 하나를 지운다(되돌릴 수 없다). 없는 파일이면 404."""
+    _localhost_only(request)
+    try:
+        delete_result(name)
+    except EditError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"deleted": name}
+
+
+@router.get("/edit/engine")
+def edit_engine() -> dict[str, bool]:
+    """편집 엔진(ComfyUI)이 켜져 있는지 — 켜져 있는 동안 GPU 메모리를 쥐고 있다."""
+    return {"on": engine_on()}
+
+
+@router.delete("/edit/engine")
+def stop_edit_engine(request: Request) -> dict[str, bool]:
+    """편집 엔진을 꺼서 GPU 메모리를 돌려준다. 편집이 도는 중이면 409."""
+    _localhost_only(request)
+    try:
+        stop_engine()
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"on": False}
+
+
+class SavedPrompt(BaseModel):
+    """제목을 붙여 저장한 지시문 하나 — 바꿀 것과 지킬 것 중 한쪽은 비어 있어도 된다."""
+
+    title: str = Field(min_length=1, max_length=100)
+    change: str = Field(default="", max_length=MAX_PROMPT)
+    keep: str = Field(default="", max_length=MAX_PROMPT)
+
+
+class SavedPrompts(BaseModel):
+    """저장한 지시문 목록 전체."""
+
+    prompts: list[SavedPrompt] = Field(max_length=200)
+
+
+@router.get("/edit/prompts")
+def edit_prompts() -> dict[str, Any]:
+    """제목을 붙여 저장한 지시문 목록."""
+    return {"prompts": load_prompts()}
+
+
+@router.put("/edit/prompts")
+def put_edit_prompts(request: Request, body: SavedPrompts) -> dict[str, Any]:
+    """저장한 지시문 목록을 통째로 바꾼다 — 화면이 더하고 고치고 뺀 결과 전체를 보낸다."""
+    _localhost_only(request)
+    save_prompts([p.model_dump() for p in body.prompts])
+    return {"prompts": load_prompts()}
+
+
+class PromptNotes(BaseModel):
+    """영문 지시문으로 옮길 한글 메모 — 바꿀 것과 지킬 것. 빈 쪽은 옮기지 않는다."""
+
+    change: str = Field(default="", max_length=MAX_PROMPT)
+    keep: str = Field(default="", max_length=MAX_PROMPT)
+
+
+@router.post("/edit/translate")
+def translate_edit_prompt(request: Request, body: PromptNotes) -> dict[str, str]:
+    """한글 메모를 편집 모델이 잘 따르는 영문 지시문으로 옮긴다(Ollama 번역 모델).
+
+    편집이 도는 중이면 409(편집이 GPU 를 비우려고 Ollama 모델을 내린다), 모델을 부르지 못하면 502.
+    """
+    _localhost_only(request)
+    if edit_running():
+        raise HTTPException(409, "편집이 도는 중에는 번역할 수 없습니다")
+    try:
+        return {
+            kind: to_instruction(text, kind) if text.strip() else ""
+            for kind, text in (("change", body.change), ("keep", body.keep))
+        }
+    except EditError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+def _free_gpu() -> None:
+    """편집 모델이 GPU 메모리를 통째로 쓰도록, 이 서버와 Ollama 가 올려 둔 모델을 내려놓는다."""
+    from packages.indexer.ollama_vram import unload_all_models
+
+    cutout_mod.release()
+    face_mod.release()
+    unload_all_models()
+
+
+async def _edit_events(
+    data: bytes,
+    prompt: str,
+    model: str,
+    seed: int | None,
+    options: dict[str, float],
+    source_name: str,
+) -> AsyncGenerator[bytes, None]:
+    """편집을 돌리며 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 편집도 그만둔다."""
+    try:
+        # aclosing — 이 제너레이터가 닫힐 때 편집 쪽 정리(도중이면 ComfyUI 종료)가 바로 돌게 한다
+        async with aclosing(edit(data, prompt, model, seed, options, source_name)) as events:
+            freed = False
+            async for ev in events:
+                if (
+                    not freed
+                ):  # 첫 이벤트 = 입력 확인이 끝난 뒤(ComfyUI 를 띄우기 직전이거나 첫 단계)
+                    freed = True
+                    await asyncio.to_thread(_free_gpu)
+                if ev["type"] == "ping":
+                    yield HEARTBEAT_FRAME
+                elif ev["type"] == "done":
+                    png = ev.pop("png")
+                    ev["image"] = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+                    yield sse_frame(ev)
+                elif ev["type"] == "preview":
+                    jpeg = base64.b64encode(ev["jpeg"]).decode("ascii")
+                    yield sse_frame({"type": "preview", "image": "data:image/jpeg;base64," + jpeg})
+                else:
+                    yield sse_frame(ev)
+    except EditError as e:
+        yield sse_frame({"type": "error", "message": str(e)})
+    except Exception as e:  # noqa: BLE001 — 예상 못 한 실패도 화면에 알린다
+        log.exception("photo edit failed: %s", e)
+        yield sse_frame({"type": "error", "message": "편집하지 못했습니다(서버 로그 확인)"})
+
+
+@router.post("/edit")
+async def edit_photo(
+    request: Request,
+    file: UploadFile = File(...),
+    prompt: str = Form(...),  # 지시문
+    model: str = Form(...),  # 모델 이름(photo.edit.models 의 키)
+    seed: int | None = Form(None),  # 잡음 시드 — 비우면 무작위. 같은 시드면 같은 결과
+    # 이번 요청에서만 바꿀 값 — 비우면 설정값. 모델마다 받는 것이 다르다(GET /edit/models 의 params)
+    steps: int | None = Form(None),  # 그리는 단계 수
+    cfg: float | None = Form(None),  # 지시문 쪽으로 끌어당기는 세기
+    guidance: float | None = Form(None),  # 지시문을 따르는 강도
+    megapixels: float | None = Form(None),  # 편집 크기(백만 화소)
+) -> StreamingResponse:
+    """사진을 지시문대로 편집하고 진행 상황과 결과를 SSE 로 돌려준다.
+
+    결과는 저장 폴더(photo.edit.save_dir)에 자동 저장된다 — 파일 이름은 모델이름-원본이름-날짜_시간.png.
+    이벤트: stage(단계 이름) · progress(그리는 단계 수) · done(image = PNG data URL, file = 저장한 파일 이름, width·height,
+    seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
+    """
+    _localhost_only(request)
+    busy = gpu_busy(keep_edit_engine=True)
+    if busy:
+        raise HTTPException(409, busy)
+    data = await file.read()
+    await file.close()
+    given = {"steps": steps, "cfg": cfg, "guidance": guidance, "megapixels": megapixels}
+    options = {key: value for key, value in given.items() if value is not None}
+    return StreamingResponse(
+        _edit_events(data, prompt, model, seed, options, file.filename or "photo"),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )

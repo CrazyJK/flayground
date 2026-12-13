@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import StudioHeader from "../../_components/StudioHeader";
+import AppHeader from "../../_components/AppHeader";
 import { useEventStream } from "../../_components/useEventStream";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
@@ -741,7 +741,7 @@ export default function VideoStudioPage() {
 
   return (
     <div className="relative flex-1 flex flex-col">
-      <StudioHeader active="video" />
+      <AppHeader active="video" />
       <input
         ref={fileInputRef}
         type="file"

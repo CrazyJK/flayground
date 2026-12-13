@@ -1,0 +1,679 @@
+"""지시형 사진 편집 — 사진과 지시문을 받아 편집 모델이 그 지시대로 새 사진을 그린다.
+
+무엇을: 지시형 편집 모델은 확산 모델(잡음에서 시작해 여러 단계에 걸쳐 그림을 다듬어 가는 생성
+모델)의 한 갈래로, 원본 사진을 참고 그림으로 함께 넣어 "배경을 바다로 바꿔 줘" 같은 지시를 따른다.
+모델은 세 조각이다 — 그림을 그리는 본체, 지시문을 숫자로 바꾸는 텍스트 인코더, 그림과 본체가
+다루는 압축 표현(latent) 사이를 오가는 VAE.
+
+어떻게: 모델은 ComfyUI(이런 모델을 노드 그래프로 실행하는 별도 프로그램)가 돌린다. 여기서는
+모델 계열마다 노드 그래프를 만들어 넘기고 진행 상황을 받아 온다. 편집 모델 하나가 GPU 메모리를
+거의 다 쓴다. ComfyUI 는 첫 편집 때 띄우고 편집이 끝나도 켜 둔다 — 이어지는 편집은 기동을 건너뛰고,
+같은 모델이면 적재도 건너뛴다(모델을 바꾸면 ComfyUI 가 앞 모델을 내리고 새 모델을 올린다). 그 대신
+켜져 있는 동안 GPU 메모리를 쥐고 있으므로 stop_engine 으로 끌 수 있게 한다(화면의 끄기 버튼, 다른 GPU
+잡이 시작될 때, 서버가 뜨고 내려갈 때). 편집이 실패하거나 도중에 그만두면 프로그램을 꺼서 끝낸다 —
+다음 편집이 새로 띄운다.
+
+결과는 저장 폴더(photo.edit.save_dir)에 PNG 로 자동 저장한다 — 화면은 내려받지 않고 그 파일을 쓴다.
+
+설정: config.yaml 의 photo.edit (ComfyUI 위치·포트, 저장 폴더, 고를 수 있는 모델과 모델별 파일·단계 수).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import random
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psutil
+from PIL import Image, ImageOps
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from packages.settings import load_config, repo_path
+
+log = logging.getLogger(__name__)
+
+MAX_PROMPT = 2000  # 지시문 글자 수 상한
+# 본체·텍스트 인코더·VAE·LoRA 파일이 놓이는 ComfyUI models 아래 폴더 — 모델 설정의 키 -> 폴더
+_FOLDERS = {
+    "unet": "diffusion_models",
+    "clip": "text_encoders",
+    "clip2": "text_encoders",
+    "vae": "vae",
+    "lora": "loras",
+}
+# 진행 단계 이름 — 그래프의 노드가 실행되기 시작할 때 그 노드에 붙여 둔 단계를 화면에 알린다
+_ENGINE, _LOAD, _READ, _DRAW, _FINISH = (
+    "편집 엔진 켜는 중",
+    "모델 올리는 중",
+    "지시문 읽는 중",
+    "그리는 중",
+    "마무리 중",
+)
+_PING_SEC = 10  # 이 시간 동안 소식이 없으면 연결 유지용 이벤트를 낸다
+# 요청마다 바꿀 수 있는 값 — 이름 -> (최솟값, 최댓값, 화면 입력 간격)
+#   steps: 그리는 단계 수 / cfg: 지시문 쪽으로 끌어당기는 세기(1 보다 크면 단계마다 두 번 계산)
+#   guidance: 지시문을 따르는 강도 / megapixels: 편집 크기(백만 화소 — 클수록 GPU 메모리를 더 쓴다)
+_TUNABLE: dict[str, tuple[float, float, float]] = {
+    "steps": (1, 100, 1),
+    "cfg": (1.0, 10.0, 0.1),
+    "guidance": (0.0, 10.0, 0.1),
+    "megapixels": (0.25, 1.5, 0.05),
+}
+# 계열별 guidance 기본값(공식 워크플로 값) — 이 계열들만 그래프에 guidance 가 있다
+_GUIDANCE = {"kontext": 2.5, "longcat": 4.5}
+
+_running = False  # 편집은 한 번에 하나만(GPU 메모리)
+_engine: subprocess.Popen | None = (
+    None  # 켜 둔 ComfyUI — 편집이 끝나도 끄지 않고 다음 편집에 다시 쓴다
+)
+_engine_log: Any = None  # 그 ComfyUI 의 실행 기록 파일(comfy.log)
+
+
+class EditError(Exception):
+    """편집을 할 수 없음 — 사용자에게 그대로 보여 줄 메시지를 담는다."""
+
+
+def edit_config() -> dict[str, Any]:
+    """지시형 편집 설정(`photo.edit`)."""
+    return load_config()["photo"]["edit"]
+
+
+def running() -> bool:
+    """편집이 돌고 있는지 — GPU 를 쓰는 다른 요청이 이 동안 기다리게 하는 데 쓴다."""
+    return _running
+
+
+def engine_on() -> bool:
+    """편집 엔진(ComfyUI)이 켜져 있는지 — 켜져 있으면 GPU 메모리를 쥐고 있다."""
+    return _engine is not None and _engine.poll() is None
+
+
+def _kill_engine() -> None:
+    """켜 둔 편집 엔진을 끄고, 편집 포트에 남은 프로그램(서버가 도중에 죽어 남은 엔진)도 정리한다."""
+    global _engine, _engine_log
+    if _engine is not None and _engine.poll() is None:
+        _engine.kill()
+        _engine.wait()
+    _engine = None
+    if _engine_log is not None:
+        _engine_log.close()
+        _engine_log = None
+    _kill_port(int(edit_config()["comfy_port"]))
+
+
+def stop_engine() -> None:
+    """편집 엔진을 꺼서 GPU 메모리를 돌려준다. 꺼져 있으면 아무 일도 하지 않는다.
+
+    Raises:
+        EditError: 편집이 돌고 있을 때(먼저 그 편집을 그만둬야 한다).
+    """
+    if _running:
+        raise EditError("편집이 도는 중에는 엔진을 끌 수 없습니다 — 먼저 중지하세요")
+    _kill_engine()
+
+
+def save_dir() -> Path:
+    """결과를 자동 저장하는 폴더(`photo.edit.save_dir`)의 절대 경로."""
+    return repo_path(edit_config()["save_dir"])
+
+
+def save_result(png: bytes, source: str, model: str) -> str:
+    """편집 결과를 저장 폴더에 쓴다.
+
+    파일 이름은 `모델이름-원본이름-날짜_시간.png`(날짜_시간 = 만든 때, YYYYMMDD_HHMMSS). 같은 사진으로
+    여러 번 돌려도 만든 때가 달라 덮어쓰지 않고, 같은 초에 또 저장하면 끝에 `-2`, `-3` … 을 붙인다.
+
+    Args:
+        png: 결과 PNG 파일 내용.
+        source: 원본 사진 파일 이름(확장자·폴더는 떼고 쓴다).
+        model: 모델 이름(photo.edit.models 의 키).
+
+    Returns:
+        저장한 파일 이름(폴더 없이).
+    """
+    folder = save_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    # 원본 이름에서 파일 이름에 못 쓰는 글자를 바꾼다
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem).strip(" .")[:120] or "photo"
+    base = f"{model}-{stem}-{datetime.now():%Y%m%d_%H%M%S}"
+    name, n = f"{base}.png", 1
+    while (folder / name).exists():  # 같은 초에 이미 저장한 것이 있다
+        n += 1
+        name = f"{base}-{n}.png"
+    (folder / name).write_bytes(png)
+    return name
+
+
+def delete_result(name: str) -> None:
+    """저장 폴더의 결과 파일 하나를 지운다(되돌릴 수 없다).
+
+    Args:
+        name: 지울 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
+
+    Raises:
+        EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
+    """
+    if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.png', name):
+        raise EditError("지울 수 없는 파일 이름입니다")
+    path = save_dir() / name
+    if not path.is_file():
+        raise EditError("그런 결과 파일이 없습니다")
+    path.unlink()
+
+
+def prompts_file() -> Path:
+    """저장한 지시문 목록 파일(`photo.edit.prompts_file`)의 절대 경로."""
+    return repo_path(edit_config()["prompts_file"])
+
+
+def load_prompts() -> list[dict[str, str]]:
+    """제목을 붙여 저장한 지시문 목록을 읽는다.
+
+    Returns:
+        `{title, change, keep}` 목록(저장한 순서). 파일이 없으면 빈 목록.
+    """
+    path = prompts_file()
+    if not path.is_file():
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_prompts(prompts: list[dict[str, str]]) -> None:
+    """저장한 지시문 목록을 통째로 바꿔 쓴다.
+
+    Args:
+        prompts: `{title, change, keep}` 목록 — 화면이 더하고 고치고 뺀 결과 전체.
+    """
+    path = prompts_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(prompts, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def tunables(model: dict[str, Any]) -> dict[str, float]:
+    """이 모델에서 요청마다 바꿀 수 있는 값과 그 기본값 — 계열의 그래프에 실제로 쓰이는 것만 든다.
+
+    Args:
+        model: 모델 설정(photo.edit.models 의 한 항목).
+
+    Returns:
+        {값 이름: 기본값}. steps 는 모든 계열, cfg 는 longcat(나머지는 1 로 고정된 압축 학습 모델),
+        guidance 는 kontext·longcat, megapixels 는 flux2·longcat(나머지는 모델이 크기를 정한다).
+    """
+    family = model["family"]
+    out: dict[str, float] = {"steps": int(model["steps"])}
+    if family == "longcat":
+        out["cfg"] = float(model.get("cfg", 1.0))
+    if family in _GUIDANCE:
+        out["guidance"] = float(model.get("guidance", _GUIDANCE[family]))
+    if family in ("flux2", "longcat"):
+        out["megapixels"] = float(edit_config()["megapixels"])
+    return out
+
+
+def apply_options(
+    model: dict[str, Any], options: dict[str, float] | None
+) -> tuple[dict[str, Any], float]:
+    """요청이 준 값으로 모델 설정을 덮어쓴다.
+
+    Args:
+        model: 모델 설정(photo.edit.models 의 한 항목).
+        options: 바꿀 값 {값 이름: 값} — tunables() 가 내놓는 이름만 받는다. None 이면 설정 그대로.
+
+    Returns:
+        (값을 덮어쓴 모델 설정, 편집 크기(백만 화소)).
+
+    Raises:
+        EditError: 이 모델에서 바꿀 수 없는 값이거나 범위를 벗어났을 때.
+    """
+    allowed = tunables(model)
+    merged = dict(model)
+    megapixels = float(edit_config()["megapixels"])
+    for key, value in (options or {}).items():
+        if key not in allowed:
+            raise EditError(f"이 모델에서는 {key} 값을 바꿀 수 없습니다")
+        low, high, _ = _TUNABLE[key]
+        if not low <= value <= high:
+            raise EditError(f"{key} 값은 {low:g}~{high:g} 사이여야 합니다")
+        if key == "megapixels":
+            megapixels = float(value)
+        else:
+            merged[key] = int(value) if key == "steps" else float(value)
+    return merged, megapixels
+
+
+def list_models() -> list[dict[str, Any]]:
+    """고를 수 있는 편집 모델 목록.
+
+    Returns:
+        [{name, label, note, ready, params}] — ready 는 그 모델의 파일이 ComfyUI 모델 폴더에 모두
+        있는지, params 는 요청마다 바꿀 수 있는 값 [{name, value(기본값), min, max, step}].
+    """
+    cfg = edit_config()
+    root = Path(cfg["comfy_dir"]) / "ComfyUI" / "models"
+    return [
+        {
+            "name": name,
+            "label": m["label"],
+            "note": m.get("note", ""),
+            "ready": all(
+                (root / folder / m[key]).is_file() for key, folder in _FOLDERS.items() if key in m
+            ),
+            "params": [
+                {"name": key, "value": value, "min": low, "max": high, "step": step}
+                for key, value in tunables(m).items()
+                for low, high, step in [_TUNABLE[key]]
+            ],
+        }
+        for name, m in cfg["models"].items()
+    ]
+
+
+def build_graph(
+    model: dict[str, Any], image: str, prompt: str, seed: int, megapixels: float
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """편집 한 건을 돌릴 ComfyUI 노드 그래프를 만든다.
+
+    계열(family)마다 ComfyUI 가 함께 배포하는 공식 편집 워크플로의 구성과 값을 따른다.
+    네 계열 모두 원본 사진을 참고 그림(reference latent)으로 넣고 지시문으로 새 그림을 그린다.
+
+    Args:
+        model: 모델 설정(photo.edit.models 의 한 항목) — family, unet, clip, vae, steps 와
+            계열에 따라 clip2(두 번째 텍스트 인코더), lora, cfg, guidance, weight_dtype.
+        image: ComfyUI 입력 폴더에 둔 원본 사진 파일 이름.
+        prompt: 지시문.
+        seed: 잡음 시드 — 같은 시드면 같은 결과가 나온다.
+        megapixels: 편집할 크기(백만 화소). 원본을 이 넓이로 맞춰 넣고 결과도 그 크기로 나온다.
+
+    Returns:
+        (그래프 {노드 id: {class_type, inputs}}, {노드 id: 진행 단계 이름}).
+    """
+    nodes: dict[str, dict[str, Any]] = {}
+    stages: dict[str, str] = {}
+
+    def add(class_type: str, stage: str, **inputs: Any) -> list[Any]:
+        """노드를 더하고 그 첫 출력을 가리키는 연결 [노드 id, 0] 을 돌려준다."""
+        node_id = str(len(nodes) + 1)
+        nodes[node_id] = {"class_type": class_type, "inputs": inputs}
+        stages[node_id] = stage
+        return [node_id, 0]
+
+    family, steps, cfg = model["family"], int(model["steps"]), float(model.get("cfg", 1.0))
+    if family not in ("flux2", "kontext", "qwen", "longcat"):
+        raise EditError(f"알 수 없는 모델 계열입니다: {family}")
+
+    # 모델 적재 — GGUF(양자화 파일)는 전용 노드로 읽는다
+    if model["unet"].endswith(".gguf"):
+        net = add("UnetLoaderGGUF", _LOAD, unet_name=model["unet"])
+    else:
+        dtype = model.get("weight_dtype", "default")
+        net = add("UNETLoader", _LOAD, unet_name=model["unet"], weight_dtype=dtype)
+    vae = add("VAELoader", _LOAD, vae_name=model["vae"])
+    if family == "kontext":
+        clip = add(
+            "DualCLIPLoader",
+            _LOAD,
+            clip_name1=model["clip"],
+            clip_name2=model["clip2"],
+            type="flux",
+        )
+    else:
+        clip_type = {"flux2": "flux2", "qwen": "qwen_image", "longcat": "longcat_image"}[family]
+        clip = add("CLIPLoader", _LOAD, clip_name=model["clip"], type=clip_type)
+
+    # 원본 사진 — 모델이 다루는 크기로 맞춘다
+    photo = add("LoadImage", _LOAD, image=image)
+    if family in ("kontext", "qwen"):
+        photo = add("FluxKontextImageScale", _LOAD, image=photo)
+    else:
+        photo = add(
+            "ImageScaleToTotalPixels",
+            _LOAD,
+            image=photo,
+            upscale_method="lanczos",
+            megapixels=megapixels,
+            resolution_steps=16,
+        )
+    latent = add("VAEEncode", _READ, pixels=photo, vae=vae)
+
+    if family == "flux2":
+        text = add("CLIPTextEncode", _READ, text=prompt, clip=clip)
+        empty = add("ConditioningZeroOut", _READ, conditioning=text)
+        positive = add("ReferenceLatent", _READ, conditioning=text, latent=latent)
+        negative = add("ReferenceLatent", _READ, conditioning=empty, latent=latent)
+        width = add("GetImageSize", _READ, image=photo)
+        height = [width[0], 1]
+        out = add(
+            "SamplerCustomAdvanced",
+            _DRAW,
+            noise=add("RandomNoise", _READ, noise_seed=seed),
+            guider=add(
+                "CFGGuider", _READ, model=net, positive=positive, negative=negative, cfg=cfg
+            ),
+            sampler=add("KSamplerSelect", _READ, sampler_name="euler"),
+            sigmas=add("Flux2Scheduler", _READ, steps=steps, width=width, height=height),
+            latent_image=add(
+                "EmptyFlux2LatentImage", _READ, width=width, height=height, batch_size=1
+            ),
+        )
+    else:
+        if family == "kontext":
+            text = add("CLIPTextEncode", _READ, text=prompt, clip=clip)
+            positive = add("ReferenceLatent", _READ, conditioning=text, latent=latent)
+            positive = add(
+                "FluxGuidance",
+                _READ,
+                conditioning=positive,
+                guidance=model.get("guidance", _GUIDANCE[family]),
+            )
+            negative = add("ConditioningZeroOut", _READ, conditioning=text)
+        elif family == "qwen":
+            net = add("ModelSamplingAuraFlow", _LOAD, model=net, shift=3.1)
+            net = add("CFGNorm", _LOAD, model=net, strength=1.0)
+            if model.get("lora"):
+                # 단계 수를 줄여 주는 LoRA(본체에 덧붙이는 작은 보정 가중치)
+                net = add(
+                    "LoraLoaderModelOnly",
+                    _LOAD,
+                    model=net,
+                    lora_name=model["lora"],
+                    strength_model=1.0,
+                )
+            method = "index_timestep_zero"
+            positive, negative = (
+                add(
+                    "FluxKontextMultiReferenceLatentMethod",
+                    _READ,
+                    conditioning=add(
+                        "TextEncodeQwenImageEditPlus",
+                        _READ,
+                        clip=clip,
+                        vae=vae,
+                        image1=photo,
+                        prompt=p,
+                    ),
+                    reference_latents_method=method,
+                )
+                for p in (prompt, "")
+            )
+        else:  # longcat
+            positive, negative = (
+                add(
+                    "FluxKontextMultiReferenceLatentMethod",
+                    _READ,
+                    conditioning=add(
+                        "FluxGuidance",
+                        _READ,
+                        conditioning=add(
+                            "TextEncodeQwenImageEdit",
+                            _READ,
+                            clip=clip,
+                            vae=vae,
+                            image=photo,
+                            prompt=p,
+                        ),
+                        guidance=model.get("guidance", _GUIDANCE[family]),
+                    ),
+                    reference_latents_method="index",
+                )
+                for p in (prompt, "")
+            )
+        out = add(
+            "KSampler",
+            _DRAW,
+            model=net,
+            seed=seed,
+            steps=steps,
+            cfg=cfg,
+            sampler_name="euler",
+            scheduler="simple",
+            positive=positive,
+            negative=negative,
+            latent_image=latent,
+            denoise=1.0,
+        )
+
+    add(
+        "SaveImage",
+        _FINISH,
+        images=add("VAEDecode", _FINISH, samples=out, vae=vae),
+        filename_prefix="edit",
+    )
+    return nodes, stages
+
+
+def _kill_port(port: int) -> None:
+    """편집 전용 포트를 쥐고 있는 프로그램을 끝낸다 — API 가 도중에 죽어 남은 ComfyUI 정리."""
+    for conn in psutil.net_connections("tcp"):
+        if (
+            conn.laddr
+            and conn.laddr.port == port
+            and conn.status == psutil.CONN_LISTEN
+            and conn.pid
+        ):
+            log.warning("killing leftover process %s on edit port %s", conn.pid, port)
+            try:
+                psutil.Process(conn.pid).kill()
+            except psutil.Error:
+                pass
+
+
+async def edit(
+    data: bytes,
+    prompt: str,
+    name: str,
+    seed: int | None = None,
+    options: dict[str, float] | None = None,
+    source_name: str = "photo",
+) -> AsyncGenerator[dict[str, Any], None]:
+    """사진 한 장을 지시문대로 편집하며 진행 이벤트를 차례로 낸다.
+
+    ComfyUI 가 꺼져 있으면 띄우고 -> 그래프를 넘기고 -> 진행을 받아 전하고 -> 결과를 읽는다.
+    끝까지 가면 ComfyUI 는 켜 둔다(다음 편집이 다시 쓴다). 실패하거나 이 제너레이터가 도중에
+    닫히면(요청 취소) 그 자리에서 ComfyUI 를 꺼 편집을 그만둔다.
+
+    Args:
+        data: 원본 사진 파일 내용(브라우저가 올린 그대로 — PNG·JPEG·WebP 등).
+        prompt: 지시문.
+        name: 모델 이름(photo.edit.models 의 키).
+        seed: 잡음 시드. None 이면 무작위.
+        options: 이번 요청에서만 바꿀 값(steps·cfg·guidance·megapixels — apply_options 참고).
+        source_name: 원본 사진 파일 이름 — 결과를 저장할 파일 이름의 앞부분이 된다.
+
+    Yields:
+        {"type": "stage", "label": 단계 이름} — 단계가 바뀔 때
+        {"type": "progress", "value": 끝낸 단계 수, "max": 전체 단계 수} — 그리는 동안
+        {"type": "preview", "jpeg": 미리보기 JPEG bytes} — 그리는 단계마다(지금까지 예측한 모습, 작고 흐리다)
+        {"type": "ping"} — 한동안 소식이 없을 때(연결 유지용)
+        {"type": "done", "png": 결과 PNG bytes, "file": 저장한 파일 이름, "width", "height", "seed",
+         "seconds": 전체 시간, "stages": [[단계 이름, 초], ...]} — 끝났을 때(마지막 이벤트)
+
+    Raises:
+        EditError: 입력이 잘못됐거나, 이미 편집 중이거나, ComfyUI 가 뜨지 않았거나 실행에 실패했을 때.
+    """
+    global _running, _engine, _engine_log
+    cfg = edit_config()
+    model = cfg["models"].get(name)
+    if model is None:
+        raise EditError(f"모델은 {'·'.join(cfg['models'])} 중 하나여야 합니다")
+    model, megapixels = apply_options(model, options)
+    prompt = prompt.strip()
+    if not prompt or len(prompt) > MAX_PROMPT:
+        raise EditError(f"지시문은 1~{MAX_PROMPT}자여야 합니다")
+    try:
+        source = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+        raise EditError("사진을 읽지 못했습니다") from e
+    if _running:
+        raise EditError("다른 편집이 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
+    seed = random.randrange(2**48) if seed is None else seed
+
+    comfy = Path(cfg["comfy_dir"])
+    port = int(cfg["comfy_port"])
+    base = f"http://127.0.0.1:{port}"
+    work = repo_path(cfg["work_dir"])
+    graph, stages = build_graph(model, "source.png", prompt, seed, megapixels)
+    # 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않는다 — 저장 이름을 매번 달리해, 똑같은 요청을
+    # 되풀이해도 결과 파일이 새로 나오게 한다
+    for node in graph.values():
+        if node["class_type"] == "SaveImage":
+            node["inputs"]["filename_prefix"] = f"edit_{uuid.uuid4().hex[:8]}"
+
+    _running = True
+    keep = False  # 끝까지 갔을 때만 엔진을 켜 둔다
+    t0 = time.perf_counter()
+    # 단계 이름 -> 그 단계에 쓴 초. 노드 실행 순서에 따라 같은 단계에 여러 번 들어가므로 합친다
+    spent: dict[str, float] = {}
+    current: list[Any] = ["", t0]  # 지금 단계와 들어온 시각
+
+    def enter(label: str) -> dict[str, Any] | None:
+        """단계가 바뀌었으면 앞 단계의 시간을 더해 두고 알릴 이벤트를, 같은 단계면 None 을 돌려준다."""
+        now = time.perf_counter()
+        if current[0] == label:
+            return None
+        if current[0]:
+            spent[current[0]] = spent.get(current[0], 0.0) + now - current[1]
+        current[:] = [label, now]
+        return {"type": "stage", "label": label}
+
+    try:
+        # 작업 폴더 — 입력·출력을 ComfyUI 기본 폴더와 섞지 않는다
+        for sub in ("in", "out"):
+            shutil.rmtree(work / sub, ignore_errors=True)
+            (work / sub).mkdir(parents=True)
+        source.save(work / "in" / "source.png")
+
+        # ComfyUI 기동 — 켜 둔 것이 있으면 그대로 쓴다
+        starting = not engine_on()
+        if starting:
+            yield enter(_ENGINE)
+            await asyncio.to_thread(_kill_engine)
+            cmd = [comfy / "python_embeded" / "python.exe", "-s", comfy / "ComfyUI" / "main.py"]
+            cmd += ["--listen", "127.0.0.1", "--port", port, "--disable-auto-launch"]
+            cmd += ["--input-directory", work / "in", "--output-directory", work / "out"]
+            # 그리는 단계마다 미리보기를 받는다 — latent2rgb 는 잠재 표현(모델이 다루는 압축된 그림)에
+            # 행렬 하나를 곱해 색으로 바꿀 뿐이라 모델을 더 올리지 않고 시간도 거의 들지 않는다
+            cmd += ["--preview-method", "latent2rgb"]
+            _engine_log = (work / "comfy.log").open("wb")
+            _engine = subprocess.Popen(
+                [str(c) for c in cmd] + [str(a) for a in cfg.get("comfy_args") or []],
+                cwd=comfy,
+                stdin=subprocess.DEVNULL,
+                stdout=_engine_log,
+                stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        proc = _engine
+        async with httpx.AsyncClient(base_url=base, timeout=10.0) as http:
+            deadline = time.perf_counter() + float(cfg["start_timeout_sec"])
+            while starting:
+                if proc.poll() is not None:
+                    raise EditError("편집 엔진(ComfyUI)이 뜨지 못했습니다")
+                try:
+                    if (await http.get("/system_stats")).status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                if time.perf_counter() > deadline:
+                    raise EditError("편집 엔진(ComfyUI)이 제시간에 뜨지 않았습니다")
+                await asyncio.sleep(0.5)
+
+            # 그래프를 넘기고 진행을 받는다 — 진행 소식은 웹소켓으로, 이 연결의 id 앞으로만 온다
+            client_id = uuid.uuid4().hex
+            async with connect(
+                f"ws://127.0.0.1:{port}/ws?clientId={client_id}", max_size=None
+            ) as ws:
+                r = await http.post("/prompt", json={"prompt": graph, "client_id": client_id})
+                if r.status_code != 200:
+                    log.error("comfy rejected edit graph: %s", r.text[:2000])
+                    raise EditError(
+                        "편집 엔진이 실행 구성을 받아들이지 않았습니다(모델 파일·설정 확인)"
+                    )
+                prompt_id = r.json()["prompt_id"]
+                while True:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), _PING_SEC)
+                    except TimeoutError:
+                        if proc.poll() is not None:
+                            raise EditError(
+                                "편집 엔진이 도중에 꺼졌습니다(메모리 부족일 수 있습니다)"
+                            ) from None
+                        yield {"type": "ping"}
+                        continue
+                    if not isinstance(raw, str):
+                        # 바이너리 프레임 = 종류(4바이트) + 내용. 종류 1 은 미리보기: 형식(4바이트, 1=JPEG) + 그림
+                        if raw[:8] == b"\x00\x00\x00\x01\x00\x00\x00\x01":
+                            yield {"type": "preview", "jpeg": bytes(raw[8:])}
+                        continue
+                    msg = json.loads(raw)
+                    body = msg.get("data") or {}
+                    if body.get("prompt_id") != prompt_id:
+                        continue
+                    kind = msg.get("type")
+                    if kind == "executing" and body.get("node") in stages:
+                        ev = enter(stages[body["node"]])
+                        if ev:
+                            yield ev
+                    elif kind == "progress":
+                        yield {
+                            "type": "progress",
+                            "value": body.get("value"),
+                            "max": body.get("max"),
+                        }
+                    elif kind == "execution_error":
+                        log.error(
+                            "comfy edit failed: %s", json.dumps(body, ensure_ascii=False)[:2000]
+                        )
+                        reason = str(body.get("exception_message") or "").strip()[:300]
+                        raise EditError(
+                            f"편집에 실패했습니다: {reason}" if reason else "편집에 실패했습니다"
+                        )
+                    elif kind == "execution_interrupted":
+                        raise EditError("편집이 중단됐습니다")
+                    elif kind == "execution_success":
+                        break
+
+            # 결과 읽기
+            outputs = (await http.get(f"/history/{prompt_id}")).json()[prompt_id]["outputs"]
+            saved = [o["images"][0] for o in outputs.values() if o.get("images")][0]
+            png = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
+        with Image.open(io.BytesIO(png)) as result:
+            width, height = result.size
+        saved_as = save_result(png, source_name, name)
+        enter("")  # 마지막 단계를 닫는다
+        keep = True
+        yield {
+            "type": "done",
+            "png": png,
+            "file": saved_as,
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "seconds": round(time.perf_counter() - t0, 1),
+            "stages": [[label, round(sec, 1)] for label, sec in spent.items()],
+        }
+    except ConnectionClosed as e:
+        raise EditError("편집 엔진이 도중에 꺼졌습니다(메모리 부족일 수 있습니다)") from e
+    except (httpx.HTTPError, OSError, LookupError, ValueError) as e:
+        log.exception("photo edit failed: %s", e)
+        raise EditError(f"편집 엔진과 주고받다 실패했습니다: {e}") from e
+    finally:
+        if not keep:
+            _kill_engine()
+        # 원본·결과는 남기지 않는다(실행 기록 comfy.log 만 엔진을 다시 띄울 때까지 둔다)
+        shutil.rmtree(work / "in", ignore_errors=True)
+        shutil.rmtree(work / "out", ignore_errors=True)
+        _running = False

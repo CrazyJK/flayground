@@ -10,6 +10,7 @@ from packages.photo.edit import (
     EditError,
     apply_options,
     build_graph,
+    close_lines,
     delete_result,
     edit_config,
     engine_on,
@@ -241,6 +242,15 @@ def test_saved_prompts_round_trip(tmp_path, monkeypatch) -> None:
     save_prompts(prompts)
     assert load_prompts() == prompts
     assert "해변" in path.read_text(encoding="utf-8")
+
+
+def test_close_lines_ends_each_instruction_with_a_period() -> None:
+    """문장 부호 없이 끝나는 줄에만 마침표를 붙이고, 빈 줄·끝난 문장·이어지는 줄은 그대로 둔다."""
+    assert close_lines("Add a hat\nRemove the bag") == "Add a hat.\nRemove the bag."
+    assert close_lines("Add a hat. \n\nIs it red?") == "Add a hat.\n\nIs it red?"
+    assert close_lines("Keep the face,\nthe pose") == "Keep the face,\nthe pose."
+    assert close_lines('Write "SALE!"\nWrite "OPEN"') == 'Write "SALE!"\nWrite "OPEN".'
+    assert close_lines("") == ""
 
 
 def test_to_instruction_sends_rules_and_returns_trimmed_answer(monkeypatch) -> None:

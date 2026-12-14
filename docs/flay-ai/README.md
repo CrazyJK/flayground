@@ -69,7 +69,7 @@
   화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
   고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
   그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
-  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다, 합쳐 1~2000자) + 모델 이름 `model` +
+  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
   `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
   범위 밖이면 `error`) → SSE: `stage`(단계 이름 `label`) · `progress`(그리는 단계
   `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·

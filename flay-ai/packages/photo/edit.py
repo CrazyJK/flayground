@@ -53,6 +53,8 @@ from packages.settings import load_config, repo_path
 log = logging.getLogger(__name__)
 
 MAX_PROMPT = 2000  # 지시문 글자 수 상한
+# 줄이 이 글자로 끝나면 마침표를 붙이지 않는다 — 문장이 이미 끝났거나(. ! ?) 다음 줄로 이어진다(, : ;)
+_LINE_ENDS = ".!?,:;。！？"
 # 본체·텍스트 인코더·VAE·LoRA 파일이 놓이는 ComfyUI models 아래 폴더 — 모델 설정의 키 -> 폴더
 _FOLDERS = {
     "unet": "diffusion_models",
@@ -679,6 +681,27 @@ def _kill_port(port: int) -> None:
                 pass
 
 
+def close_lines(text: str) -> str:
+    """지시문의 줄마다 문장이 끝나게 마침표를 붙인다.
+
+    줄바꿈만으로 지시를 나누면 모델이 앞뒤 줄을 한 문장으로 이어 읽을 수 있고, 바꿀 것의 마지막 줄은
+    지킬 것과 공백 한 칸으로 붙는다 — 줄 끝을 마침표로 닫아 지시 하나하나가 따로 읽히게 한다.
+
+    Args:
+        text: 지시문(여러 줄일 수 있다).
+
+    Returns:
+        문장 부호 없이 끝나는 줄에 마침표를 붙인 지시문. 빈 줄과 이미 문장 부호(. ! ? , : ;)로 끝나는
+        줄은 그대로다 — 닫는 따옴표·괄호 앞의 부호도 본다.
+    """
+    lines = []
+    for line in text.splitlines():
+        line = line.rstrip()
+        tail = line.rstrip("\"')]”’")
+        lines.append(line + "." if tail and tail[-1] not in _LINE_ENDS else line)
+    return "\n".join(lines)
+
+
 async def edit(
     data: bytes,
     prompt: str,
@@ -701,7 +724,8 @@ async def edit(
         seed: 잡음 시드. None 이면 무작위.
         options: 이번 요청에서만 바꿀 값(steps·cfg·guidance·megapixels — apply_options 참고).
         source_name: 원본 사진 파일 이름 — 결과를 저장할 파일 이름의 앞부분이 된다.
-        keep: 지시문 중 지킬 것(비워도 된다) — 바꿀 것 뒤에 붙여 모델에 넘긴다. 만든 정보에는 둘을 따로 적는다.
+        keep: 지시문 중 지킬 것(비워도 된다) — 바꿀 것 뒤에 붙여 모델에 넘긴다. 넘길 때는 줄마다 마침표로
+            닫고(close_lines), 만든 정보에는 둘을 받은 그대로 따로 적는다.
 
     Yields:
         {"type": "stage", "label": 단계 이름} — 단계가 바뀔 때
@@ -729,7 +753,7 @@ async def edit(
         )
     # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
     change, keep = prompt.strip(), keep.strip()
-    prompt = " ".join(filter(None, [change, keep]))
+    prompt = " ".join(close_lines(t) for t in (change, keep) if t)
     if not change or len(prompt) > MAX_PROMPT:
         raise EditError(f"지시문은 바꿀 것과 지킬 것을 합쳐 1~{MAX_PROMPT}자여야 합니다")
     try:

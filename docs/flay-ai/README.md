@@ -81,7 +81,7 @@
   개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를
   붙일 수 있다 — `GET /api/photo/edit/models` 가 LoRA 를 넣는 폴더 `lora_dir` 와 거기 있는 파일 `lora_files`(ComfyUI `models/loras` 의 `.safetensors`,
   하위 폴더 포함 — `[{name, note, models, strength}]`: `photo.edit.loras` 에 파일 이름별로 적어 둔 용도 `note`, 쓸 수 있는
-  모델 이름 `models`(없으면 null = 가리지 않음), 붙일 때의 세기 `strength`(없으면 1). 내려받을 LoRA 목록은
+  모델 이름 `models`(없으면 null = 가리지 않음, 빈 목록이면 어느 모델에도 나오지 않음), 붙일 때의 세기 `strength`(없으면 1). 내려받을 LoRA 목록은
   [`edit-loras.md`](edit-loras.md))와 세기 범위 `lora_strength`(`[최소, 최대, 간격]`), 모델별 `lora`(설정에 고정된 파일)·`loras`(붙인 것
   `[{name, strength}]`)를 함께 주고, `PUT /api/photo/edit/loras/{model}`(`{loras: [{name, strength}]}` — 목록 전체, 빈
   목록이면 모두 뗀다, 10개까지, 없는 모델·파일이나 범위 밖 세기는 400)로 바꾼다. 목록은 `photo.edit.loras_file`(JSON)에

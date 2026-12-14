@@ -35,36 +35,38 @@
 
 ### Qwen-Image-Edit 2511 — `models: [qwen, qwen8, qwen_q3]`
 
-4단계·8단계 Lightning LoRA 는 모델 설정(`lora`)에 이미 고정돼 있다 — 다시 받거나 붙이지 않는다.
+4단계·8단계 Lightning LoRA 는 모델 설정(`lora`)에 이미 고정돼 있다 — 다시 받거나 붙이지 않는다. `photo.edit.loras` 에
+`models: []` 로 적혀 있어 추가 목록에도 나오지 않는다.
 
 | 저장 이름 | 용도 | 출처 | 참고 |
 | --- | --- | --- | --- |
-| `qwen/multiple-angles.safetensors` | 카메라 각도 바꾸기 | <https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA> | 권장 세기 0.8~1.0. 각도를 가리키는 정해진 문구가 있다 — `note` 에 적는다 |
+| `qwen/multiple-angles.safetensors` | 카메라 각도 바꾸기 | <https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA> | 권장 세기 0.8~1.0. 지시문은 `<sks> 방향 높이 거리` 꼴 — `note` 에 적혀 있다 |
 | `qwen/systms-action.safetensors` | 피사체를 액션 피규어·장난감처럼 | <https://huggingface.co/systms/SYSTMS-ACTION-LoRA-Qwen-Image-Edit-2511> | 월 다운로드 7,264 |
-| `qwen/icedit.safetensors` | 지시문을 더 정확히 따르게 보강 | <https://civitai.com/models/2257887/qwen-image-edit-2511-icedit-lora> | 다운로드 1.2k |
-| `qwen/photo-to-anime.safetensors` | 실사를 애니풍으로 | <https://huggingface.co/spaces/prithivMLmods/Qwen-Image-Edit-2511-LoRAs-Fast> | 이 Space 의 `app.py` 가 어댑터별 저장소·파일 이름을 적어 둔다 — 거기서 찾아 받는다 |
-| `qwen/anime-v2.safetensors` | 실사를 애니풍으로(V2) | 같은 Space | |
-| `qwen/manga-tone.safetensors` | 흑백 만화 톤으로 | 같은 Space | |
-| `qwen/anything2real.safetensors` | 그림·애니를 실사로 | 같은 Space | |
-| `qwen/upscaler.safetensors` | 흐린 사진을 선명하게 | 같은 Space | |
-| `qwen/object-remover.safetensors` | 지시한 물체 지우기 | <https://huggingface.co/tori29umai/QwenImageEdit2511_LoRA> | 저장소에 여러 LoRA 가 있다 — 물체 지우기용만 받는다 |
+| `qwen/icedit.safetensors` | 예시 사진 한 쌍의 변화를 다른 사진에 적용 | <https://civitai.com/models/2257887/qwen-image-edit-2511-icedit-lora> | 받지 않는다 — 사진 3장(전·후 예시와 대상)을 넣어야 하고, Civitai 로그인이 필요하다 |
+| `qwen/photo-to-anime.safetensors` | 실사를 애니풍으로 | <https://huggingface.co/autoweeb/Qwen-Image-Edit-2509-Photo-to-Anime> | 받지 않는다 — Qwen-Image-Edit 2509 용 |
+| `qwen/anime-v2.safetensors` | 실사를 애니풍으로(V2) | <https://huggingface.co/prithivMLmods/Qwen-Image-Edit-2511-Anime> | |
+| `qwen/manga-tone.safetensors` | 흑백 만화 톤으로 | <https://huggingface.co/nappa114514/Qwen-Image-Edit-2509-Manga-Tone> | 받지 않는다 — Qwen-Image-Edit 2509 용 |
+| `qwen/anything2real.safetensors` | 그림·애니를 실사로 | <https://huggingface.co/lrzjason/Anything2Real_2601> | `anything2real_2601_A_final_patched.safetensors`(2601 A). `f2k_` 로 시작하는 파일은 FLUX.2 klein 용이라 받지 않는다 |
+| `qwen/upscaler.safetensors` | 흐린 사진을 선명하게 | <https://huggingface.co/starsfriday/Qwen-Image-Edit-2511-Upscale2K> | |
+| `qwen/object-remover.safetensors` | 지시한 물체 지우기 | <https://huggingface.co/tori29umai/QwenImageEdit2511_LoRA> | `Qwen-Image-Edit-2511-Object-Remover_dim1.safetensors` 만 받는다. `QIE2511_ObjectRemove_V3` 은 지울 곳을 사진에 칠해 두어야 해 받지 않는다 |
 
-같은 Space 의 Light-Migration · Any-Pose · Style-Transfer 는 참고 사진이 한 장 더 필요하다. 지시 편집은 사진 한 장만
+애니·실사·선명하게 LoRA 의 저장소는 <https://huggingface.co/spaces/prithivMLmods/Qwen-Image-Edit-2511-LoRAs-Fast> 의 `app.py` 가
+적어 둔 것이다. 그 Space 의 Light-Migration · Any-Pose · Style-Transfer 는 참고 사진이 한 장 더 필요하다. 지시 편집은 사진 한 장만
 받으므로 받지 않는다.
 
 ### FLUX.1 Kontext dev — `models: [kontext]`
 
 | 저장 이름 | 용도 | 출처 | 참고 |
 | --- | --- | --- | --- |
-| `kontext/zoom-out.safetensors` | 화면을 넓혀 주변을 그려 넣기 | <https://civitai.com/models/1800528/flux-kontext-zoom-out-lora> | 다운로드 약 48,000 |
-| `kontext/overlay.safetensors` | 사진 위에 글자·그래픽 얹기 | <https://huggingface.co/ilkerzgi/Overlay-Kontext-Dev-LoRA> | 좋아요 211 |
-| `kontext/relighting-v3.safetensors` | 조명 바꾸기 | <https://huggingface.co/kontext-community/relighting-kontext-dev-lora-v3> | |
+| `kontext/zoom-out.safetensors` | 화면을 넓혀 주변을 그려 넣기 | <https://civitai.com/models/1800528/flux-kontext-zoom-out-lora> | 다운로드 약 48,000. Civitai 로그인이 필요하다 |
+| `kontext/overlay.safetensors` | 사진 위에 글자·그래픽 얹기 | <https://huggingface.co/ilkerzgi/Overlay-Kontext-Dev-LoRA> | 좋아요 211. 이름이 `_comfy_converted` 로 끝나는 파일 |
+| `kontext/relighting-v3.safetensors` | 조명 바꾸기 | <https://huggingface.co/kontext-community/relighting-kontext-dev-lora-v3> | 키 이름이 `base_model.model.` 로 시작해 ComfyUI 가 읽지 못한다 — `diffusion_model.` 로 바꿔 저장한다 |
 | `kontext/make-person-real.safetensors` | 그림 속 인물을 실사로 | <https://huggingface.co/fofr/kontext-make-person-real> | |
 | `kontext/big-head.safetensors` | 머리를 크게(캐리커처) | <https://huggingface.co/ostris/kontext_big_head_lora> | |
 | `kontext/image-upscale.safetensors` | 흐린 사진을 선명하게 | <https://huggingface.co/strangerzonehf/Flux-Kontext-Ultimate-LoRA> | 묶음 저장소 — Kontext-Image-Upscale 만 이 이름으로. 나머지는 아래 묶음 규칙 |
 | `kontext/anime.safetensors` | 애니풍으로 | <https://civitai.com/models/1773436/anime-kontext-dev-lora> | |
 | `kontext/cubist.safetensors` | 입체파 그림풍으로 | <https://civitai.com/models/1753075/cubist-kontext-dev-lora> | |
-| `kontext/extract-clothes.safetensors` | 입은 옷만 뽑아내기 | <https://huggingface.co/ovi054/extract-clothes-kontext-dev-lora> | |
+| `kontext/extract-clothes.safetensors` | 입은 옷만 뽑아내기 | <https://huggingface.co/ovi054/extract-clothes-kontext-dev-lora> | relighting-v3 와 같은 키 이름 — 같은 방법으로 바꿔 저장한다 |
 | 묶음: `kontext/style-<이름>.safetensors` | 화풍 바꾸기 20여 종 | <https://huggingface.co/Owen777/Kontext-Style-Loras> | 파일마다 `style-ghibli` 처럼 소문자·하이픈 이름으로 저장하고 `photo.edit.loras` 에 항목을 더한다 |
 | 묶음: `kontext/ultimate-<이름>.safetensors` | 위 Ultimate 저장소의 나머지 | <https://huggingface.co/strangerzonehf/Flux-Kontext-Ultimate-LoRA> | 같은 방식으로 항목을 더한다 |
 
@@ -74,10 +76,10 @@ Kontext 는 영어 지시문만 따른다 — 트리거 문구도 영어 그대�
 
 | 저장 이름 | `models` | 용도 | 출처 | 참고 |
 | --- | --- | --- | --- | --- |
-| `klein9/consistency.safetensors` | `[klein9]` | 원본을 더 잘 지키게 | <https://huggingface.co/dx8152/Flux2-Klein-9B-Consistency> | 트리거 문구 없음. V2 가 있으면 V2 |
-| `klein9/consistence-edit.safetensors` | `[klein9]` | 원본 일관성 유지 | <https://civitai.com/models/1939453/consistence-edit-lora> | 9B 판을 받는다. 권장 세기 0.45~0.5 |
-| `klein4/consistence-edit.safetensors` | `[klein4]` | 원본 일관성 유지 | 같은 페이지 | 4B 판을 받는다. 권장 세기 0.5~0.7 |
-| `klein4/ugly-kontext.safetensors` | `[klein4]` | 일부러 못생긴 그림풍으로(학습 예제) | <https://huggingface.co/stephenbtl/ugly-kontext-klein-4b-lora> | |
+| `klein9/consistency.safetensors` | `[klein9]` | 원본을 더 잘 지키게 | <https://huggingface.co/dx8152/Flux2-Klein-9B-Consistency> | 트리거 문구 없음. `Flux2-Klein-9B-consistency-V2.safetensors` |
+| `klein9/consistence-edit.safetensors` | `[klein9]` | 원본 일관성 유지 | <https://civitai.com/models/1939453/consistence-edit-lora> | 9B 판을 받는다. 권장 세기 0.45~0.5. Civitai 로그인이 필요하다 |
+| `klein4/consistence-edit.safetensors` | `[klein4]` | 원본 일관성 유지 | 같은 페이지 | 4B 판을 받는다. 권장 세기 0.5~0.7. Civitai 로그인이 필요하다 |
+| `klein4/ugly-kontext.safetensors` | `[klein4]` | 일부러 못생긴 그림풍으로(학습 예제) | <https://huggingface.co/stephenbtl/ugly-kontext-klein-4b-lora> | 맨 위의 최종 파일(`checkpoints/` 는 중간 저장분) |
 
 얼굴 바꾸기 LoRA(9B)는 얼굴 참고 사진을 따로 넣어야 해 받지 않는다.
 

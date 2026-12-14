@@ -15,6 +15,10 @@
 
 결과는 저장 폴더(photo.edit.save_dir)에 PNG 로 자동 저장한다 — 화면은 내려받지 않고 그 파일을 쓴다.
 
+모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일 — 화풍·인물·질감 같은 특정 성향을 더한다)를
+골라 붙일 수 있다. 붙일 수 있는 파일은 ComfyUI 의 models/loras 폴더에 있는 것이고, 모델별로 고른
+목록과 세기는 photo.edit.loras_file 에 적어 두어 그 모델로 편집할 때마다 적용한다.
+
 설정: config.yaml 의 photo.edit (ComfyUI 위치·포트, 저장 폴더, 고를 수 있는 모델과 모델별 파일·단계 수).
 """
 
@@ -74,6 +78,8 @@ _TUNABLE: dict[str, tuple[float, float, float]] = {
 }
 # 계열별 guidance 기본값(공식 워크플로 값) — 이 계열들만 그래프에 guidance 가 있다
 _GUIDANCE = {"kontext": 2.5, "longcat": 4.5}
+MAX_LORAS = 10  # 모델 하나에 붙일 수 있는 LoRA 수
+LORA_STRENGTH = (0.0, 2.0, 0.05)  # LoRA 세기 — (최솟값, 최댓값, 화면 입력 간격). 1 이 만든 그대로
 
 _running = False  # 편집은 한 번에 하나만(GPU 메모리)
 _engine: subprocess.Popen | None = (
@@ -203,6 +209,80 @@ def save_prompts(prompts: list[dict[str, str]]) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def loras_file() -> Path:
+    """모델별로 붙인 LoRA 목록 파일(`photo.edit.loras_file`)의 절대 경로."""
+    return repo_path(edit_config()["loras_file"])
+
+
+def lora_dir() -> Path:
+    """LoRA 파일을 두는 폴더 — ComfyUI 의 models/loras. 여기에 파일을 넣으면 붙일 수 있다."""
+    return Path(edit_config()["comfy_dir"]) / "ComfyUI" / "models" / _FOLDERS["lora"]
+
+
+def lora_files() -> list[str]:
+    """붙일 수 있는 LoRA 파일 — ComfyUI models/loras 폴더(하위 폴더 포함)의 .safetensors.
+
+    Returns:
+        loras 폴더 기준 상대 경로 목록(이름순). ComfyUI 가 LoRA 를 가리키는 이름과 같다.
+    """
+    root = lora_dir()
+    if not root.is_dir():
+        return []
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*.safetensors"))
+
+
+def load_loras() -> dict[str, list[dict[str, Any]]]:
+    """모델별로 붙인 LoRA 를 읽는다.
+
+    Returns:
+        {모델 이름: [{name(LoRA 파일), strength(세기)}, ...]}. 파일이 없으면 빈 dict.
+    """
+    path = loras_file()
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_loras(model: str, loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """모델 하나에 붙일 LoRA 목록을 통째로 바꿔 쓴다(빈 목록이면 모두 뗀다).
+
+    Args:
+        model: 모델 이름(photo.edit.models 의 키).
+        loras: `{name, strength}` 목록 — 적용 순서대로. name 은 lora_files() 에 있는 것만 받는다.
+
+    Returns:
+        저장한 목록.
+
+    Raises:
+        EditError: 없는 모델·없는 파일이거나, 같은 파일이 두 번 있거나, 수·세기가 범위를 벗어났을 때.
+    """
+    if model not in edit_config()["models"]:
+        raise EditError(f"그런 모델이 없습니다: {model}")
+    if len(loras) > MAX_LORAS:
+        raise EditError(f"LoRA 는 모델마다 {MAX_LORAS}개까지 붙일 수 있습니다")
+    files, low, high = lora_files(), LORA_STRENGTH[0], LORA_STRENGTH[1]
+    cleaned: list[dict[str, Any]] = []
+    for item in loras:
+        name, strength = str(item["name"]), float(item["strength"])
+        if name not in files:
+            raise EditError(f"LoRA 폴더에 없는 파일입니다: {name}")
+        if any(c["name"] == name for c in cleaned):
+            raise EditError(f"같은 LoRA 가 두 번 들어 있습니다: {name}")
+        if not low <= strength <= high:
+            raise EditError(f"LoRA 세기는 {low:g}~{high:g} 사이여야 합니다")
+        cleaned.append({"name": name, "strength": strength})
+    stored = load_loras()
+    if cleaned:
+        stored[model] = cleaned
+    else:
+        stored.pop(model, None)
+    path = loras_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(stored, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return cleaned
+
+
 def tunables(model: dict[str, Any]) -> dict[str, float]:
     """이 모델에서 요청마다 바꿀 수 있는 값과 그 기본값 — 계열의 그래프에 실제로 쓰이는 것만 든다.
 
@@ -259,10 +339,13 @@ def list_models() -> list[dict[str, Any]]:
     """고를 수 있는 편집 모델 목록.
 
     Returns:
-        [{name, label, note, ready, params}] — ready 는 그 모델의 파일이 ComfyUI 모델 폴더에 모두
-        있는지, params 는 요청마다 바꿀 수 있는 값 [{name, value(기본값), min, max, step}].
+        [{name, label, note, ready, params, lora, loras}] — ready 는 그 모델의 파일이 ComfyUI 모델
+        폴더에 모두 있는지, params 는 요청마다 바꿀 수 있는 값 [{name, value(기본값), min, max, step}],
+        lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열), loras 는 화면에서 붙인 LoRA
+        [{name, strength}].
     """
     cfg = edit_config()
+    added = load_loras()
     root = Path(cfg["comfy_dir"]) / "ComfyUI" / "models"
     return [
         {
@@ -277,6 +360,8 @@ def list_models() -> list[dict[str, Any]]:
                 for key, value in tunables(m).items()
                 for low, high, step in [_TUNABLE[key]]
             ],
+            "lora": m.get("lora", ""),
+            "loras": added.get(name, []),
         }
         for name, m in cfg["models"].items()
     ]
@@ -293,6 +378,7 @@ def build_graph(
     Args:
         model: 모델 설정(photo.edit.models 의 한 항목) — family, unet, clip, vae, steps 와
             계열에 따라 clip2(두 번째 텍스트 인코더), lora, cfg, guidance, weight_dtype.
+            loras 가 있으면([{name, strength}] — 화면에서 붙인 LoRA) 본체에 차례로 덧붙인다.
         image: ComfyUI 입력 폴더에 둔 원본 사진 파일 이름.
         prompt: 지시문.
         seed: 잡음 시드 — 같은 시드면 같은 결과가 나온다.
@@ -321,6 +407,15 @@ def build_graph(
     else:
         dtype = model.get("weight_dtype", "default")
         net = add("UNETLoader", _LOAD, unet_name=model["unet"], weight_dtype=dtype)
+    # 화면에서 붙인 LoRA — 본체의 가중치에 세기만큼 보정값을 더한다(텍스트 인코더는 건드리지 않는다)
+    for lora in model.get("loras") or []:
+        net = add(
+            "LoraLoaderModelOnly",
+            _LOAD,
+            model=net,
+            lora_name=lora["name"],
+            strength_model=float(lora["strength"]),
+        )
     vae = add("VAELoader", _LOAD, vae_name=model["vae"])
     if family == "kontext":
         clip = add(
@@ -510,6 +605,13 @@ async def edit(
     if model is None:
         raise EditError(f"모델은 {'·'.join(cfg['models'])} 중 하나여야 합니다")
     model, megapixels = apply_options(model, options)
+    # 이 모델에 붙여 둔 LoRA — 붙인 뒤에 파일이 지워졌으면 ComfyUI 에 넘기기 전에 알린다
+    model["loras"] = load_loras().get(name, [])
+    gone = [lora["name"] for lora in model["loras"] if lora["name"] not in lora_files()]
+    if gone:
+        raise EditError(
+            f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
+        )
     prompt = prompt.strip()
     if not prompt or len(prompt) > MAX_PROMPT:
         raise EditError(f"지시문은 1~{MAX_PROMPT}자여야 합니다")

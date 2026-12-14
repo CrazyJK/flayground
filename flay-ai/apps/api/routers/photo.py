@@ -10,7 +10,9 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
 엔드포인트(prefix=/api/photo):
   POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright)
                  -> {image, box, width, height, size, scale, faces, elapsed_ms}
-  GET  /edit/models  -> {models: [{name, label, note, ready, params}], save_dir}
+  GET  /edit/models  -> {models: [{name, label, note, ready, params, lora, loras}], save_dir, lora_dir, lora_files,
+                 lora_strength}
+  PUT  /edit/loras/{model}  (json: {loras: [{name, strength}]}) -> {loras} — 그 모델에 붙일 LoRA 목록 바꾸기
   POST /edit     (multipart: file + prompt + model + seed? + steps? + cfg? + guidance? + megapixels?) -> SSE
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, image, file, width, height, seed, seconds, stages}
@@ -44,6 +46,8 @@ from packages.photo import cutout as cutout_mod
 from packages.photo import face as face_mod
 from packages.photo.cutout import CutoutError, cutout
 from packages.photo.edit import (
+    LORA_STRENGTH,
+    MAX_LORAS,
     MAX_PROMPT,
     EditError,
     delete_result,
@@ -51,7 +55,10 @@ from packages.photo.edit import (
     engine_on,
     list_models,
     load_prompts,
+    lora_dir,
+    lora_files,
     save_dir,
+    save_loras,
     save_prompts,
     stop_engine,
 )
@@ -147,8 +154,44 @@ async def cutout_photo(
 
 @router.get("/edit/models")
 def edit_models() -> dict[str, Any]:
-    """지시 편집에 고를 수 있는 모델 목록(ready = 모델 파일이 모두 있음)과 결과를 자동 저장하는 폴더."""
-    return {"models": list_models(), "save_dir": str(save_dir())}
+    """지시 편집에 고를 수 있는 모델 목록(ready = 모델 파일이 모두 있음)과 결과를 자동 저장하는 폴더.
+
+    lora_dir 는 LoRA 파일을 넣는 폴더(ComfyUI models/loras), lora_files 는 거기 있어 붙일 수 있는 파일,
+    lora_strength 는 세기의 [최소, 최대, 간격].
+    """
+    return {
+        "models": list_models(),
+        "save_dir": str(save_dir()),
+        "lora_dir": str(lora_dir()),
+        "lora_files": lora_files(),
+        "lora_strength": list(LORA_STRENGTH),
+    }
+
+
+class Lora(BaseModel):
+    """모델에 붙일 LoRA 하나 — 파일 이름(models/loras 기준)과 세기."""
+
+    name: str = Field(min_length=1, max_length=300)
+    strength: float = 1.0
+
+
+class Loras(BaseModel):
+    """모델 하나에 붙일 LoRA 목록 전체(적용 순서대로)."""
+
+    loras: list[Lora] = Field(max_length=MAX_LORAS)
+
+
+@router.put("/edit/loras/{model}")
+def put_edit_loras(request: Request, model: str, body: Loras) -> dict[str, Any]:
+    """그 모델에 붙일 LoRA 목록을 통째로 바꾼다(빈 목록 = 모두 떼기). 다음 편집부터 적용된다.
+
+    없는 모델·없는 파일·범위 밖 세기면 400.
+    """
+    _localhost_only(request)
+    try:
+        return {"loras": save_loras(model, [item.model_dump() for item in body.loras])}
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.delete("/edit/results/{name}")

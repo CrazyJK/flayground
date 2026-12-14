@@ -14,7 +14,9 @@ from packages.photo.edit import (
     edit_config,
     engine_on,
     list_models,
+    load_loras,
     load_prompts,
+    save_loras,
     save_prompts,
     save_result,
     stop_engine,
@@ -75,7 +77,9 @@ def test_list_models_reports_every_configured_model() -> None:
     """모델 목록은 설정 순서 그대로이고 화면이 쓰는 항목을 모두 담는다."""
     listed = list_models()
     assert [m["name"] for m in listed] == list(MODELS)
-    assert all(set(m) == {"name", "label", "note", "ready", "params"} for m in listed)
+    keys = {"name", "label", "note", "ready", "params", "lora", "loras"}
+    assert all(set(m) == keys for m in listed)
+    assert all(m["lora"] == MODELS[m["name"]].get("lora", "") for m in listed)
     # 바꿀 수 있는 값은 기본값이 설정과 같고 범위 안에 있다
     for m in listed:
         params = {p["name"]: p for p in m["params"]}
@@ -104,6 +108,60 @@ def test_apply_options_overrides_and_reaches_the_graph() -> None:
     _, megapixels = apply_options(MODELS["klein4"], {"megapixels": 0.5})
     assert megapixels == 0.5
     assert apply_options(MODELS["klein4"], None)[0] == MODELS["klein4"]
+
+
+@pytest.mark.parametrize("name", list(MODELS))
+def test_added_loras_are_chained_onto_the_model(name: str) -> None:
+    """붙인 LoRA 는 본체 바로 뒤에 순서대로 이어지고, 세기가 그대로 들어간다."""
+    added = [
+        {"name": "style.safetensors", "strength": 0.8},
+        {"name": "sub\\face.safetensors", "strength": 1.2},
+    ]
+    plain, _ = build_graph(MODELS[name], "a.png", "x", 1, 1.0)
+    graph, stages = build_graph({**MODELS[name], "loras": added}, "a.png", "x", 1, 1.0)
+
+    assert set(stages) == set(graph) and len(graph) == len(plain) + 2
+    mine = [
+        n["inputs"]
+        for n in graph.values()
+        if n["class_type"] == "LoraLoaderModelOnly"
+        and n["inputs"]["lora_name"] != MODELS[name].get("lora")
+    ]
+    assert [(i["lora_name"], i["strength_model"]) for i in mine] == [
+        (a["name"], a["strength"]) for a in added
+    ]
+    # 첫 LoRA 는 본체 적재 노드에, 둘째는 첫 LoRA 에 이어진다
+    assert graph[mine[0]["model"][0]]["class_type"] in ("UnetLoaderGGUF", "UNETLoader")
+    assert graph[mine[1]["model"][0]]["inputs"] is mine[0]
+
+
+def test_saved_loras_round_trip_and_validation(tmp_path, monkeypatch) -> None:
+    """모델별 LoRA 목록은 쓴 대로 돌아오고, 빈 목록이면 그 모델이 빠진다. 잘못된 값은 거절한다."""
+    monkeypatch.setattr("packages.photo.edit.loras_file", lambda: tmp_path / "sub" / "loras.json")
+    monkeypatch.setattr(
+        "packages.photo.edit.lora_files", lambda: ["a.safetensors", "b.safetensors"]
+    )
+    assert load_loras() == {}
+
+    saved = save_loras("klein4", [{"name": "a.safetensors", "strength": 1}])
+    assert saved == [{"name": "a.safetensors", "strength": 1.0}]
+    save_loras("qwen", [{"name": "b.safetensors", "strength": 0.5}])
+    assert load_loras() == {"klein4": saved, "qwen": [{"name": "b.safetensors", "strength": 0.5}]}
+    by_name = {m["name"]: m["loras"] for m in list_models()}
+    assert by_name["klein4"] == saved and by_name["kontext"] == []
+
+    assert save_loras("klein4", []) == [] and "klein4" not in load_loras()
+
+    one = {"name": "a.safetensors", "strength": 1.0}
+    for model, loras in (
+        ("nope", [one]),  # 없는 모델
+        ("qwen", [{"name": "../x.safetensors", "strength": 1.0}]),  # 폴더에 없는 파일
+        ("qwen", [one, one]),  # 같은 파일 두 번
+        ("qwen", [{"name": "a.safetensors", "strength": 2.5}]),  # 범위 밖 세기
+    ):
+        with pytest.raises(EditError):
+            save_loras(model, loras)
+    assert load_loras() == {"qwen": [{"name": "b.safetensors", "strength": 0.5}]}
 
 
 def test_apply_options_rejects_bad_values() -> None:

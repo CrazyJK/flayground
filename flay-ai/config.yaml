@@ -222,6 +222,7 @@ photo:
     work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
     save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름-원본이름-날짜_시간.png
     prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
+    loras_file:  "data/photo/edit_loras.json"  # 화면에서 모델별로 붙인 LoRA 목록(ComfyUI models/loras 의 파일)
     megapixels:  1.0           # 편집 크기(백만 화소) — flux2·longcat 계열. kontext·qwen 은 모델이 정한 크기(약 1)
     # 고를 수 있는 모델. 파일은 ComfyUI models/ 아래 — unet: diffusion_models, clip·clip2: text_encoders,
     # vae: vae, lora: loras. family 가 실행 구성을 정한다(flux2 | kontext | qwen | longcat).

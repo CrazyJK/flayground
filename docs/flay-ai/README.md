@@ -78,7 +78,12 @@
   편집이 끝나도 켜 두어, 이어지는 편집은 기동을(같은 모델이면 적재도) 건너뛴다. 편집 전에 API 가 올려 둔 분할·얼굴 복원
   모델과 Ollama 모델을 내려 GPU 메모리를 비운다. 켜 둔 엔진은 GPU 메모리를 쥐고 있어, `DELETE /api/photo/edit/engine`
   (화면의 "엔진 끄기", 상태는 `GET /api/photo/edit/engine` → `{on}`)으로 끄고, 다른 GPU 잡(사진 편집·영상 안정화·화질
-  개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
+  개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를
+  붙일 수 있다 — `GET /api/photo/edit/models` 가 LoRA 를 넣는 폴더 `lora_dir` 와 거기 있는 파일 `lora_files`(ComfyUI `models/loras` 의 `.safetensors`,
+  하위 폴더 포함)와 세기 범위 `lora_strength`(`[최소, 최대, 간격]`), 모델별 `lora`(설정에 고정된 파일)·`loras`(붙인 것
+  `[{name, strength}]`)를 함께 주고, `PUT /api/photo/edit/loras/{model}`(`{loras: [{name, strength}]}` — 목록 전체, 빈
+  목록이면 모두 뗀다, 10개까지, 없는 모델·파일이나 범위 밖 세기는 400)로 바꾼다. 목록은 `photo.edit.loras_file`(JSON)에
+  모델 이름별로 두고, 그 모델로 편집할 때 본체 적재 바로 뒤에 순서대로 덧붙인다(붙여 둔 파일이 없어졌으면 `error`). 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
   그만둔다. 고를 수 있는 모델은 `photo.edit.models` 에 이름별로 적는다 — 계열
   `family`(flux2 · kontext · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
   `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`·`clip2`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는

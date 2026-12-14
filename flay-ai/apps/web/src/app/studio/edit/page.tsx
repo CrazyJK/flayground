@@ -20,6 +20,12 @@ type Param = { name: string; value: number; min: number; max: number; step: numb
 type Lora = { name: string; strength: number };
 
 /**
+ * 서버 LoRA 폴더에 있는 파일 하나 — note 는 용도, models 는 쓸 수 있는 모델 이름(null = 가리지 않음),
+ * strength 는 붙일 때의 세기
+ */
+type LoraFile = { name: string; note: string; models: string[] | null; strength: number };
+
+/**
  * 고를 수 있는 편집 모델 — ready 는 서버에 모델 파일이 모두 있는지,
  * lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열), loras 는 화면에서 붙인 LoRA
  */
@@ -138,6 +144,7 @@ async function fetchEngineOn(): Promise<boolean> {
  * 지시 편집 — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다.
  * 모델을 고르면 그 모델에서 바꿀 수 있는 값(단계 수 등)이 아래에 나오고, 지시문 칸은 늘 아래쪽에 붙어 있다.
  * 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를 서버의 LoRA 폴더에서 골라 붙이고, 세기를 고치고, 뗀다.
+ * 서버 설정에 용도를 적어 둔 LoRA 는 이름 옆·아래에 용도가 나오고, 그 LoRA 를 쓸 수 있는 모델에서만 고를 수 있다.
  * 붙여 둔 LoRA 는 서버가 모델별로 기억해 그 모델로 편집할 때마다 적용한다.
  * 지시문은 "바꿀 것"과 "지킬 것" 두 칸에 나눠 적고, 요청할 때 바꿀 것 · 지킬 것 순서로 합쳐 보낸다.
  * 자주 쓰는 지시문은 제목을 붙여 서버에 저장해 두고 "저장한 지시문" 창에서 불러온다.
@@ -152,7 +159,7 @@ export default function PhotoEditPage() {
   const [models, setModels] = useState<Model[] | null>(null);
   const [saveDir, setSaveDir] = useState(""); // 서버가 결과를 자동 저장하는 폴더
   const [loraDir, setLoraDir] = useState(""); // 서버에서 LoRA 파일을 넣는 폴더
-  const [loraFiles, setLoraFiles] = useState<string[]>([]); // 서버 LoRA 폴더에 있는 파일
+  const [loraFiles, setLoraFiles] = useState<LoraFile[]>([]); // 서버 LoRA 폴더에 있는 파일
   const [loraStrength, setLoraStrength] = useState([0, 2, 0.05]); // LoRA 세기의 [최소, 최대, 간격]
   const [engineOn, setEngineOn] = useState(false); // 편집 엔진이 켜져 있는지(GPU 메모리를 쥐고 있다)
   const [model, setModel] = useState("");
@@ -204,7 +211,7 @@ export default function PhotoEditPage() {
           models: Model[];
           save_dir: string;
           lora_dir: string;
-          lora_files: string[];
+          lora_files: LoraFile[];
           lora_strength: number[];
         }) => {
           setModels(j.models);
@@ -648,7 +655,12 @@ export default function PhotoEditPage() {
                       key={l.name}
                       className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 text-sm"
                     >
-                      <span className="break-all">{l.name}</span>
+                      <span className="break-all">
+                        {l.name}
+                        <span className="block text-xs text-muted-foreground">
+                          {loraFiles.find((f) => f.name === l.name)?.note}
+                        </span>
+                      </span>
                       {/* 세기 — 칸을 벗어날 때 저장한다. 저장된 값이 바뀌면 칸을 새로 그린다 */}
                       <input
                         key={l.strength}
@@ -684,13 +696,17 @@ export default function PhotoEditPage() {
                       </button>
                     </div>
                   ))}
-                  {/* 고르면 바로 세기 1 로 붙인다 — 이미 붙였거나 설정에 고정된 파일은 목록에서 뺀다 */}
+                  {/* 고르면 바로 그 LoRA 의 세기(설정에 없으면 1)로 붙인다 — 이미 붙였거나 설정에 고정된
+                      파일, 다른 모델용이라고 적어 둔 파일은 목록에서 뺀다 */}
                   <select
                     value=""
                     onChange={(e) =>
                       void storeLoras(picked.name, [
                         ...picked.loras,
-                        { name: e.target.value, strength: 1 },
+                        {
+                          name: e.target.value,
+                          strength: loraFiles.find((f) => f.name === e.target.value)?.strength ?? 1,
+                        },
                       ])
                     }
                     disabled={running}
@@ -699,10 +715,16 @@ export default function PhotoEditPage() {
                   >
                     <option value="">LoRA 추가…</option>
                     {loraFiles
-                      .filter((f) => f !== picked.lora && !picked.loras.some((l) => l.name === f))
+                      .filter(
+                        (f) =>
+                          f.name !== picked.lora &&
+                          !picked.loras.some((l) => l.name === f.name) &&
+                          (f.models?.includes(picked.name) ?? true)
+                      )
                       .map((f) => (
-                        <option key={f} value={f}>
-                          {f}
+                        <option key={f.name} value={f.name}>
+                          {f.name}
+                          {f.note && ` — ${f.note}`}
                         </option>
                       ))}
                   </select>
@@ -711,9 +733,10 @@ export default function PhotoEditPage() {
                   </p>
                   <p className="text-xs text-muted-foreground">
                     새 LoRA 는 이 폴더에 .safetensors 파일을 넣고 화면을 새로 고치면 위 목록에
-                    나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}. 이 모델용으로
-                    만든 LoRA 만 붙이세요(다른 모델용은 효과가 없거나 편집이 실패합니다). 붙인 LoRA
-                    는 모델마다 따로 기억하고 다음 편집부터 적용합니다.
+                    나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}. 용도를 적어 둔
+                    LoRA 는 맞는 모델에서만 목록에 나옵니다. 용도가 없는 파일은 이 모델용인지
+                    확인하고 붙이세요(다른 모델용은 효과가 없거나 편집이 실패합니다). 붙인 LoRA 는
+                    모델마다 따로 기억하고 다음 편집부터 적용합니다.
                   </p>
                 </div>
               )}

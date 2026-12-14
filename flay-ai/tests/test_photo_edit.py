@@ -16,6 +16,7 @@ from packages.photo.edit import (
     list_models,
     load_loras,
     load_prompts,
+    lora_catalog,
     save_loras,
     save_prompts,
     save_result,
@@ -162,6 +163,26 @@ def test_saved_loras_round_trip_and_validation(tmp_path, monkeypatch) -> None:
         with pytest.raises(EditError):
             save_loras(model, loras)
     assert load_loras() == {"qwen": [{"name": "b.safetensors", "strength": 0.5}]}
+
+
+def test_lora_catalog_joins_files_with_configured_notes(monkeypatch) -> None:
+    """폴더에 있는 파일마다 설정의 설명이 붙는다 — 설정 키는 / 로 적고, 설명이 없으면 기본값이다."""
+    notes = {"sub/a.safetensors": {"note": "용도", "models": ["qwen"], "strength": 0.8}}
+    monkeypatch.setattr("packages.photo.edit.edit_config", lambda: {"loras": notes})
+    monkeypatch.setattr(
+        "packages.photo.edit.lora_files", lambda: ["b.safetensors", "sub\\a.safetensors"]
+    )
+    assert lora_catalog() == [
+        {"name": "b.safetensors", "note": "", "models": None, "strength": 1.0},
+        {"name": "sub\\a.safetensors", "note": "용도", "models": ["qwen"], "strength": 0.8},
+    ]
+
+
+def test_configured_lora_notes_name_real_models() -> None:
+    """설정에 적은 LoRA 설명의 models 는 설정에 있는 모델 이름이다."""
+    for name, info in edit_config()["loras"].items():
+        assert name.endswith(".safetensors") and "\\" not in name
+        assert info["note"] and set(info.get("models") or []) <= set(MODELS)
 
 
 def test_apply_options_rejects_bad_values() -> None:

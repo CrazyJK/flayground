@@ -231,6 +231,29 @@ def lora_files() -> list[str]:
     return sorted(str(p.relative_to(root)) for p in root.rglob("*.safetensors"))
 
 
+def lora_catalog() -> list[dict[str, Any]]:
+    """붙일 수 있는 LoRA 파일과 설정(`photo.edit.loras`)에 적어 둔 설명 — 화면의 LoRA 칸이 쓴다.
+
+    Returns:
+        [{name, note, models, strength}] — name 은 lora_files() 의 이름, note 는 용도(없으면 빈 문자열),
+        models 는 이 LoRA 를 쓸 수 있는 모델 이름 목록(None = 가리지 않음), strength 는 붙일 때의 세기.
+        설정의 키는 폴더 구분을 / 로 적으므로 그렇게 바꿔 찾는다.
+    """
+    notes = edit_config().get("loras") or {}
+    out: list[dict[str, Any]] = []
+    for name in lora_files():
+        info = notes.get(name.replace("\\", "/")) or {}
+        out.append(
+            {
+                "name": name,
+                "note": info.get("note", ""),
+                "models": info.get("models"),
+                "strength": float(info.get("strength", 1.0)),
+            }
+        )
+    return out
+
+
 def load_loras() -> dict[str, list[dict[str, Any]]]:
     """모델별로 붙인 LoRA 를 읽는다.
 

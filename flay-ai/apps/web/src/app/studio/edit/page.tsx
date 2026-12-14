@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
-import Gallery, { type StoredResult } from "./Gallery";
+import Gallery, { type StoredResult, WHEEL_GAP_MS } from "./Gallery";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
+const MAX_COUNT = 8; // 한 번에 이어서 만드는 장수의 상한
 // 마지막으로 편집에 쓴 모델·지시문 — 다음에 화면을 열 때 되살린다
 const MODEL_STORAGE_KEY = "flayai-edit-model";
 const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것
@@ -63,6 +64,7 @@ type EditEvent =
 /** 편집 결과 하나 — 어떤 모델·지시문·값으로 만들었는지와 걸린 시간을 함께 둔다 */
 type Result = {
   id: number;
+  batch: number; // 한 번의 요청으로 함께 만든 결과끼리 같은 값
   file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 모델이름-원본이름-날짜_시간.png
   image: string;
   width: number;
@@ -152,6 +154,8 @@ async function fetchEngineOn(): Promise<boolean> {
  * 같은 창의 "한글로 쓰기" 탭은 한글로 적은 것을 서버의 번역 모델로 영문 지시문으로 옮겨 저장하고,
  * "임시 메모" 탭에는 다듬는 중인 지시문을 자유롭게 적어 둔다(브라우저에 보관).
  * 편집은 수십 초에서 수 분이 걸려, 그동안 결과 자리에 그리는 도중의 모습과 지금 단계를 보여 주고 중지할 수 있다.
+ * 장수를 2 이상으로 두면 같은 설정으로 한 장씩 이어서 만들고(시드를 적었으면 1씩 올린다) 나오는 대로 결과에 보여 준다.
+ * 도는 중이 아닐 때 결과 위에서 휠을 굴리면 보이는 결과와 같은 요청으로 만든 결과를 이전·다음으로 넘겨 본다.
  * 편집 엔진은 첫 편집 때 켜져 편집이 끝나도 켜져 있고(다음 편집이 바로 시작), 왼쪽 칸 아래의 버튼으로 끈다.
  * 결과는 서버가 만든 정보·원본 사진과 함께 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
  * 만든 결과는 오른쪽 목록에 쌓이고 누르면 화면 가득 크게 보며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
@@ -164,11 +168,13 @@ export default function PhotoEditPage() {
   const [loraDir, setLoraDir] = useState(""); // 서버에서 LoRA 파일을 넣는 폴더
   const [loraFiles, setLoraFiles] = useState<LoraFile[]>([]); // 서버 LoRA 폴더에 있는 파일
   const [loraStrength, setLoraStrength] = useState([0, 2, 0.05]); // LoRA 세기의 [최소, 최대, 간격]
+  const [loraOpen, setLoraOpen] = useState(false); // LoRA 칸을 펴 두었는지 — 처음에는 접혀 있다
   const [engineOn, setEngineOn] = useState(false); // 편집 엔진이 켜져 있는지(GPU 메모리를 쥐고 있다)
   const [model, setModel] = useState("");
   // 모델 이름 -> 값 이름 -> 입력한 값. 빈칸이면 서버 기본값을 쓴다
   const [tweaks, setTweaks] = useState<Record<string, Record<string, string>>>({});
   const [seed, setSeed] = useState(""); // 빈칸이면 무작위
+  const [count, setCount] = useState("1"); // 한 번에 만들 장수
   const [file, setFile] = useState<File | null>(null);
   const [srcUrl, setSrcUrl] = useState("");
   const [change, setChange] = useState(""); // 지시문 중 바꿀 것
@@ -176,6 +182,8 @@ export default function PhotoEditPage() {
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
   const [libraryOpen, setLibraryOpen] = useState(false); // 저장한 지시문 창이 열려 있는지
   const [saveTitle, setSaveTitle] = useState(""); // 저장할 때 붙일 제목
+  // 창에서 고치는 중인 저장 지시문 — origin 은 고치기 전 제목(목록에서 그 항목을 찾는 데 쓴다)
+  const [editing, setEditing] = useState<(SavedPrompt & { origin: string }) | null>(null);
   const [libraryTab, setLibraryTab] = useState<"saved" | "translate" | "memo">("saved"); // 창에서 보는 탭
   const [koChange, setKoChange] = useState(""); // 한글로 적은 바꿀 것
   const [koKeep, setKoKeep] = useState(""); // 한글로 적은 지킬 것
@@ -189,12 +197,15 @@ export default function PhotoEditPage() {
   const [galleryOpen, setGalleryOpen] = useState(false); // 갤러리가 열려 있는지
   const [running, setRunning] = useState(false); // 편집이 도는 중인지
   const [stage, setStage] = useState(""); // 지금 단계
-  const [elapsed, setElapsed] = useState(0); // 지금 편집을 시작한 뒤 지난 시간(초)
+  const [turn, setTurn] = useState(""); // 여러 장을 만들 때 지금 몇 번째인지("2/4") — 한 장이면 빈 문자열
+  const [elapsed, setElapsed] = useState(0); // 편집을 시작한 뒤 지난 시간(초) — 여러 장이면 첫 장부터
   const [preview, setPreview] = useState(""); // 그리는 도중의 모습(data URL) — 도는 동안만 있다
   const [error, setError] = useState("");
   const aborter = useRef<AbortController | null>(null);
   const nextId = useRef(1);
   const fileRef = useRef<HTMLInputElement>(null);
+  const resultBox = useRef<HTMLDivElement>(null); // 결과 그림 자리 — 휠로 결과를 넘긴다
+  const wheeledAt = useRef(0); // 휠로 마지막에 결과를 넘긴 때
 
   const shown = results.find((r) => r.id === shownId) ?? null;
   const zoomed = results.find((r) => r.id === zoomId) ?? null;
@@ -244,6 +255,28 @@ export default function PhotoEditPage() {
     return () => clearInterval(id);
   }, [running]);
 
+  // 결과 위의 휠 — 보이는 결과와 같은 요청으로 만든 결과끼리 이전·다음으로 넘긴다(휠 위 = 더 최근,
+  // 오른쪽 목록의 순서와 같다).
+  // 그쪽에 넘길 결과가 없으면 화면이 그대로 스크롤된다. 넘길 때는 화면 스크롤을 막아야 해서
+  // (React 의 onWheel 로는 막지 못한다) 직접 건다
+  useEffect(() => {
+    const box = resultBox.current;
+    if (!box || running) return;
+    const onWheel = (e: WheelEvent) => {
+      const batch = results.find((r) => r.id === shownId)?.batch;
+      const group = results.filter((r) => r.batch === batch);
+      const at = group.findIndex((r) => r.id === shownId);
+      const next = group[at + (e.deltaY > 0 ? -1 : 1)];
+      if (!next) return;
+      e.preventDefault();
+      if (e.timeStamp - wheeledAt.current < WHEEL_GAP_MS) return;
+      wheeledAt.current = e.timeStamp;
+      setShownId(next.id);
+    };
+    box.addEventListener("wheel", onWheel, { passive: false });
+    return () => box.removeEventListener("wheel", onWheel);
+  }, [results, shownId, running, srcUrl]);
+
   // 크게 보기·저장한 지시문 창은 Esc 로 닫는다
   useEffect(() => {
     if (zoomId === null && !libraryOpen) return;
@@ -271,7 +304,11 @@ export default function PhotoEditPage() {
   }, []);
   const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
 
-  /** 고른 모델로 편집을 한 건 돌려 진행을 화면에 반영하고 결과를 목록에 더한다. */
+  /**
+   * 고른 모델로 편집을 장수만큼 한 장씩 이어 돌려 진행을 화면에 반영하고, 나오는 대로 결과를 목록에 더해
+   * 보여 준다. 시드를 적었으면 장마다 1씩 올려 서로 다른 결과가 나오게 한다. 실패하거나 중지하면 남은 장은
+   * 만들지 않는다.
+   */
   async function run() {
     const m = picked;
     if (!file || !change.trim() || !m?.ready || running) return;
@@ -284,17 +321,13 @@ export default function PhotoEditPage() {
     window.localStorage.setItem(MODEL_STORAGE_KEY, m.name);
     window.localStorage.setItem(PROMPT_STORAGE_KEY, change.trim());
     window.localStorage.setItem(KEEP_STORAGE_KEY, keep.trim());
-    const form = new FormData();
-    form.append("file", file);
-    form.append("prompt", change.trim());
-    form.append("keep", keep.trim());
-    form.append("model", m.name);
-    if (seed.trim()) form.append("seed", seed.trim());
+    const total = Math.min(Math.max(Math.floor(Number(count)) || 1, 1), MAX_COUNT);
     // 이 모델에 입력해 둔 값만 보낸다 — 빈칸은 서버 기본값
+    const typedParams: [string, string][] = [];
     const used: string[] = [];
     for (const p of m.params) {
       const typed = tweaks[m.name]?.[p.name]?.trim() ?? "";
-      if (typed) form.append(p.name, typed);
+      if (typed) typedParams.push([p.name, typed]);
       used.push(`${PARAM_TEXT[p.name]?.label ?? p.name} ${typed || p.value}`);
     }
     // 붙여 둔 LoRA 는 서버가 적용한다 — 여기서는 결과에 적어 둘 요약만 만든다
@@ -304,40 +337,55 @@ export default function PhotoEditPage() {
     setError("");
     setElapsed(0);
     setPreview("");
-    setStage("요청하는 중");
     setRunning(true);
+    const batch = nextId.current; // 이번 요청의 묶음 — 첫 결과가 받을 번호
+    let failed = false;
     try {
-      await runEdit(
-        form,
-        (ev) => {
-          if (ev.type === "stage") setStage(ev.label);
-          else if (ev.type === "progress") setStage(`그리는 중 ${ev.value}/${ev.max}`);
-          else if (ev.type === "preview") setPreview(ev.image);
-          else if (ev.type === "error") setError(ev.message);
-          else {
-            const id = nextId.current++;
-            const { image, file, width, height, seconds, stages } = ev;
-            const made = {
-              id,
-              file,
-              image,
-              width,
-              height,
-              seconds,
-              stages,
-              model: m.label,
-              settings: [...used, `시드 ${ev.seed}`].join(" · "),
-              prompt: text,
-            };
-            setResults((list) => [...list, made].slice(-KEPT_RESULTS));
-            setShownId(id);
-            // 서버가 뒷정리를 마칠 때까지 미리보기를 치워 결과가 바로 보이게 한다
-            setPreview("");
-            setStage(TIDYING);
-          }
-        },
-        controller.signal
-      );
+      for (let i = 0; i < total && !failed; i++) {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("prompt", change.trim());
+        form.append("keep", keep.trim());
+        form.append("model", m.name);
+        if (seed.trim()) form.append("seed", String(Number(seed) + i));
+        for (const [name, typed] of typedParams) form.append(name, typed);
+        setTurn(total > 1 ? `${i + 1}/${total}` : "");
+        setStage("요청하는 중");
+        await runEdit(
+          form,
+          (ev) => {
+            if (ev.type === "stage") setStage(ev.label);
+            else if (ev.type === "progress") setStage(`그리는 중 ${ev.value}/${ev.max}`);
+            else if (ev.type === "preview") setPreview(ev.image);
+            else if (ev.type === "error") {
+              setError(ev.message);
+              failed = true;
+            } else {
+              const id = nextId.current++;
+              const { image, file, width, height, seconds, stages } = ev;
+              const made = {
+                id,
+                batch,
+                file,
+                image,
+                width,
+                height,
+                seconds,
+                stages,
+                model: m.label,
+                settings: [...used, `시드 ${ev.seed}`].join(" · "),
+                prompt: text,
+              };
+              setResults((list) => [...list, made].slice(-KEPT_RESULTS));
+              setShownId(id);
+              // 서버가 뒷정리를 마칠 때까지 미리보기를 치워 결과가 바로 보이게 한다
+              setPreview("");
+              setStage(TIDYING);
+            }
+          },
+          controller.signal
+        );
+      }
     } catch (e) {
       setError(
         controller.signal.aborted ? "중지했습니다" : e instanceof Error ? e.message : String(e)
@@ -395,8 +443,9 @@ export default function PhotoEditPage() {
   /**
    * 저장한 지시문 목록을 서버에 통째로 바꿔 쓰고 화면에 반영한다.
    * @param next 새 목록 전체
+   * @returns 저장했으면 true
    */
-  async function storePrompts(next: SavedPrompt[]) {
+  async function storePrompts(next: SavedPrompt[]): Promise<boolean> {
     try {
       const res = await fetch(`${API_BASE}/api/photo/edit/prompts`, {
         method: "PUT",
@@ -406,8 +455,10 @@ export default function PhotoEditPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setSaved(((await res.json()) as { prompts: SavedPrompt[] }).prompts);
       setError("");
+      return true;
     } catch (e) {
       setError(`지시문을 저장하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     }
   }
 
@@ -460,6 +511,23 @@ export default function PhotoEditPage() {
     if (!item.change && !item.keep) return;
     if (!window.confirm(`"${title}" 을(를) 지금 지시문으로 덮어쓸까요?`)) return;
     await storePrompts(saved.map((p) => (p.title === title ? item : p)));
+  }
+
+  /** 창에서 고친 저장 지시문을 그 자리에 저장한다 — 바꾼 제목이 다른 지시문과 겹치면 저장하지 않는다. */
+  async function saveEditing() {
+    if (!editing) return;
+    const item = {
+      title: editing.title.trim(),
+      change: editing.change.trim(),
+      keep: editing.keep.trim(),
+    };
+    if (!item.title || (!item.change && !item.keep)) return;
+    if (item.title !== editing.origin && saved.some((p) => p.title === item.title)) {
+      setError(`"${item.title}" 제목의 지시문이 이미 있습니다`);
+      return;
+    }
+    if (await storePrompts(saved.map((p) => (p.title === editing.origin ? item : p))))
+      setEditing(null);
   }
 
   /**
@@ -545,6 +613,7 @@ export default function PhotoEditPage() {
       className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-border bg-background/90 px-3.5 py-1.5 text-xs text-foreground tabular-nums"
     >
       <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-primary" />
+      {turn && `${turn} · `}
       {stage} · {elapsed}초
     </div>
   );
@@ -686,115 +755,143 @@ export default function PhotoEditPage() {
 
               {picked && (
                 <div className="space-y-2">
-                  <h2 className="text-sm font-semibold tracking-tight">LoRA</h2>
-                  {picked.lora && (
-                    <p className="break-all text-xs text-muted-foreground">
-                      <span className="text-foreground">기본</span> {picked.lora} — 이 모델의 설정에
-                      고정돼 있어 뗄 수 없습니다.
-                    </p>
-                  )}
-                  {picked.loras.map((l) => (
-                    <div
-                      key={l.name}
-                      className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 text-sm"
+                  {/* 접혀 있어도 적용 중인 LoRA 수는 제목 옆에 보인다 */}
+                  <h2 className="text-sm font-semibold tracking-tight">
+                    <button
+                      onClick={() => setLoraOpen(!loraOpen)}
+                      aria-expanded={loraOpen}
+                      className="flex w-full cursor-pointer items-center gap-2 text-left"
                     >
-                      <span className="break-all">
-                        {l.name}
-                        <span className="block text-xs text-muted-foreground">
-                          {loraFiles.find((f) => f.name === l.name)?.note}
+                      LoRA
+                      {picked.loras.length + (picked.lora ? 1 : 0) > 0 && (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {picked.loras.length + (picked.lora ? 1 : 0)}개 적용 중
                         </span>
+                      )}
+                      <span className="ml-auto text-xs font-normal text-muted-foreground">
+                        {loraOpen ? "접기" : "펴기"}
                       </span>
-                      {/* 세기 — 칸을 벗어날 때 저장한다. 저장된 값이 바뀌면 칸을 새로 그린다 */}
-                      <input
-                        key={l.strength}
-                        type="number"
-                        min={loraStrength[0]}
-                        max={loraStrength[1]}
-                        step={loraStrength[2]}
-                        defaultValue={l.strength}
-                        onBlur={(e) => {
-                          const strength = Number(e.target.value);
-                          if (e.target.value.trim() === "" || strength === l.strength) return;
-                          void storeLoras(
-                            picked.name,
-                            picked.loras.map((x) => (x.name === l.name ? { ...x, strength } : x))
-                          );
-                        }}
-                        disabled={running}
-                        aria-label={`${l.name} 세기`}
-                        title={`세기 (${loraStrength[0]}~${loraStrength[1]}) — 1 이 만든 그대로`}
-                        className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
-                      />
-                      <button
-                        onClick={() =>
-                          void storeLoras(
-                            picked.name,
-                            picked.loras.filter((x) => x.name !== l.name)
-                          )
+                    </button>
+                  </h2>
+                  {loraOpen && (
+                    <>
+                      {picked.lora && (
+                        <p className="break-all text-xs text-muted-foreground">
+                          <span className="text-foreground">기본</span> {picked.lora} — 이 모델의
+                          설정에 고정돼 있어 뗄 수 없습니다.
+                        </p>
+                      )}
+                      {picked.loras.map((l) => (
+                        <div
+                          key={l.name}
+                          className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 text-sm"
+                        >
+                          <span className="break-all">
+                            {l.name}
+                            <span className="block text-xs text-muted-foreground">
+                              {loraFiles.find((f) => f.name === l.name)?.note}
+                            </span>
+                          </span>
+                          {/* 세기 — 칸을 벗어날 때 저장한다. 저장된 값이 바뀌면 칸을 새로 그린다 */}
+                          <input
+                            key={l.strength}
+                            type="number"
+                            min={loraStrength[0]}
+                            max={loraStrength[1]}
+                            step={loraStrength[2]}
+                            defaultValue={l.strength}
+                            onBlur={(e) => {
+                              const strength = Number(e.target.value);
+                              if (e.target.value.trim() === "" || strength === l.strength) return;
+                              void storeLoras(
+                                picked.name,
+                                picked.loras.map((x) =>
+                                  x.name === l.name ? { ...x, strength } : x
+                                )
+                              );
+                            }}
+                            disabled={running}
+                            aria-label={`${l.name} 세기`}
+                            title={`세기 (${loraStrength[0]}~${loraStrength[1]}) — 1 이 만든 그대로`}
+                            className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                          />
+                          <button
+                            onClick={() =>
+                              void storeLoras(
+                                picked.name,
+                                picked.loras.filter((x) => x.name !== l.name)
+                              )
+                            }
+                            disabled={running}
+                            className={SMALL_BUTTON}
+                          >
+                            제거
+                          </button>
+                        </div>
+                      ))}
+                      {/* 고르면 바로 그 LoRA 의 세기(설정에 없으면 1)로 붙인다 — 이미 붙였거나 설정에 고정된
+                      파일, 다른 모델용이라고 적어 둔 파일은 목록에서 뺀다 */}
+                      <select
+                        value=""
+                        onChange={(e) =>
+                          void storeLoras(picked.name, [
+                            ...picked.loras,
+                            {
+                              name: e.target.value,
+                              strength:
+                                loraFiles.find((f) => f.name === e.target.value)?.strength ?? 1,
+                            },
+                          ])
                         }
                         disabled={running}
-                        className={SMALL_BUTTON}
+                        aria-label="붙일 LoRA"
+                        className={`${FIELD} w-full px-4 py-2`}
                       >
-                        제거
-                      </button>
-                    </div>
-                  ))}
-                  {/* 고르면 바로 그 LoRA 의 세기(설정에 없으면 1)로 붙인다 — 이미 붙였거나 설정에 고정된
-                      파일, 다른 모델용이라고 적어 둔 파일은 목록에서 뺀다 */}
-                  <select
-                    value=""
-                    onChange={(e) =>
-                      void storeLoras(picked.name, [
-                        ...picked.loras,
-                        {
-                          name: e.target.value,
-                          strength: loraFiles.find((f) => f.name === e.target.value)?.strength ?? 1,
-                        },
-                      ])
-                    }
-                    disabled={running}
-                    aria-label="붙일 LoRA"
-                    className={`${FIELD} w-full px-4 py-2`}
-                  >
-                    <option value="">LoRA 추가…</option>
-                    {loraFiles
-                      .filter(
-                        (f) =>
-                          f.name !== picked.lora &&
-                          !picked.loras.some((l) => l.name === f.name) &&
-                          (f.models?.includes(picked.name) ?? true)
-                      )
-                      .map((f) => (
-                        <option key={f.name} value={f.name}>
-                          {f.name}
-                          {f.note && ` — ${f.note}`}
-                        </option>
-                      ))}
-                  </select>
-                  <p className="break-all text-xs text-muted-foreground">
-                    <span className="text-foreground">LoRA 폴더</span> {loraDir}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    새 LoRA 는 이 폴더에 .safetensors 파일을 넣고 화면을 새로 고치면 위 목록에
-                    나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}. 용도를 적어 둔
-                    LoRA 는 맞는 모델에서만 목록에 나옵니다. 용도가 없는 파일은 이 모델용인지
-                    확인하고 붙이세요(다른 모델용은 효과가 없거나 편집이 실패합니다). 붙인 LoRA 는
-                    모델마다 따로 기억하고 다음 편집부터 적용합니다.
-                  </p>
+                        <option value="">LoRA 추가…</option>
+                        {loraFiles
+                          .filter(
+                            (f) =>
+                              f.name !== picked.lora &&
+                              !picked.loras.some((l) => l.name === f.name) &&
+                              (f.models?.includes(picked.name) ?? true)
+                          )
+                          .map((f) => (
+                            <option key={f.name} value={f.name}>
+                              {f.name}
+                              {f.note && ` — ${f.note}`}
+                            </option>
+                          ))}
+                      </select>
+                      <p className="break-all text-xs text-muted-foreground">
+                        <span className="text-foreground">LoRA 폴더</span> {loraDir}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        새 LoRA 는 이 폴더에 .safetensors 파일을 넣고 화면을 새로 고치면 위 목록에
+                        나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}. 용도를 적어
+                        둔 LoRA 는 맞는 모델에서만 목록에 나옵니다. 용도가 없는 파일은 이 모델용인지
+                        확인하고 붙이세요(다른 모델용은 효과가 없거나 편집이 실패합니다). 붙인 LoRA
+                        는 모델마다 따로 기억하고 다음 편집부터 적용합니다.
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
 
-              <div className="space-y-2">
-                <h2 className="text-sm font-semibold tracking-tight">편집 엔진</h2>
-                <p className="text-xs text-muted-foreground">
-                  {engineOn
+              {/* 한 줄로 상태만 보이고, 자세한 설명은 마우스를 올리면 나온다 */}
+              <div
+                className="flex items-center gap-2"
+                title={
+                  engineOn
                     ? "켜져 있습니다. 다음 편집은 바로 시작합니다. 켜져 있는 동안 GPU 메모리를 쥐고 있어 검색·대화가 느려질 수 있습니다. 사진 편집·영상 작업을 시작하면 저절로 꺼집니다."
-                    : "꺼져 있습니다. 첫 편집 때 켜지고 편집이 끝나도 켜 둡니다. 편집하는 동안 대화·검색 모델은 내려갔다가 다음에 쓸 때 다시 올라옵니다."}
-                </p>
+                    : "꺼져 있습니다. 첫 편집 때 켜지고 편집이 끝나도 켜 둡니다. 편집하는 동안 대화·검색 모델은 내려갔다가 다음에 쓸 때 다시 올라옵니다."
+                }
+              >
+                <h2 className="text-sm font-semibold tracking-tight">편집 엔진</h2>
+                <span className="text-xs text-muted-foreground">{engineOn ? "켜짐" : "꺼짐"}</span>
                 <button
                   onClick={() => void stopEngine()}
                   disabled={!engineOn || running}
-                  className={SMALL_BUTTON}
+                  className={`${SMALL_BUTTON} ml-auto`}
                 >
                   엔진 끄기
                 </button>
@@ -823,7 +920,10 @@ export default function PhotoEditPage() {
 
                   <section className="space-y-2">
                     <h2 className="text-sm font-semibold tracking-tight">결과</h2>
-                    <div className="relative flex min-h-48 items-center justify-center rounded-[18px] border border-border bg-muted">
+                    <div
+                      ref={resultBox}
+                      className="relative flex min-h-48 items-center justify-center rounded-[18px] border border-border bg-muted"
+                    >
                       {preview ? (
                         // 그리는 도중 — 서버가 단계마다 보내는 작은 미리보기를 결과 크기로 늘려 보여 준다
                         // eslint-disable-next-line @next/next/no-img-element
@@ -956,6 +1056,23 @@ export default function PhotoEditPage() {
               >
                 편집하기
               </button>
+              <label
+                className="flex items-center gap-1.5 text-sm"
+                title={`한 번에 만들 장수(1~${MAX_COUNT}) — 같은 설정으로 한 장씩 이어서 만듭니다. 시드를 적었으면 장마다 1씩 올립니다. 다 만든 뒤 결과 위에서 휠을 굴리면 이전·다음 결과를 봅니다.`}
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={MAX_COUNT}
+                  step={1}
+                  value={count}
+                  onChange={(e) => setCount(e.target.value)}
+                  disabled={running}
+                  aria-label="한 번에 만들 장수"
+                  className={`${FIELD} w-16 px-3 py-1.5 tabular-nums`}
+                />
+                장
+              </label>
               {running && (
                 <button onClick={() => aborter.current?.abort()} className={SMALL_BUTTON}>
                   중지
@@ -1051,6 +1168,21 @@ export default function PhotoEditPage() {
                   >
                     {translating ? "번역하는 중…" : "영문으로 번역"}
                   </button>
+                  {saved.length > 0 && (
+                    <select
+                      value={saved.some((p) => p.title === saveTitle) ? saveTitle : ""}
+                      onChange={(e) => setSaveTitle(e.target.value)}
+                      aria-label="덮어쓸 저장한 지시문"
+                      className={`${FIELD} max-w-[16rem] px-4 py-2`}
+                    >
+                      <option value="">새 제목으로 저장</option>
+                      {saved.map((p) => (
+                        <option key={p.title} value={p.title}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <input
                     value={saveTitle}
                     onChange={(e) => setSaveTitle(e.target.value)}
@@ -1066,13 +1198,16 @@ export default function PhotoEditPage() {
                     disabled={!saveTitle.trim() || (!enChange.trim() && !enKeep.trim())}
                     className={SMALL_BUTTON}
                   >
-                    지시문으로 저장
+                    {saved.some((p) => p.title === saveTitle.trim())
+                      ? "이 지시문에 덮어쓰기"
+                      : "지시문으로 저장"}
                   </button>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   한 줄에 하나씩 한글로 적고 번역하면 편집 모델이 잘 따르는 영문 문장으로 옮깁니다.
-                  영문은 고쳐 쓸 수 있고, 제목을 붙여 저장하면 저장한 지시문 목록에 들어갑니다. 편집
-                  엔진이 켜져 있으면 번역이 느릴 수 있고, 편집이 도는 중에는 번역하지 못합니다.
+                  영문은 고쳐 쓸 수 있고, 새 제목을 적거나 목록에서 저장한 지시문을 골라
+                  저장합니다(고르면 그 지시문을 덮어씁니다). 편집 엔진이 켜져 있으면 번역이 느릴 수
+                  있고, 편집이 도는 중에는 번역하지 못합니다.
                 </p>
               </div>
             )}
@@ -1115,40 +1250,96 @@ export default function PhotoEditPage() {
                         key={p.title}
                         className="space-y-2 rounded-[18px] border border-border bg-background p-4"
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
-                            {p.title}
-                          </h3>
-                          <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
-                            불러오기
-                          </button>
-                          <button
-                            onClick={() => void overwritePrompt(p.title)}
-                            disabled={!change.trim() && !keep.trim()}
-                            title="지금 적혀 있는 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
-                            className={SMALL_BUTTON}
-                          >
-                            덮어쓰기
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
-                                void storePrompts(saved.filter((x) => x.title !== p.title));
-                            }}
-                            className={SMALL_BUTTON}
-                          >
-                            삭제
-                          </button>
-                        </div>
-                        {p.change && (
-                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                            <span className="text-foreground">바꿀 것</span> {p.change}
-                          </p>
-                        )}
-                        {p.keep && (
-                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                            <span className="text-foreground">지킬 것</span> {p.keep}
-                          </p>
+                        {editing?.origin === p.title ? (
+                          <>
+                            <input
+                              value={editing.title}
+                              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                              maxLength={100}
+                              placeholder="제목"
+                              aria-label="지시문 제목"
+                              className={`${FIELD} w-full px-4 py-2`}
+                            />
+                            {(
+                              [
+                                ["바꿀 것", "change"],
+                                ["지킬 것", "keep"],
+                              ] as const
+                            ).map(([label, field]) => (
+                              <label key={field} className="block space-y-1">
+                                <span className="text-xs">{label}</span>
+                                <textarea
+                                  value={editing[field]}
+                                  onChange={(e) =>
+                                    setEditing({ ...editing, [field]: e.target.value })
+                                  }
+                                  rows={6}
+                                  maxLength={MAX_PROMPT}
+                                  className={PROMPT_BOX}
+                                />
+                              </label>
+                            ))}
+                            <div className="flex justify-end gap-2">
+                              <button onClick={() => setEditing(null)} className={SMALL_BUTTON}>
+                                취소
+                              </button>
+                              <button
+                                onClick={() => void saveEditing()}
+                                disabled={
+                                  !editing.title.trim() ||
+                                  (!editing.change.trim() && !editing.keep.trim())
+                                }
+                                className={`${SMALL_BUTTON} border-primary text-primary`}
+                              >
+                                저장
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
+                                {p.title}
+                              </h3>
+                              <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
+                                불러오기
+                              </button>
+                              <button
+                                onClick={() => setEditing({ ...p, origin: p.title })}
+                                title="저장해 둔 제목과 내용을 여기서 고칩니다"
+                                className={SMALL_BUTTON}
+                              >
+                                고치기
+                              </button>
+                              <button
+                                onClick={() => void overwritePrompt(p.title)}
+                                disabled={!change.trim() && !keep.trim()}
+                                title="지금 적혀 있는 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
+                                className={SMALL_BUTTON}
+                              >
+                                덮어쓰기
+                              </button>
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
+                                    void storePrompts(saved.filter((x) => x.title !== p.title));
+                                }}
+                                className={SMALL_BUTTON}
+                              >
+                                삭제
+                              </button>
+                            </div>
+                            {p.change && (
+                              <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                                <span className="text-foreground">바꿀 것</span> {p.change}
+                              </p>
+                            )}
+                            {p.keep && (
+                              <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                                <span className="text-foreground">지킬 것</span> {p.keep}
+                              </p>
+                            )}
+                          </>
                         )}
                       </li>
                     ))}

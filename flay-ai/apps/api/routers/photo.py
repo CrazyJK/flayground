@@ -13,11 +13,15 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
   GET  /edit/models  -> {models: [{name, label, note, ready, params, lora, loras}], save_dir, lora_dir,
                  lora_files: [{name, note, models, strength}], lora_strength}
   PUT  /edit/loras/{model}  (json: {loras: [{name, strength}]}) -> {loras} — 그 모델에 붙일 LoRA 목록 바꾸기
-  POST /edit     (multipart: file + prompt + model + seed? + steps? + cfg? + guidance? + megapixels?) -> SSE
+  POST /edit     (multipart: file + prompt + keep? + model + seed? + steps? + cfg? + guidance? + megapixels?) -> SSE
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, image, file, width, height, seed, seconds, stages}
                  | {type: error, message}
-  DELETE /edit/results/{name}  -> {deleted} — 자동 저장한 결과 파일 지우기
+  GET  /edit/results  -> {results: [{file, created, model?, label?, change?, keep?, seed?, options?, lora?,
+                 loras?, source?, source_name?, width?, height?, seconds?}]} — 저장한 결과 전부(최근 것부터)
+  GET  /edit/results/{name}  -> 결과 PNG 파일
+  GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
+  DELETE /edit/results/{name}  -> {deleted} — 자동 저장한 결과 파일 지우기(만든 정보·안 쓰는 원본도)
   GET  /edit/engine  -> {on} — 편집 엔진이 켜져 있는지(편집이 끝나도 켜 둔다)
   DELETE /edit/engine  -> {on: false} — 편집 엔진 끄기(GPU 메모리 돌려주기)
   GET  /edit/prompts  -> {prompts: [{title, change, keep}]} — 제목을 붙여 저장한 지시문
@@ -37,7 +41,7 @@ from contextlib import aclosing
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from apps.api.routers._gpu import gpu_busy
@@ -54,12 +58,15 @@ from packages.photo.edit import (
     edit,
     engine_on,
     list_models,
+    list_results,
     load_prompts,
     lora_catalog,
     lora_dir,
+    result_path,
     save_dir,
     save_loras,
     save_prompts,
+    source_path,
     stop_engine,
 )
 from packages.photo.edit import (
@@ -195,9 +202,36 @@ def put_edit_loras(request: Request, model: str, body: Loras) -> dict[str, Any]:
         raise HTTPException(400, str(e)) from e
 
 
+@router.get("/edit/results")
+def edit_results() -> dict[str, Any]:
+    """저장 폴더의 편집 결과 전부(최근 것부터) — 결과마다 파일 이름·만든 때와, 있으면 만든 정보."""
+    return {"results": list_results()}
+
+
+@router.get("/edit/results/{name}")
+def edit_result_file(name: str) -> FileResponse:
+    """저장한 편집 결과 PNG 하나. 없는 파일이면 404."""
+    try:
+        return FileResponse(result_path(name))
+    except EditError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/edit/sources/{name}")
+def edit_source_file(name: str) -> FileResponse:
+    """결과를 만들 때 쓴 원본 사진 하나(결과 정보의 source). 없는 파일이면 404."""
+    try:
+        return FileResponse(source_path(name))
+    except EditError as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @router.delete("/edit/results/{name}")
 def delete_edit_result(request: Request, name: str) -> dict[str, str]:
-    """자동 저장한 편집 결과 파일 하나를 지운다(되돌릴 수 없다). 없는 파일이면 404."""
+    """자동 저장한 편집 결과 파일 하나를 지운다(되돌릴 수 없다). 없는 파일이면 404.
+
+    만든 정보도 함께 지우고, 그 원본을 쓰는 다른 결과가 없으면 원본도 지운다.
+    """
     _localhost_only(request)
     try:
         delete_result(name)
@@ -292,11 +326,12 @@ async def _edit_events(
     seed: int | None,
     options: dict[str, float],
     source_name: str,
+    keep: str,
 ) -> AsyncGenerator[bytes, None]:
     """편집을 돌리며 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 편집도 그만둔다."""
     try:
         # aclosing — 이 제너레이터가 닫힐 때 편집 쪽 정리(도중이면 ComfyUI 종료)가 바로 돌게 한다
-        async with aclosing(edit(data, prompt, model, seed, options, source_name)) as events:
+        async with aclosing(edit(data, prompt, model, seed, options, source_name, keep)) as events:
             freed = False
             async for ev in events:
                 if (
@@ -326,7 +361,8 @@ async def _edit_events(
 async def edit_photo(
     request: Request,
     file: UploadFile = File(...),
-    prompt: str = Form(...),  # 지시문
+    prompt: str = Form(...),  # 지시문 중 바꿀 것
+    keep: str = Form(""),  # 지시문 중 지킬 것 — 바꿀 것 뒤에 붙여 모델에 넘긴다
     model: str = Form(...),  # 모델 이름(photo.edit.models 의 키)
     seed: int | None = Form(None),  # 잡음 시드 — 비우면 무작위. 같은 시드면 같은 결과
     # 이번 요청에서만 바꿀 값 — 비우면 설정값. 모델마다 받는 것이 다르다(GET /edit/models 의 params)
@@ -338,6 +374,8 @@ async def edit_photo(
     """사진을 지시문대로 편집하고 진행 상황과 결과를 SSE 로 돌려준다.
 
     결과는 저장 폴더(photo.edit.save_dir)에 자동 저장된다 — 파일 이름은 모델이름-원본이름-날짜_시간.png.
+    같은 이름의 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은 저장 폴더 아래
+    sources 에 내용이 같은 것은 한 벌만 둔다.
     이벤트: stage(단계 이름) · progress(그리는 단계 수) · done(image = PNG data URL, file = 저장한 파일 이름, width·height,
     seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
     """
@@ -350,7 +388,7 @@ async def edit_photo(
     given = {"steps": steps, "cfg": cfg, "guidance": guidance, "megapixels": megapixels}
     options = {key: value for key, value in given.items() if value is not None}
     return StreamingResponse(
-        _edit_events(data, prompt, model, seed, options, file.filename or "photo"),
+        _edit_events(data, prompt, model, seed, options, file.filename or "photo", keep),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )

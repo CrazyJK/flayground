@@ -14,12 +14,15 @@ from packages.photo.edit import (
     edit_config,
     engine_on,
     list_models,
+    list_results,
     load_loras,
     load_prompts,
     lora_catalog,
     save_loras,
     save_prompts,
     save_result,
+    save_source,
+    source_path,
     stop_engine,
     tunables,
 )
@@ -213,17 +216,19 @@ def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) ->
             return cls(2026, 12, 13, 18, 30, 50)
 
     monkeypatch.setattr("packages.photo.edit.datetime", Frozen)
-    first = save_result(b"one", "trip/photo 1.webp", "klein4")
+    first = save_result(b"one", "trip/photo 1.webp", "klein4", {})
     assert first == "klein4-photo 1-20261213_183050.png"
     assert (save_folder / first).read_bytes() == b"one"
 
     # 같은 초에 다시 저장하면 끝에 -2, -3 을 붙인다
-    assert save_result(b"two", "photo 1.webp", "klein4") == "klein4-photo 1-20261213_183050-2.png"
-    assert save_result(b"3", "photo 1.webp", "klein4") == "klein4-photo 1-20261213_183050-3.png"
+    assert (
+        save_result(b"two", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-2.png"
+    )
+    assert save_result(b"3", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-3.png"
     assert (save_folder / first).read_bytes() == b"one"
     # 파일 이름에 못 쓰는 글자는 바꾸고, 이름이 비면 photo 로 한다
-    assert save_result(b"x", "a*b?.png", "qwen8") == "qwen8-a_b_-20261213_183050.png"
-    assert save_result(b"x", " . ", "qwen") == "qwen-photo-20261213_183050.png"
+    assert save_result(b"x", "a*b?.png", "qwen8", {}) == "qwen8-a_b_-20261213_183050.png"
+    assert save_result(b"x", " . ", "qwen", {}) == "qwen-photo-20261213_183050.png"
 
 
 def test_saved_prompts_round_trip(tmp_path, monkeypatch) -> None:
@@ -271,13 +276,42 @@ def test_to_instruction_sends_rules_and_returns_trimmed_answer(monkeypatch) -> N
 
 def test_delete_result_removes_only_plain_png_names(save_folder) -> None:
     """폴더 안의 .png 파일 이름만 지운다 — 폴더를 벗어나는 이름과 없는 파일은 거절한다."""
-    name = save_result(b"one", "photo.webp", "klein4")
+    name = save_result(b"one", "photo.webp", "klein4", {})
     (save_folder / "keep.txt").write_text("x")
     for bad in ("../" + name, "keep.txt", "sub/" + name, "nothing.png"):
         with pytest.raises(EditError):
             delete_result(bad)
     delete_result(name)
     assert not (save_folder / name).exists() and (save_folder / "keep.txt").exists()
+
+
+def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> None:
+    """원본은 내용이 같으면 한 벌만 두고, 결과 목록은 만든 정보를 붙여 주며, 안 쓰는 원본은 지운다."""
+    source = save_source(b"photo", "jpeg")
+    assert save_source(b"photo", "jpeg") == source
+    assert save_source(b"other", "png") != source
+    assert [p.name for p in (save_folder / "sources").iterdir() if p.suffix == ".jpeg"] == [source]
+    assert source_path(source).read_bytes() == b"photo"
+    for bad in ("../x.png", "abc.jpeg", ""):
+        with pytest.raises(EditError):
+            source_path(bad)
+
+    first = save_result(b"1", "a.jpg", "klein4", {"model": "klein4", "source": source})
+    second = save_result(b"2", "b.jpg", "qwen", {"model": "qwen", "source": source})
+    (save_folder / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
+    listed = {r["file"]: r for r in list_results()}
+    assert set(listed) == {first, second, "plain.png"}
+    assert listed[first]["model"] == "klein4" and listed[first]["source"] == source
+    assert set(listed["plain.png"]) == {"file", "created"}
+
+    # 같은 원본을 쓰는 결과가 남아 있으면 원본을 두고, 마지막 결과를 지울 때 함께 지운다
+    delete_result(first)
+    assert source_path(source).is_file()
+    assert not (save_folder / first).with_suffix(".json").exists()
+    delete_result(second)
+    with pytest.raises(EditError):
+        source_path(source)
+    assert [r["file"] for r in list_results()] == ["plain.png"]
 
 
 def test_stop_engine_is_harmless_when_off_and_refused_while_editing(monkeypatch) -> None:

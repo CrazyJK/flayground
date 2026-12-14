@@ -14,6 +14,8 @@
 다음 편집이 새로 띄운다.
 
 결과는 저장 폴더(photo.edit.save_dir)에 PNG 로 자동 저장한다 — 화면은 내려받지 않고 그 파일을 쓴다.
+결과마다 같은 이름의 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은 저장 폴더
+아래 sources 에 내용 해시 이름으로 둔다 — 같은 사진으로 여러 번 편집해도 원본은 한 벌이다.
 
 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일 — 화풍·인물·질감 같은 특정 성향을 더한다)를
 골라 붙일 수 있다. 붙일 수 있는 파일은 ComfyUI 의 models/loras 폴더에 있는 것이고, 모델별로 고른
@@ -25,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -136,8 +139,33 @@ def save_dir() -> Path:
     return repo_path(edit_config()["save_dir"])
 
 
-def save_result(png: bytes, source: str, model: str) -> str:
-    """편집 결과를 저장 폴더에 쓴다.
+def source_dir() -> Path:
+    """편집에 쓴 원본 사진을 두는 폴더 — 저장 폴더 아래 `sources`."""
+    return save_dir() / "sources"
+
+
+def save_source(data: bytes, fmt: str) -> str:
+    """원본 사진을 원본 폴더에 둔다 — 내용이 같은 사진이 이미 있으면 다시 쓰지 않는다.
+
+    파일 이름은 내용의 SHA-256 해시 앞 16자리 + 형식 확장자라, 같은 사진은 늘 같은 이름이 된다.
+
+    Args:
+        data: 원본 사진 파일 내용(올린 그대로).
+        fmt: 사진 형식 이름(png·jpeg·webp 등) — 확장자로 쓴다.
+
+    Returns:
+        원본 폴더 안의 파일 이름.
+    """
+    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{fmt}"
+    path = source_dir() / name
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return name
+
+
+def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> str:
+    """편집 결과와 그 결과를 만든 정보를 저장 폴더에 쓴다.
 
     파일 이름은 `모델이름-원본이름-날짜_시간.png`(날짜_시간 = 만든 때, YYYYMMDD_HHMMSS). 같은 사진으로
     여러 번 돌려도 만든 때가 달라 덮어쓰지 않고, 같은 초에 또 저장하면 끝에 `-2`, `-3` … 을 붙인다.
@@ -146,6 +174,7 @@ def save_result(png: bytes, source: str, model: str) -> str:
         png: 결과 PNG 파일 내용.
         source: 원본 사진 파일 이름(확장자·폴더는 떼고 쓴다).
         model: 모델 이름(photo.edit.models 의 키).
+        info: 만든 정보 — 결과와 같은 이름의 `.json` 에 적는다(list_results 가 읽는다).
 
     Returns:
         저장한 파일 이름(폴더 없이).
@@ -160,11 +189,69 @@ def save_result(png: bytes, source: str, model: str) -> str:
         n += 1
         name = f"{base}-{n}.png"
     (folder / name).write_bytes(png)
+    text = json.dumps(info, ensure_ascii=False, indent=2)
+    (folder / name).with_suffix(".json").write_text(text, encoding="utf-8", newline="\n")
     return name
+
+
+def result_path(name: str) -> Path:
+    """저장 폴더의 결과 파일 경로.
+
+    Args:
+        name: 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
+
+    Raises:
+        EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
+    """
+    if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.png', name):
+        raise EditError("결과 파일 이름이 아닙니다")
+    path = save_dir() / name
+    if not path.is_file():
+        raise EditError("그런 결과 파일이 없습니다")
+    return path
+
+
+def source_path(name: str) -> Path:
+    """원본 폴더의 원본 사진 경로.
+
+    Args:
+        name: save_source 가 붙인 파일 이름(해시 16자리.확장자)만 받는다.
+
+    Raises:
+        EditError: 이름이 그 꼴이 아니거나 그런 파일이 없을 때.
+    """
+    if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]+", name):
+        raise EditError("원본 파일 이름이 아닙니다")
+    path = source_dir() / name
+    if not path.is_file():
+        raise EditError("그런 원본 파일이 없습니다")
+    return path
+
+
+def list_results() -> list[dict[str, Any]]:
+    """저장 폴더의 결과 전부 — 갤러리 화면이 쓴다.
+
+    Returns:
+        최근에 만든 것부터 [{file, created(만든 때, ISO), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
+        (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds)이고,
+        정보 파일이 없는 결과는 file·created 만 든다.
+    """
+    folder = save_dir()
+    if not folder.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for path in sorted(folder.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True):
+        side = path.with_suffix(".json")
+        info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+        made = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+        out.append({**info, "file": path.name, "created": made})
+    return out
 
 
 def delete_result(name: str) -> None:
     """저장 폴더의 결과 파일 하나를 지운다(되돌릴 수 없다).
+
+    만든 정보 파일도 함께 지우고, 그 결과의 원본을 쓰는 다른 결과가 없으면 원본도 지운다.
 
     Args:
         name: 지울 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
@@ -172,12 +259,15 @@ def delete_result(name: str) -> None:
     Raises:
         EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
     """
-    if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.png', name):
-        raise EditError("지울 수 없는 파일 이름입니다")
-    path = save_dir() / name
-    if not path.is_file():
-        raise EditError("그런 결과 파일이 없습니다")
+    path = result_path(name)
+    side = path.with_suffix(".json")
     path.unlink()
+    if not side.is_file():
+        return
+    source = json.loads(side.read_text(encoding="utf-8")).get("source")
+    side.unlink()
+    if source and all(r.get("source") != source for r in list_results()):
+        (source_dir() / source).unlink(missing_ok=True)
 
 
 def prompts_file() -> Path:
@@ -596,6 +686,7 @@ async def edit(
     seed: int | None = None,
     options: dict[str, float] | None = None,
     source_name: str = "photo",
+    keep: str = "",
 ) -> AsyncGenerator[dict[str, Any], None]:
     """사진 한 장을 지시문대로 편집하며 진행 이벤트를 차례로 낸다.
 
@@ -605,11 +696,12 @@ async def edit(
 
     Args:
         data: 원본 사진 파일 내용(브라우저가 올린 그대로 — PNG·JPEG·WebP 등).
-        prompt: 지시문.
+        prompt: 지시문 중 바꿀 것.
         name: 모델 이름(photo.edit.models 의 키).
         seed: 잡음 시드. None 이면 무작위.
         options: 이번 요청에서만 바꿀 값(steps·cfg·guidance·megapixels — apply_options 참고).
         source_name: 원본 사진 파일 이름 — 결과를 저장할 파일 이름의 앞부분이 된다.
+        keep: 지시문 중 지킬 것(비워도 된다) — 바꿀 것 뒤에 붙여 모델에 넘긴다. 만든 정보에는 둘을 따로 적는다.
 
     Yields:
         {"type": "stage", "label": 단계 이름} — 단계가 바뀔 때
@@ -635,11 +727,15 @@ async def edit(
         raise EditError(
             f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
         )
-    prompt = prompt.strip()
-    if not prompt or len(prompt) > MAX_PROMPT:
-        raise EditError(f"지시문은 1~{MAX_PROMPT}자여야 합니다")
+    # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
+    change, keep = prompt.strip(), keep.strip()
+    prompt = " ".join(filter(None, [change, keep]))
+    if not change or len(prompt) > MAX_PROMPT:
+        raise EditError(f"지시문은 바꿀 것과 지킬 것을 합쳐 1~{MAX_PROMPT}자여야 합니다")
     try:
-        source = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+        opened = Image.open(io.BytesIO(data))
+        source_format = (opened.format or "png").lower()
+        source = ImageOps.exif_transpose(opened).convert("RGB")
     except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
         raise EditError("사진을 읽지 못했습니다") from e
     if _running:
@@ -658,7 +754,7 @@ async def edit(
             node["inputs"]["filename_prefix"] = f"edit_{uuid.uuid4().hex[:8]}"
 
     _running = True
-    keep = False  # 끝까지 갔을 때만 엔진을 켜 둔다
+    kept = False  # 끝까지 갔을 때만 엔진을 켜 둔다
     t0 = time.perf_counter()
     # 단계 이름 -> 그 단계에 쓴 초. 노드 실행 순서에 따라 같은 단계에 여러 번 들어가므로 합친다
     spent: dict[str, float] = {}
@@ -777,9 +873,28 @@ async def edit(
             png = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
         with Image.open(io.BytesIO(png)) as result:
             width, height = result.size
-        saved_as = save_result(png, source_name, name)
+        # 만든 정보 — 갤러리에서 보고, 같은 설정으로 다시 만들 때 화면을 채우는 데 쓴다
+        used = tunables(model)
+        if "megapixels" in used:
+            used["megapixels"] = megapixels
+        info = {
+            "model": name,
+            "label": model["label"],
+            "change": change,
+            "keep": keep,
+            "seed": seed,
+            "options": used,
+            "lora": model.get("lora", ""),
+            "loras": model["loras"],
+            "source": save_source(data, source_format),
+            "source_name": source_name,
+            "width": width,
+            "height": height,
+            "seconds": round(time.perf_counter() - t0, 1),
+        }
+        saved_as = save_result(png, source_name, name, info)
         enter("")  # 마지막 단계를 닫는다
-        keep = True
+        kept = True
         yield {
             "type": "done",
             "png": png,
@@ -796,7 +911,7 @@ async def edit(
         log.exception("photo edit failed: %s", e)
         raise EditError(f"편집 엔진과 주고받다 실패했습니다: {e}") from e
     finally:
-        if not keep:
+        if not kept:
             _kill_engine()
         # 원본·결과는 남기지 않는다(실행 기록 comfy.log 만 엔진을 다시 띄울 때까지 둔다)
         shutil.rmtree(work / "in", ignore_errors=True)

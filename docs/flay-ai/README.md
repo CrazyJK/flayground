@@ -69,7 +69,7 @@
   화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
   고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
   그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
-  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 `prompt`(1~2000자) + 모델 이름 `model` +
+  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다, 합쳐 1~2000자) + 모델 이름 `model` +
   `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
   범위 밖이면 `error`) → SSE: `stage`(단계 이름 `label`) · `progress`(그리는 단계
   `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·
@@ -91,8 +91,14 @@
   `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`·`clip2`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
   ComfyUI-GGUF 커스텀 노드로 읽는다. 편집 크기는 약 100만 화소(`photo.edit.megapixels`)이고 결과도 그 크기다. 결과는
   `photo.edit.save_dir` 에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
-  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 그 폴더의 결과 파일
-  하나를 지운다(없으면 404). 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
+  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 같은 이름의 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
+  `options`(쓴 값)·`lora`·`loras`·`source`·`source_name`·`width`·`height`·`seconds`)를 적고, 원본 사진은 그 폴더 아래
+  `sources/` 에 내용 해시 이름(`SHA-256 앞 16자리.형식`)으로 둔다 — 내용이 같은 사진은 한 벌만 둔다.
+  `GET /api/photo/edit/results` → `{results: [{file, created, …만든 정보}]}` 는 그 폴더의 결과 전부(최근 것부터 — 정보 파일이
+  없는 PNG 는 `file`·`created` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
+  원본 사진을 준다. `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본을
+  쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주고, 고른 결과의 원본 사진·모델·
+  값·시드·LoRA·지시문을 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있으면 바꿀지 묻는다). 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
   다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨
   이어서 편집할 수 있다. 자주 쓰는 지시문은 제목을 붙여 `photo.edit.prompts_file`(JSON)에 저장한다 —
   `GET /api/photo/edit/prompts` → `{prompts: [{title, change, keep}]}`, `PUT /api/photo/edit/prompts`(같은 모양의 목록 전체)

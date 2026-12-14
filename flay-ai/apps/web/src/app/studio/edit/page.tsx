@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
+import Gallery, { type StoredResult } from "./Gallery";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
@@ -152,8 +153,10 @@ async function fetchEngineOn(): Promise<boolean> {
  * "임시 메모" 탭에는 다듬는 중인 지시문을 자유롭게 적어 둔다(브라우저에 보관).
  * 편집은 수십 초에서 수 분이 걸려, 그동안 결과 자리에 그리는 도중의 모습과 지금 단계를 보여 주고 중지할 수 있다.
  * 편집 엔진은 첫 편집 때 켜져 편집이 끝나도 켜져 있고(다음 편집이 바로 시작), 왼쪽 칸 아래의 버튼으로 끈다.
- * 결과는 서버가 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
+ * 결과는 서버가 만든 정보·원본 사진과 함께 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
  * 만든 결과는 오른쪽 목록에 쌓이고 누르면 화면 가득 크게 보며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
+ * "갤러리"는 저장 폴더의 결과를 전부 보여 주고, 거기서 고른 결과의 설정(원본 사진·모델·값·시드·LoRA·지시문)을
+ * 이 화면에 채워 다시 만들 수 있다 — 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
  */
 export default function PhotoEditPage() {
   const [models, setModels] = useState<Model[] | null>(null);
@@ -183,6 +186,7 @@ export default function PhotoEditPage() {
   const [results, setResults] = useState<Result[]>([]);
   const [shownId, setShownId] = useState<number | null>(null); // 가운데에 보이는 결과 — 새로 만들면 그것
   const [zoomId, setZoomId] = useState<number | null>(null); // 화면 가득 크게 보는 결과
+  const [galleryOpen, setGalleryOpen] = useState(false); // 갤러리가 열려 있는지
   const [running, setRunning] = useState(false); // 편집이 도는 중인지
   const [stage, setStage] = useState(""); // 지금 단계
   const [elapsed, setElapsed] = useState(0); // 지금 편집을 시작한 뒤 지난 시간(초)
@@ -271,7 +275,7 @@ export default function PhotoEditPage() {
   async function run() {
     const m = picked;
     if (!file || !change.trim() || !m?.ready || running) return;
-    // 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
+    // 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 여기서는 길이 확인과 결과 표시에 쓴다
     const text = [change.trim(), keep.trim()].filter(Boolean).join(" ");
     if (text.length > MAX_PROMPT) {
       setError(`바꿀 것과 지킬 것을 합쳐 ${MAX_PROMPT}자를 넘습니다(지금 ${text.length}자)`);
@@ -282,7 +286,8 @@ export default function PhotoEditPage() {
     window.localStorage.setItem(KEEP_STORAGE_KEY, keep.trim());
     const form = new FormData();
     form.append("file", file);
-    form.append("prompt", text);
+    form.append("prompt", change.trim());
+    form.append("keep", keep.trim());
     form.append("model", m.name);
     if (seed.trim()) form.append("seed", seed.trim());
     // 이 모델에 입력해 둔 값만 보낸다 — 빈칸은 서버 기본값
@@ -473,6 +478,44 @@ export default function PhotoEditPage() {
     const blob = await (await fetch(shown.image)).blob();
     onPick(new File([blob], shown.file, { type: "image/png" }));
     if (fileRef.current) fileRef.current.value = "";
+  }
+
+  /**
+   * 갤러리에서 고른 결과를 만들 때의 설정을 이 화면에 채운다 — 원본 사진, 모델, 바꿀 수 있는 값, 시드, 지시문,
+   * 그 모델에 붙일 LoRA. 올려 둔 사진이 있으면 바꿀지 먼저 묻고, 채운 뒤 갤러리를 닫는다.
+   * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
+   */
+  async function redo(item: StoredResult) {
+    const m = models?.find((x) => x.name === item.model);
+    if (running || !m || !item.source) {
+      if (!m) setError(`이 결과를 만든 모델이 지금 설정에 없습니다: ${item.model}`);
+      setGalleryOpen(false);
+      return;
+    }
+    if (
+      file &&
+      !window.confirm("지금 올려 둔 사진과 지시문·설정을 이 결과를 만들 때의 것으로 바꿀까요?")
+    )
+      return;
+    setGalleryOpen(false);
+    try {
+      const url = `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(item.source)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      onPick(new File([blob], item.source_name ?? item.source, { type: blob.type }));
+    } catch (e) {
+      setError(`원본 사진을 가져오지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (fileRef.current) fileRef.current.value = "";
+    setModel(m.name);
+    const values = Object.entries(item.options ?? {}).map(([k, v]) => [k, String(v)]);
+    setTweaks((t) => ({ ...t, [m.name]: Object.fromEntries(values) }));
+    setSeed(String(item.seed ?? ""));
+    setChange(item.change ?? "");
+    setKeep(item.keep ?? "");
+    await storeLoras(m.name, item.loras ?? []);
   }
 
   /**
@@ -837,6 +880,9 @@ export default function PhotoEditPage() {
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold tracking-tight">만든 결과</h2>
                 <p className="break-all text-xs text-muted-foreground">저장 폴더: {saveDir}</p>
+                <button onClick={() => setGalleryOpen(true)} className={SMALL_BUTTON}>
+                  갤러리
+                </button>
               </div>
               {results.length === 0 && (
                 <p className="text-xs text-muted-foreground">
@@ -1113,6 +1159,16 @@ export default function PhotoEditPage() {
             {error && <p className="text-xs text-destructive">{error}</p>}
           </div>
         </div>
+      )}
+
+      {galleryOpen && (
+        <Gallery
+          saveDir={saveDir}
+          busy={running}
+          paramLabel={(name) => PARAM_TEXT[name]?.label ?? name}
+          onRedo={(item) => void redo(item)}
+          onClose={() => setGalleryOpen(false)}
+        />
       )}
 
       {/* 화면 가득 크게 보기 — 아무 곳이나 누르거나 Esc 로 닫는다 */}

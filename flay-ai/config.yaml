@@ -217,7 +217,13 @@ photo:
   edit:
     comfy_dir:   "C:/kamoru/Apps/ComfyUI_windows_portable"  # python_embeded/ 와 ComfyUI/ 가 있는 폴더
     comfy_port:  8189          # 편집 전용 포트 — 엔진을 새로 띄울 때 여기 남아 있는 프로그램은 끝낸다
-    comfy_args:  []            # ComfyUI 에 더 줄 실행 옵션(예: ["--reserve-vram", "1.0"])
+    # ComfyUI 에 더 줄 실행 옵션.
+    # --cache-classic = 남은 RAM 이 모자라도 앞 편집에서 읽어 둔 모델·지시문 결과를 버리지 않는다 — 같은 설정으로
+    #   이어 만들 때 모델을 다시 올리지 않는다(기본 동작은 남은 RAM 이 전체의 10% 아래면 버려, RAM 을 많이 쓰는
+    #   Qwen 은 매 편집마다 모델을 처음부터 다시 올린다).
+    # --reserve-vram N = GPU 메모리를 N GB 남기고 모델을 올린다 — 꽉 채워 올리면 그리는 동안 GPU 메모리가 넘쳐
+    #   드라이버가 시스템 메모리(공유 GPU 메모리)를 빌려 쓰고, 그러면 그리는 단계가 몇 배 느려진다.
+    comfy_args:  ["--cache-classic", "--reserve-vram", "2.0"]
     start_timeout_sec: 120     # ComfyUI 가 뜰 때까지 기다리는 한도
     work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
     save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름-원본이름-날짜_시간.png (+ 같은 이름 .json = 만든 정보, sources/ = 원본 사진)

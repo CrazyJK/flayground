@@ -9,12 +9,13 @@ const SMALL_BUTTON =
 export const WHEEL_GAP_MS = 200; // 휠로 그림을 넘긴 뒤 다음 넘김까지 기다리는 시간 — 한 번 굴림에 여러 장 넘어가지 않게
 
 /**
- * 서버 저장 폴더의 결과 하나 — file·created 는 늘 있고, 나머지(만든 정보)는 정보 파일이 있는 결과에만 있다.
+ * 서버 저장 폴더의 결과 하나 — file·created·favorite(favorite 폴더에 있는지)는 늘 있고, 나머지(만든 정보)는 정보 파일이 있는 결과에만 있다.
  * options 는 만들 때 쓴 값(값 이름 -> 값), source 는 서버가 보관한 원본 사진의 이름, source_name 은 올린 파일 이름
  */
 export type StoredResult = {
   file: string;
   created: string;
+  favorite: boolean;
   model?: string;
   label?: string;
   change?: string;
@@ -42,6 +43,7 @@ const resultUrl = (file: string) =>
  * 갤러리 — 서버 저장 폴더에 있는 편집 결과를 전부 최근 것부터 보여 준다(지시 편집 화면 위에 가득 덮는다).
  * 그림을 누르면 그 결과를 크게 놓고 만든 정보(모델·쓴 값·시드·LoRA·지시문)를 보여 주며(원본 사진은 보이지 않는다),
  * 그림 위에서 휠을 굴리거나 방향키를 누르면 이전(← ↑ · 휠 위 = 더 최근)·다음(→ ↓ · 휠 아래) 결과로 넘어간다.
+ * "favorite 로 이동"은 파일을 서버의 favorite 폴더로 옮기고(목록에 ★ 로 보인다) 다시 누르면 모델 폴더로 되돌린다.
  * "이 설정으로 다시 만들기"는 그 정보를 지시 편집 화면에 넘기고, "지우기"는 저장된 파일을 지운다.
  * 만든 정보가 없는 결과(정보를 적기 전에 만든 파일)는 그림만 보고 지울 수 있다.
  * Esc 는 자세히 보기에서 목록으로, 목록에서 갤러리 닫기.
@@ -121,6 +123,29 @@ export default function Gallery({
     }
     setItems((list) => list && list.filter((x) => x.file !== r.file));
     setOpenFile(null);
+    setError("");
+  }
+
+  /**
+   * 결과를 favorite 폴더로 옮기거나, 이미 거기 있으면 모델 폴더로 되돌린다.
+   * @param r 옮길 결과
+   */
+  async function toggleFavorite(r: StoredResult) {
+    const on = !r.favorite;
+    try {
+      const res = await fetch(`${resultUrl(r.file)}/favorite`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e) {
+      setError(`옮기지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    setItems(
+      (list) => list && list.map((x) => (x.file === r.file ? { ...x, favorite: on } : x))
+    );
     setError("");
   }
 
@@ -205,6 +230,17 @@ export default function Gallery({
             >
               이 설정으로 다시 만들기
             </button>
+            <button
+              onClick={() => void toggleFavorite(open)}
+              title={
+                open.favorite
+                  ? "파일을 원래 모델 폴더로 되돌립니다"
+                  : "파일을 저장 폴더 아래 favorite 폴더로 옮깁니다"
+              }
+              className={SMALL_BUTTON}
+            >
+              {open.favorite ? "★ favorite 에서 빼기" : "☆ favorite 로 이동"}
+            </button>
             <button onClick={() => void remove(open)} className={SMALL_BUTTON}>
               지우기
             </button>
@@ -234,7 +270,10 @@ export default function Gallery({
                   decoding="async"
                   className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
                 />
-                <span className="block truncate text-xs">{r.label ?? r.file}</span>
+                <span className="block truncate text-xs">
+                  {r.favorite && "★ "}
+                  {r.label ?? r.file}
+                </span>
                 <span className="block text-xs text-muted-foreground tabular-nums">
                   {r.created.replace("T", " ")}
                 </span>

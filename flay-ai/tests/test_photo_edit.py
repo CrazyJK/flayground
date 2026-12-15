@@ -24,6 +24,7 @@ from packages.photo.edit import (
     save_prompts,
     save_result,
     save_source,
+    set_favorite,
     source_path,
     stop_engine,
     tunables,
@@ -317,7 +318,7 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
     listed = {r["file"]: r for r in list_results()}
     assert set(listed) == {first, second, "plain.png"}
     assert listed[first]["model"] == "klein4" and listed[first]["source"] == source
-    assert set(listed["plain.png"]) == {"file", "created"}
+    assert set(listed["plain.png"]) == {"file", "created", "favorite"}
 
     # 같은 원본을 쓰는 결과가 남아 있으면 원본을 두고, 마지막 결과를 지울 때 함께 지운다
     delete_result(first)
@@ -327,6 +328,34 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
     with pytest.raises(EditError):
         source_path(source)
     assert [r["file"] for r in list_results()] == ["plain.png"]
+
+
+def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:
+    """favorite 로 옮기면 결과와 만든 정보가 함께 가고, 목록·원본은 그대로이며, 되돌리면 모델 폴더로 간다."""
+    source = save_source(b"photo", "png")
+    name = save_result(b"1", "a-b.png", "klein4", {"model": "klein4", "source": source})
+    info = f"{Path(name).stem}.json"
+    before = list_results()[0]
+    assert before["favorite"] is False
+
+    for _ in range(2):  # 이미 옮긴 것을 또 옮겨도 그대로다
+        set_favorite(name, True)
+        assert (save_folder / "favorite" / name).read_bytes() == b"1"
+        assert (save_folder / "favorite" / "info" / info).is_file()
+        assert not (save_folder / "klein4" / name).exists()
+        assert not (save_folder / "klein4" / "info" / info).exists()
+        assert list_results() == [{**before, "favorite": True}]
+
+    set_favorite(name, False)
+    assert (save_folder / "klein4" / name).is_file() and list_results() == [before]
+    assert (save_folder / "klein4" / "info" / info).is_file()
+
+    # favorite 에 있는 결과도 지울 수 있고, 안 쓰는 원본도 함께 지운다
+    set_favorite(name, True)
+    delete_result(name)
+    assert list_results() == [] and not (save_folder / "sources" / source).exists()
+    with pytest.raises(EditError):
+        set_favorite(name, True)
 
 
 def test_stop_engine_is_harmless_when_off_and_refused_while_editing(monkeypatch) -> None:

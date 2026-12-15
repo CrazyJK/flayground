@@ -94,9 +94,10 @@
   또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 모델 폴더 아래 `info/` 의 같은 이름 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
   `options`(쓴 값)·`lora`·`loras`·`source`·`source_name`·`width`·`height`·`seconds`)를 적고, 원본 사진은 `photo.edit.save_dir` 아래
   `sources/` 에 내용 해시 이름(`SHA-256 앞 16자리.형식`)으로 둔다 — 내용이 같은 사진은 한 벌만 둔다.
-  `GET /api/photo/edit/results` → `{results: [{file, created, …만든 정보}]}` 는 모든 모델 폴더의 결과 전부(최근 것부터 — 정보 파일이
-  없는 PNG 는 `file`·`created` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
-  원본 사진을 준다. `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본을
+  `GET /api/photo/edit/results` → `{results: [{file, created, favorite, …만든 정보}]}` 는 모든 모델 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
+  없는 PNG 는 `file`·`created`·`favorite` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
+  원본 사진을 준다. `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
+  `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 모델 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본을
   쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주고, 고른 결과의 원본 사진·모델·
   값·시드·LoRA·지시문을 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있으면 바꿀지 묻는다). 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
   다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨

@@ -17,10 +17,11 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, image, file, width, height, seed, seconds, stages}
                  | {type: error, message}
-  GET  /edit/results  -> {results: [{file, created, model?, label?, change?, keep?, seed?, options?, lora?,
+  GET  /edit/results  -> {results: [{file, created, favorite, model?, label?, change?, keep?, seed?, options?, lora?,
                  loras?, source?, source_name?, width?, height?, seconds?}]} — 저장한 결과 전부(최근 것부터)
   GET  /edit/results/{name}  -> 결과 PNG 파일
   GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
+  PUT  /edit/results/{name}/favorite  (json: {on}) -> {favorite} — favorite 폴더로 옮기기·되돌리기
   DELETE /edit/results/{name}  -> {deleted} — 자동 저장한 결과 파일 지우기(만든 정보·안 쓰는 원본도)
   GET  /edit/engine  -> {on} — 편집 엔진이 켜져 있는지(편집이 끝나도 켜 둔다)
   DELETE /edit/engine  -> {on: false} — 편집 엔진 끄기(GPU 메모리 돌려주기)
@@ -66,6 +67,7 @@ from packages.photo.edit import (
     save_dir,
     save_loras,
     save_prompts,
+    set_favorite,
     source_path,
     stop_engine,
 )
@@ -204,7 +206,7 @@ def put_edit_loras(request: Request, model: str, body: Loras) -> dict[str, Any]:
 
 @router.get("/edit/results")
 def edit_results() -> dict[str, Any]:
-    """저장 폴더의 편집 결과 전부(최근 것부터) — 결과마다 파일 이름·만든 때와, 있으면 만든 정보."""
+    """저장 폴더의 편집 결과 전부(최근 것부터) — 결과마다 파일 이름·만든 때·favorite 여부와, 있으면 만든 정보."""
     return {"results": list_results()}
 
 
@@ -224,6 +226,23 @@ def edit_source_file(name: str) -> FileResponse:
         return FileResponse(source_path(name))
     except EditError as e:
         raise HTTPException(404, str(e)) from e
+
+
+class FavoriteMark(BaseModel):
+    """결과를 favorite 폴더에 둘지 — true 면 옮기고 false 면 모델 폴더로 되돌린다."""
+
+    on: bool
+
+
+@router.put("/edit/results/{name}/favorite")
+def mark_edit_result(request: Request, name: str, body: FavoriteMark) -> dict[str, bool]:
+    """저장한 편집 결과를 만든 정보와 함께 favorite 폴더로 옮기거나 되돌린다. 없는 파일이면 404."""
+    _localhost_only(request)
+    try:
+        set_favorite(name, body.on)
+    except EditError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"favorite": body.on}
 
 
 @router.delete("/edit/results/{name}")

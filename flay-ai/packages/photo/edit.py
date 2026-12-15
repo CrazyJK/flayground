@@ -17,6 +17,7 @@
 내려받지 않고 그 파일을 쓴다.
 결과마다 모델 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고,
 원본 사진은 저장 폴더 아래 sources 에 내용 해시 이름으로 둔다 — 같은 사진으로 여러 번 편집해도 원본은 한 벌이다.
+갤러리에서 고른 결과는 만든 정보와 함께 저장 폴더 아래 favorite 폴더로 옮긴다.
 
 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일 — 화풍·인물·질감 같은 특정 성향을 더한다)를
 골라 붙일 수 있다. 붙일 수 있는 파일은 ComfyUI 의 models/loras 폴더에 있는 것이고, 모델별로 고른
@@ -147,6 +148,11 @@ def source_dir() -> Path:
     return save_dir() / "sources"
 
 
+def favorite_dir() -> Path:
+    """마음에 들어 따로 모은 결과를 두는 폴더 — 저장 폴더 아래 `favorite`(모델 폴더와 같은 구조)."""
+    return save_dir() / "favorite"
+
+
 def save_source(data: bytes, fmt: str) -> str:
     """원본 사진을 원본 폴더에 둔다 — 내용이 같은 사진이 이미 있으면 다시 쓰지 않는다.
 
@@ -168,7 +174,7 @@ def save_source(data: bytes, fmt: str) -> str:
 
 
 def info_path(path: Path) -> Path:
-    """결과의 만든 정보 파일 경로 — 결과가 있는 모델 폴더 아래 `info` 의 같은 이름 `.json`.
+    """결과의 만든 정보 파일 경로 — 결과가 있는 폴더(모델 폴더·favorite) 아래 `info` 의 같은 이름 `.json`.
 
     Args:
         path: 결과 PNG 파일 경로.
@@ -209,7 +215,7 @@ def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> st
 
 
 def result_path(name: str) -> Path:
-    """저장 폴더의 결과 파일 경로 — 모델 이름 폴더들에서 그 이름의 파일을 찾는다.
+    """저장 폴더의 결과 파일 경로 — 모델 이름 폴더들과 favorite 에서 그 이름의 파일을 찾는다.
 
     파일 이름이 모델 이름으로 시작해 폴더가 달라도 겹치지 않으므로 이름만으로 찾는다.
 
@@ -245,12 +251,12 @@ def source_path(name: str) -> Path:
 
 
 def list_results() -> list[dict[str, Any]]:
-    """저장 폴더의 결과 전부(모든 모델 폴더) — 갤러리 화면이 쓴다.
+    """저장 폴더의 결과 전부(모든 모델 폴더와 favorite) — 갤러리 화면이 쓴다.
 
     Returns:
-        최근에 만든 것부터 [{file, created(만든 때, ISO), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
+        최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
         (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds)이고,
-        정보 파일이 없는 결과는 file·created 만 든다.
+        정보 파일이 없는 결과는 file·created·favorite 만 든다.
     """
     paths = [p for p in save_dir().glob("*/*.png") if p.parent != source_dir()]
     out: list[dict[str, Any]] = []
@@ -258,8 +264,29 @@ def list_results() -> list[dict[str, Any]]:
         side = info_path(path)
         info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
         made = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
-        out.append({**info, "file": path.name, "created": made})
+        favorite = path.parent == favorite_dir()
+        out.append({**info, "file": path.name, "created": made, "favorite": favorite})
     return out
+
+
+def set_favorite(name: str, on: bool) -> None:
+    """결과를 favorite 폴더로 옮기거나 원래 모델 폴더로 되돌린다 — 만든 정보 파일도 함께 옮긴다.
+
+    Args:
+        name: 결과 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
+        on: True 면 favorite 폴더로, False 면 파일 이름 앞의 모델 이름 폴더로. 이미 그 상태면 그대로 둔다.
+
+    Raises:
+        EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
+    """
+    path = result_path(name)
+    if (path.parent == favorite_dir()) == on:
+        return
+    target = (favorite_dir() if on else save_dir() / name.split("-")[0]) / name
+    info_path(target).parent.mkdir(parents=True, exist_ok=True)
+    path.rename(target)
+    if info_path(path).is_file():
+        info_path(path).rename(info_path(target))
 
 
 def delete_result(name: str) -> None:

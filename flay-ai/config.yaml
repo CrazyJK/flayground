@@ -226,7 +226,7 @@ photo:
     comfy_args:  ["--cache-classic", "--reserve-vram", "2.0"]
     start_timeout_sec: 120     # ComfyUI 가 뜰 때까지 기다리는 한도
     work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
-    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름/모델이름-원본이름-날짜_시간.png (+ 모델이름/info/ = 만든 정보 .json, sources/ = 원본 사진)
+    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름/모델이름-원본이름-날짜_시간.png (+ 모델이름/info/ = 만든 정보 .json, sources/ = 원본 사진, favorite/ = 갤러리에서 고른 결과)
     prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
     loras_file:  "data/photo/edit_loras.json"  # 화면에서 모델별로 붙인 LoRA 목록(ComfyUI models/loras 의 파일)
     # LoRA 파일 설명 — 화면의 LoRA 칸에 보여 준다. 키는 ComfyUI models/loras 기준 파일 이름(하위 폴더는 / 로).

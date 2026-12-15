@@ -26,7 +26,7 @@ src/
 GEMINI_API_KEY=...
 OPENAI_COMPAT_BASE_URL=https://openrouter.ai/api/v1   # 외부 OpenAI 호환 API — 세 값이 모두 있어야 활성화
 OPENAI_COMPAT_API_KEY=...
-OPENAI_COMPAT_MODELS=nvidia/nemotron-3-super-120b-a12b:free,...   # 쉼표 구분, 서비스 표기 그대로, 첫 항목으로 기동 시 검증
+OPENAI_COMPAT_MODELS=제공자/모델명:free,...   # 쉼표 구분, 서비스 표기 그대로, 첫 항목으로 기동 시 검증
 LOCAL_AI_ENDPOINT=http://127.0.0.1:11434/v1
 ```
 

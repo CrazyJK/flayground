@@ -27,7 +27,7 @@ export interface Config {
   geminiApiKey: string | undefined;
   /**
    * 외부 OpenAI 호환 API(OpenRouter·Groq 등). baseUrl·apiKey·models 가 모두 있어야 활성화.
-   * 모델 ID 는 해당 서비스 표기 그대로(예: OpenRouter `nvidia/nemotron-3-super-120b-a12b:free`).
+   * 모델 ID 는 해당 서비스 표기 그대로(예: OpenRouter `제공자/모델명:free`).
    */
   openaiCompat: {
     baseUrl: string | undefined;

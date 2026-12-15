@@ -90,11 +90,11 @@
   `family`(flux2 · kontext · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
   `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`·`clip2`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
   ComfyUI-GGUF 커스텀 노드로 읽는다. 편집 크기는 약 100만 화소(`photo.edit.megapixels`)이고 결과도 그 크기다. 결과는
-  `photo.edit.save_dir` 에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
-  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 같은 이름의 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
-  `options`(쓴 값)·`lora`·`loras`·`source`·`source_name`·`width`·`height`·`seconds`)를 적고, 원본 사진은 그 폴더 아래
+  `photo.edit.save_dir` 아래 모델 이름 폴더에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
+  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 모델 폴더 아래 `info/` 의 같은 이름 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
+  `options`(쓴 값)·`lora`·`loras`·`source`·`source_name`·`width`·`height`·`seconds`)를 적고, 원본 사진은 `photo.edit.save_dir` 아래
   `sources/` 에 내용 해시 이름(`SHA-256 앞 16자리.형식`)으로 둔다 — 내용이 같은 사진은 한 벌만 둔다.
-  `GET /api/photo/edit/results` → `{results: [{file, created, …만든 정보}]}` 는 그 폴더의 결과 전부(최근 것부터 — 정보 파일이
+  `GET /api/photo/edit/results` → `{results: [{file, created, …만든 정보}]}` 는 모든 모델 폴더의 결과 전부(최근 것부터 — 정보 파일이
   없는 PNG 는 `file`·`created` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
   원본 사진을 준다. `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본을
   쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주고, 고른 결과의 원본 사진·모델·

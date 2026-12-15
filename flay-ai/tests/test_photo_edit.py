@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -207,7 +208,7 @@ def save_folder(tmp_path, monkeypatch):
 
 
 def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) -> None:
-    """저장 이름은 모델이름-원본이름-날짜_시간.png 이고, 같은 초에 또 저장해도 덮어쓰지 않는다."""
+    """모델 이름 폴더에 모델이름-원본이름-날짜_시간.png 로 저장하고, 같은 초에 또 저장해도 덮어쓰지 않는다."""
 
     class Frozen(datetime):
         """now() 가 늘 같은 때를 돌려주는 시계 — 같은 초에 저장하는 경우를 만든다."""
@@ -219,14 +220,14 @@ def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) ->
     monkeypatch.setattr("packages.photo.edit.datetime", Frozen)
     first = save_result(b"one", "trip/photo 1.webp", "klein4", {})
     assert first == "klein4-photo 1-20261213_183050.png"
-    assert (save_folder / first).read_bytes() == b"one"
+    assert (save_folder / "klein4" / first).read_bytes() == b"one"
 
     # 같은 초에 다시 저장하면 끝에 -2, -3 을 붙인다
     assert (
         save_result(b"two", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-2.png"
     )
     assert save_result(b"3", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-3.png"
-    assert (save_folder / first).read_bytes() == b"one"
+    assert (save_folder / "klein4" / first).read_bytes() == b"one"
     # 파일 이름에 못 쓰는 글자는 바꾸고, 이름이 비면 photo 로 한다
     assert save_result(b"x", "a*b?.png", "qwen8", {}) == "qwen8-a_b_-20261213_183050.png"
     assert save_result(b"x", " . ", "qwen", {}) == "qwen-photo-20261213_183050.png"
@@ -288,11 +289,12 @@ def test_delete_result_removes_only_plain_png_names(save_folder) -> None:
     """폴더 안의 .png 파일 이름만 지운다 — 폴더를 벗어나는 이름과 없는 파일은 거절한다."""
     name = save_result(b"one", "photo.webp", "klein4", {})
     (save_folder / "keep.txt").write_text("x")
-    for bad in ("../" + name, "keep.txt", "sub/" + name, "nothing.png"):
+    source = save_source(b"photo", "png")  # 원본 폴더의 사진은 결과가 아니다
+    for bad in ("../" + name, "keep.txt", "klein4/" + name, "nothing.png", source):
         with pytest.raises(EditError):
             delete_result(bad)
     delete_result(name)
-    assert not (save_folder / name).exists() and (save_folder / "keep.txt").exists()
+    assert not (save_folder / "klein4" / name).exists() and (save_folder / "keep.txt").exists()
 
 
 def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> None:
@@ -307,8 +309,11 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
             source_path(bad)
 
     first = save_result(b"1", "a.jpg", "klein4", {"model": "klein4", "source": source})
+    # 만든 정보는 모델 폴더 아래 info 에 둔다
+    info = save_folder / "klein4" / "info" / f"{Path(first).stem}.json"
+    assert info.is_file() and [p.name for p in info.parent.parent.glob("*.*")] == [first]
     second = save_result(b"2", "b.jpg", "qwen", {"model": "qwen", "source": source})
-    (save_folder / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
+    (save_folder / "qwen" / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
     listed = {r["file"]: r for r in list_results()}
     assert set(listed) == {first, second, "plain.png"}
     assert listed[first]["model"] == "klein4" and listed[first]["source"] == source
@@ -317,7 +322,7 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
     # 같은 원본을 쓰는 결과가 남아 있으면 원본을 두고, 마지막 결과를 지울 때 함께 지운다
     delete_result(first)
     assert source_path(source).is_file()
-    assert not (save_folder / first).with_suffix(".json").exists()
+    assert not info.exists()
     delete_result(second)
     with pytest.raises(EditError):
         source_path(source)

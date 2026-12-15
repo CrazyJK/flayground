@@ -13,9 +13,10 @@
 잡이 시작될 때, 서버가 뜨고 내려갈 때). 편집이 실패하거나 도중에 그만두면 프로그램을 꺼서 끝낸다 —
 다음 편집이 새로 띄운다.
 
-결과는 저장 폴더(photo.edit.save_dir)에 PNG 로 자동 저장한다 — 화면은 내려받지 않고 그 파일을 쓴다.
-결과마다 같은 이름의 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은 저장 폴더
-아래 sources 에 내용 해시 이름으로 둔다 — 같은 사진으로 여러 번 편집해도 원본은 한 벌이다.
+결과는 저장 폴더(photo.edit.save_dir) 아래 모델 이름 폴더에 PNG 로 자동 저장한다 — 화면은
+내려받지 않고 그 파일을 쓴다.
+결과마다 모델 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고,
+원본 사진은 저장 폴더 아래 sources 에 내용 해시 이름으로 둔다 — 같은 사진으로 여러 번 편집해도 원본은 한 벌이다.
 
 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일 — 화풍·인물·질감 같은 특정 성향을 더한다)를
 골라 붙일 수 있다. 붙일 수 있는 파일은 ComfyUI 의 models/loras 폴더에 있는 것이고, 모델별로 고른
@@ -166,8 +167,17 @@ def save_source(data: bytes, fmt: str) -> str:
     return name
 
 
+def info_path(path: Path) -> Path:
+    """결과의 만든 정보 파일 경로 — 결과가 있는 모델 폴더 아래 `info` 의 같은 이름 `.json`.
+
+    Args:
+        path: 결과 PNG 파일 경로.
+    """
+    return path.parent / "info" / f"{path.stem}.json"
+
+
 def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> str:
-    """편집 결과와 그 결과를 만든 정보를 저장 폴더에 쓴다.
+    """편집 결과와 그 결과를 만든 정보를 저장 폴더 아래 모델 이름 폴더에 쓴다.
 
     파일 이름은 `모델이름-원본이름-날짜_시간.png`(날짜_시간 = 만든 때, YYYYMMDD_HHMMSS). 같은 사진으로
     여러 번 돌려도 만든 때가 달라 덮어쓰지 않고, 같은 초에 또 저장하면 끝에 `-2`, `-3` … 을 붙인다.
@@ -176,12 +186,12 @@ def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> st
         png: 결과 PNG 파일 내용.
         source: 원본 사진 파일 이름(확장자·폴더는 떼고 쓴다).
         model: 모델 이름(photo.edit.models 의 키).
-        info: 만든 정보 — 결과와 같은 이름의 `.json` 에 적는다(list_results 가 읽는다).
+        info: 만든 정보 — info_path 의 `.json` 에 적는다(list_results 가 읽는다).
 
     Returns:
         저장한 파일 이름(폴더 없이).
     """
-    folder = save_dir()
+    folder = save_dir() / model
     folder.mkdir(parents=True, exist_ok=True)
     # 원본 이름에서 파일 이름에 못 쓰는 글자를 바꾼다
     stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem).strip(" .")[:120] or "photo"
@@ -192,12 +202,16 @@ def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> st
         name = f"{base}-{n}.png"
     (folder / name).write_bytes(png)
     text = json.dumps(info, ensure_ascii=False, indent=2)
-    (folder / name).with_suffix(".json").write_text(text, encoding="utf-8", newline="\n")
+    side = info_path(folder / name)
+    side.parent.mkdir(exist_ok=True)
+    side.write_text(text, encoding="utf-8", newline="\n")
     return name
 
 
 def result_path(name: str) -> Path:
-    """저장 폴더의 결과 파일 경로.
+    """저장 폴더의 결과 파일 경로 — 모델 이름 폴더들에서 그 이름의 파일을 찾는다.
+
+    파일 이름이 모델 이름으로 시작해 폴더가 달라도 겹치지 않으므로 이름만으로 찾는다.
 
     Args:
         name: 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
@@ -207,10 +221,10 @@ def result_path(name: str) -> Path:
     """
     if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.png', name):
         raise EditError("결과 파일 이름이 아닙니다")
-    path = save_dir() / name
-    if not path.is_file():
-        raise EditError("그런 결과 파일이 없습니다")
-    return path
+    for folder in save_dir().glob("*/"):
+        if folder != source_dir() and (folder / name).is_file():
+            return folder / name
+    raise EditError("그런 결과 파일이 없습니다")
 
 
 def source_path(name: str) -> Path:
@@ -231,19 +245,17 @@ def source_path(name: str) -> Path:
 
 
 def list_results() -> list[dict[str, Any]]:
-    """저장 폴더의 결과 전부 — 갤러리 화면이 쓴다.
+    """저장 폴더의 결과 전부(모든 모델 폴더) — 갤러리 화면이 쓴다.
 
     Returns:
         최근에 만든 것부터 [{file, created(만든 때, ISO), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
         (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds)이고,
         정보 파일이 없는 결과는 file·created 만 든다.
     """
-    folder = save_dir()
-    if not folder.is_dir():
-        return []
+    paths = [p for p in save_dir().glob("*/*.png") if p.parent != source_dir()]
     out: list[dict[str, Any]] = []
-    for path in sorted(folder.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True):
-        side = path.with_suffix(".json")
+    for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True):
+        side = info_path(path)
         info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
         made = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
         out.append({**info, "file": path.name, "created": made})
@@ -262,7 +274,7 @@ def delete_result(name: str) -> None:
         EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
     """
     path = result_path(name)
-    side = path.with_suffix(".json")
+    side = info_path(path)
     path.unlink()
     if not side.is_file():
         return

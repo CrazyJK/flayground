@@ -4,6 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
 import Gallery, { type StoredResult, WHEEL_GAP_MS } from "./Gallery";
+import PromptFields from "./PromptFields";
+import {
+  type ChangeForm,
+  changeText,
+  KEEP_ITEMS,
+  type KeepForm,
+  keepText,
+  LIGHTING,
+  parseChange,
+  parseKeep,
+} from "./promptForm";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
@@ -91,6 +102,8 @@ const FIELD =
 const PHOTO = "w-full object-contain max-h-[70vh] landscape:lg:max-h-[calc(100vh-17rem)]";
 const PROMPT_BOX =
   "w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-sm outline-none focus:border-primary";
+// 버튼으로 바로 고르는 모델(이 순서대로) — 나머지 모델은 셀렉트박스에 나온다
+const MAIN_MODELS = ["klein4", "klein9", "kontext", "qwen", "longcat_turbo"];
 const TIDYING = "정리하는 중"; // 결과를 받은 뒤 서버가 뒷정리를 마칠 때까지의 단계 이름
 
 /**
@@ -145,11 +158,12 @@ async function fetchEngineOn(): Promise<boolean> {
 
 /**
  * 지시 편집 — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다.
- * 모델을 고르면 그 모델에서 바꿀 수 있는 값(단계 수 등)이 아래에 나오고, 지시문 칸은 늘 아래쪽에 붙어 있다.
+ * 모델을 고르면 그 모델에서 바꿀 수 있는 값(단계 수 등)이 아래의 접히는 칸에 나오고, 지시문 칸은 늘 아래쪽에 붙어 있다.
  * 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를 서버의 LoRA 폴더에서 골라 붙이고, 세기를 고치고, 뗀다.
  * 서버 설정에 용도를 적어 둔 LoRA 는 이름 옆·아래에 용도가 나오고, 그 LoRA 를 쓸 수 있는 모델에서만 고를 수 있다.
  * 붙여 둔 LoRA 는 서버가 모델별로 기억해 그 모델로 편집할 때마다 적용한다.
- * 지시문은 "바꿀 것"과 "지킬 것" 두 칸에 나눠 적고, 요청할 때 바꿀 것 · 지킬 것 순서로 합쳐 보낸다.
+ * 지시문은 "바꿀 것"과 "지킬 것"의 정해 둔 항목을 체크박스로 켜고 끄고(바꿀 것은 바꿀 내용만 적는다), 각각 끝의 칸에
+ * 자유롭게 더 적는다. 요청할 때 켠 것만 모아 바꿀 것 · 지킬 것 순서로 합쳐 보낸다.
  * 자주 쓰는 지시문은 제목을 붙여 서버에 저장해 두고 "저장한 지시문" 창에서 불러온다.
  * 같은 창의 "한글로 쓰기" 탭은 한글로 적은 것을 서버의 번역 모델로 영문 지시문으로 옮겨 저장하고,
  * "임시 메모" 탭에는 다듬는 중인 지시문을 자유롭게 적어 둔다(브라우저에 보관).
@@ -168,7 +182,9 @@ export default function PhotoEditPage() {
   const [loraDir, setLoraDir] = useState(""); // 서버에서 LoRA 파일을 넣는 폴더
   const [loraFiles, setLoraFiles] = useState<LoraFile[]>([]); // 서버 LoRA 폴더에 있는 파일
   const [loraStrength, setLoraStrength] = useState([0, 2, 0.05]); // LoRA 세기의 [최소, 최대, 간격]
+  const [paramsOpen, setParamsOpen] = useState(false); // 바꿀 수 있는 값 칸을 펴 두었는지 — 처음에는 접혀 있다
   const [loraOpen, setLoraOpen] = useState(false); // LoRA 칸을 펴 두었는지 — 처음에는 접혀 있다
+  const [infoOpen, setInfoOpen] = useState(false); // 결과 아래의 설명을 펴 두었는지 — 처음에는 가려 둔다
   const [engineOn, setEngineOn] = useState(false); // 편집 엔진이 켜져 있는지(GPU 메모리를 쥐고 있다)
   const [model, setModel] = useState("");
   // 모델 이름 -> 값 이름 -> 입력한 값. 빈칸이면 서버 기본값을 쓴다
@@ -177,13 +193,18 @@ export default function PhotoEditPage() {
   const [count, setCount] = useState("1"); // 한 번에 만들 장수
   const [file, setFile] = useState<File | null>(null);
   const [srcUrl, setSrcUrl] = useState("");
-  const [change, setChange] = useState(""); // 지시문 중 바꿀 것
-  const [keep, setKeep] = useState(""); // 지시문 중 지킬 것 — 비워 두면 바꿀 것만 보낸다
+  const [changeForm, setChangeForm] = useState(() => parseChange("")); // 지시문 중 바꿀 것
+  const [keepForm, setKeepForm] = useState(() => parseKeep("")); // 지시문 중 지킬 것 — 비면 바꿀 것만 보낸다
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
   const [libraryOpen, setLibraryOpen] = useState(false); // 저장한 지시문 창이 열려 있는지
   const [saveTitle, setSaveTitle] = useState(""); // 저장할 때 붙일 제목
   // 창에서 고치는 중인 저장 지시문 — origin 은 고치기 전 제목(목록에서 그 항목을 찾는 데 쓴다)
-  const [editing, setEditing] = useState<(SavedPrompt & { origin: string }) | null>(null);
+  const [editing, setEditing] = useState<{
+    origin: string;
+    title: string;
+    change: ChangeForm;
+    keep: KeepForm;
+  } | null>(null);
   const [libraryTab, setLibraryTab] = useState<"saved" | "translate" | "memo">("saved"); // 창에서 보는 탭
   const [koChange, setKoChange] = useState(""); // 한글로 적은 바꿀 것
   const [koKeep, setKoKeep] = useState(""); // 한글로 적은 지킬 것
@@ -210,14 +231,25 @@ export default function PhotoEditPage() {
   const shown = results.find((r) => r.id === shownId) ?? null;
   const zoomed = results.find((r) => r.id === zoomId) ?? null;
   const picked = models?.find((m) => m.name === model) ?? null;
-  const tweaked = Object.values(tweaks[model] ?? {}).some((v) => v.trim()) || seed.trim() !== "";
+  const change = changeText(changeForm); // 켠 항목과 자유 문장을 모은 지시문
+  const keep = keepText(keepForm);
+  const mainModels = MAIN_MODELS.flatMap((name) => models?.find((m) => m.name === name) ?? []);
+  const otherModels = models?.filter((m) => !MAIN_MODELS.includes(m.name)) ?? [];
+  // 기본값에서 바꾼 값의 수(시드 포함)
+  const tweaked = [...Object.values(tweaks[model] ?? {}), seed].filter((v) => v.trim()).length;
 
   // 모델 목록 — 마지막에 쓴 모델을 고르고, 없거나 파일이 없으면 준비된 첫 모델을 고른다.
   // 지시문도 마지막에 쓴 것을 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? "");
-    setKeep(window.localStorage.getItem(KEEP_STORAGE_KEY) ?? "");
+    setChangeForm(parseChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? ""));
+    // 처음 쓰는 브라우저에서는 배경을 바꿀 때만 쓰는 조명 항목을 빼고 모두 켜 둔다
+    const lastKeep = window.localStorage.getItem(KEEP_STORAGE_KEY);
+    setKeepForm(
+      lastKeep === null
+        ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING), extra: "" }
+        : parseKeep(lastKeep)
+    );
     setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");
     fetch(`${API_BASE}/api/photo/edit/models`)
       .then((r) => r.json())
@@ -277,17 +309,21 @@ export default function PhotoEditPage() {
     return () => box.removeEventListener("wheel", onWheel);
   }, [results, shownId, running, srcUrl]);
 
-  // 크게 보기·저장한 지시문 창은 Esc 로 닫는다
+  // 크게 보기·저장한 지시문 창은 Esc 로 닫는다 — 지시문을 고치는 창이 떠 있으면 그 창만 닫는다
   useEffect(() => {
     if (zoomId === null && !libraryOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (editing) {
+        setEditing(null);
+        return;
+      }
       setZoomId(null);
       setLibraryOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [zoomId, libraryOpen]);
+  }, [zoomId, libraryOpen, editing]);
 
   /**
    * 원본 사진을 바꾼다.
@@ -311,16 +347,16 @@ export default function PhotoEditPage() {
    */
   async function run() {
     const m = picked;
-    if (!file || !change.trim() || !m?.ready || running) return;
+    if (!file || !change || !m?.ready || running) return;
     // 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 여기서는 길이 확인과 결과 표시에 쓴다
-    const text = [change.trim(), keep.trim()].filter(Boolean).join(" ");
+    const text = [change, keep].filter(Boolean).join(" ");
     if (text.length > MAX_PROMPT) {
       setError(`바꿀 것과 지킬 것을 합쳐 ${MAX_PROMPT}자를 넘습니다(지금 ${text.length}자)`);
       return;
     }
     window.localStorage.setItem(MODEL_STORAGE_KEY, m.name);
-    window.localStorage.setItem(PROMPT_STORAGE_KEY, change.trim());
-    window.localStorage.setItem(KEEP_STORAGE_KEY, keep.trim());
+    window.localStorage.setItem(PROMPT_STORAGE_KEY, change);
+    window.localStorage.setItem(KEEP_STORAGE_KEY, keep);
     const total = Math.min(Math.max(Math.floor(Number(count)) || 1, 1), MAX_COUNT);
     // 이 모델에 입력해 둔 값만 보낸다 — 빈칸은 서버 기본값
     const typedParams: [string, string][] = [];
@@ -344,8 +380,8 @@ export default function PhotoEditPage() {
       for (let i = 0; i < total && !failed; i++) {
         const form = new FormData();
         form.append("file", file);
-        form.append("prompt", change.trim());
-        form.append("keep", keep.trim());
+        form.append("prompt", change);
+        form.append("keep", keep);
         form.append("model", m.name);
         if (seed.trim()) form.append("seed", String(Number(seed) + i));
         for (const [name, typed] of typedParams) form.append(name, typed);
@@ -507,7 +543,7 @@ export default function PhotoEditPage() {
    * @param title 덮어쓸 지시문의 제목
    */
   async function overwritePrompt(title: string) {
-    const item = { title, change: change.trim(), keep: keep.trim() };
+    const item = { title, change, keep };
     if (!item.change && !item.keep) return;
     if (!window.confirm(`"${title}" 을(를) 지금 지시문으로 덮어쓸까요?`)) return;
     await storePrompts(saved.map((p) => (p.title === title ? item : p)));
@@ -518,8 +554,8 @@ export default function PhotoEditPage() {
     if (!editing) return;
     const item = {
       title: editing.title.trim(),
-      change: editing.change.trim(),
-      keep: editing.keep.trim(),
+      change: changeText(editing.change),
+      keep: keepText(editing.keep),
     };
     if (!item.title || (!item.change && !item.keep)) return;
     if (item.title !== editing.origin && saved.some((p) => p.title === item.title)) {
@@ -535,8 +571,8 @@ export default function PhotoEditPage() {
    * @param p 불러올 지시문
    */
   function loadPrompt(p: SavedPrompt) {
-    if (p.change) setChange(p.change);
-    if (p.keep) setKeep(p.keep);
+    if (p.change) setChangeForm(parseChange(p.change));
+    if (p.keep) setKeepForm(parseKeep(p.keep));
     setLibraryOpen(false);
   }
 
@@ -581,8 +617,8 @@ export default function PhotoEditPage() {
     const values = Object.entries(item.options ?? {}).map(([k, v]) => [k, String(v)]);
     setTweaks((t) => ({ ...t, [m.name]: Object.fromEntries(values) }));
     setSeed(String(item.seed ?? ""));
-    setChange(item.change ?? "");
-    setKeep(item.keep ?? "");
+    setChangeForm(parseChange(item.change ?? ""));
+    setKeepForm(parseKeep(item.keep ?? ""));
     await storeLoras(m.name, item.loras ?? []);
   }
 
@@ -665,14 +701,34 @@ export default function PhotoEditPage() {
 
               <div className="space-y-2">
                 <h2 className="text-sm font-semibold tracking-tight">모델</h2>
+                <div className="flex flex-wrap gap-1.5">
+                  {mainModels.map((m) => (
+                    <button
+                      key={m.name}
+                      onClick={() => setModel(m.name)}
+                      disabled={!m.ready || running}
+                      aria-pressed={m.name === model}
+                      title={`${m.label} — ${m.ready ? m.note : "이 모델의 파일이 서버에 없습니다."}`}
+                      className={`${SMALL_BUTTON} ${
+                        m.name === model ? "border-primary text-primary" : ""
+                      }`}
+                    >
+                      {m.name}
+                    </button>
+                  ))}
+                </div>
+                {/* 나머지 모델 — 버튼의 모델을 골랐으면 "다른 모델" 로 보인다 */}
                 <select
-                  value={model}
+                  value={otherModels.some((m) => m.name === model) ? model : ""}
                   onChange={(e) => setModel(e.target.value)}
                   disabled={!models || running}
-                  aria-label="편집 모델"
+                  aria-label="다른 편집 모델"
                   className={`${FIELD} w-full px-4 py-2`}
                 >
-                  {models?.map((m) => (
+                  <option value="" disabled>
+                    다른 모델
+                  </option>
+                  {otherModels.map((m) => (
                     <option key={m.name} value={m.name} disabled={!m.ready}>
                       {m.label}
                       {m.ready ? "" : " (파일 없음)"}
@@ -682,7 +738,7 @@ export default function PhotoEditPage() {
                 <p className="text-xs text-muted-foreground">
                   {picked
                     ? picked.ready
-                      ? picked.note
+                      ? `${picked.label} — ${picked.note}`
                       : "이 모델의 파일이 서버에 없습니다."
                     : "모델 목록을 불러오는 중입니다."}
                 </p>
@@ -690,65 +746,86 @@ export default function PhotoEditPage() {
 
               {picked && (
                 <div className="space-y-2">
-                  <h2 className="text-sm font-semibold tracking-tight">바꿀 수 있는 값</h2>
-                  {picked.params.map((p) => (
-                    <label
-                      key={p.name}
-                      className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm"
-                    >
-                      <span>{PARAM_TEXT[p.name]?.label ?? p.name}</span>
-                      <input
-                        type="number"
-                        min={p.min}
-                        max={p.max}
-                        step={p.step}
-                        value={tweaks[picked.name]?.[p.name] ?? ""}
-                        placeholder={String(p.value)}
-                        onChange={(e) =>
-                          setTweaks((t) => ({
-                            ...t,
-                            [picked.name]: { ...t[picked.name], [p.name]: e.target.value },
-                          }))
-                        }
-                        disabled={running}
-                        className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        {PARAM_TEXT[p.name]?.hint} ({p.min}~{p.max})
-                      </span>
-                    </label>
-                  ))}
-                  <label className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm">
-                    <span>시드</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
-                      value={seed}
-                      placeholder="무작위"
-                      onChange={(e) => setSeed(e.target.value)}
-                      disabled={running}
-                      className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
-                    />
-                    <span className="text-xs text-muted-foreground">
-                      같은 값이면 같은 결과가 나옵니다
-                    </span>
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    빈칸이면 흐리게 보이는 기본값을 씁니다. 값은 모델마다 따로 둡니다(시드는 모든
-                    모델에 같이 씁니다).
-                  </p>
-                  {tweaked && (
+                  {/* 접혀 있어도 기본값에서 바꾼 값의 수는 제목 옆에 보인다 */}
+                  <h2 className="text-sm font-semibold tracking-tight">
                     <button
-                      onClick={() => {
-                        setTweaks((t) => ({ ...t, [picked.name]: {} }));
-                        setSeed("");
-                      }}
-                      disabled={running}
-                      className={SMALL_BUTTON}
+                      onClick={() => setParamsOpen(!paramsOpen)}
+                      aria-expanded={paramsOpen}
+                      className="flex w-full cursor-pointer items-center gap-2 text-left"
                     >
-                      기본값으로
+                      바꿀 수 있는 값
+                      {tweaked > 0 && (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {tweaked}개 바꿈
+                        </span>
+                      )}
+                      <span className="ml-auto text-xs font-normal text-muted-foreground">
+                        {paramsOpen ? "접기" : "펴기"}
+                      </span>
                     </button>
+                  </h2>
+                  {paramsOpen && (
+                    <>
+                      {picked.params.map((p) => (
+                        <label
+                          key={p.name}
+                          className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm"
+                        >
+                          <span>{PARAM_TEXT[p.name]?.label ?? p.name}</span>
+                          <input
+                            type="number"
+                            min={p.min}
+                            max={p.max}
+                            step={p.step}
+                            value={tweaks[picked.name]?.[p.name] ?? ""}
+                            placeholder={String(p.value)}
+                            onChange={(e) =>
+                              setTweaks((t) => ({
+                                ...t,
+                                [picked.name]: { ...t[picked.name], [p.name]: e.target.value },
+                              }))
+                            }
+                            disabled={running}
+                            className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            {PARAM_TEXT[p.name]?.hint} ({p.min}~{p.max})
+                          </span>
+                        </label>
+                      ))}
+                      <label className="grid grid-cols-[5.5rem_6rem_minmax(0,1fr)] items-center gap-3 text-sm">
+                        <span>시드</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={seed}
+                          placeholder="무작위"
+                          onChange={(e) => setSeed(e.target.value)}
+                          disabled={running}
+                          className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                        />
+                        <span className="text-xs text-muted-foreground">
+                          같은 값이면 같은 결과가 나옵니다
+                        </span>
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        빈칸이면 흐리게 보이는 기본값을 씁니다. 값은 모델마다 따로 둡니다(시드는
+                        모든 모델에 같이 씁니다).
+                      </p>
+                      {tweaked > 0 && (
+                        <button
+                          onClick={() => {
+                            setTweaks((t) => ({ ...t, [picked.name]: {} }));
+                            setSeed("");
+                          }}
+                          disabled={running}
+                          className={SMALL_BUTTON}
+                        >
+                          기본값으로
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -949,15 +1026,6 @@ export default function PhotoEditPage() {
                     </div>
                     {shown && (
                       <>
-                        <p className="text-xs text-muted-foreground tabular-nums">
-                          {shown.model} · {shown.width}×{shown.height}px · {shown.seconds}초 (
-                          {shown.stages.map(([label, sec]) => `${label} ${sec}`).join(" · ")})
-                        </p>
-                        <p className="text-xs text-muted-foreground tabular-nums">
-                          {shown.settings}
-                        </p>
-                        <p className="break-words text-xs text-muted-foreground">{shown.prompt}</p>
-                        <p className="break-all text-xs text-muted-foreground">{shown.file}</p>
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             onClick={() => void continueFromResult()}
@@ -966,7 +1034,29 @@ export default function PhotoEditPage() {
                           >
                             이 결과에 이어서 편집
                           </button>
+                          <button
+                            onClick={() => setInfoOpen(!infoOpen)}
+                            aria-expanded={infoOpen}
+                            className={SMALL_BUTTON}
+                          >
+                            {infoOpen ? "설명 가리기" : "설명 보기"}
+                          </button>
                         </div>
+                        {infoOpen && (
+                          <>
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              {shown.model} · {shown.width}×{shown.height}px · {shown.seconds}초 (
+                              {shown.stages.map(([label, sec]) => `${label} ${sec}`).join(" · ")})
+                            </p>
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              {shown.settings}
+                            </p>
+                            <p className="break-words text-xs text-muted-foreground">
+                              {shown.prompt}
+                            </p>
+                            <p className="break-all text-xs text-muted-foreground">{shown.file}</p>
+                          </>
+                        )}
                       </>
                     )}
                   </section>
@@ -1023,35 +1113,23 @@ export default function PhotoEditPage() {
             화면 높이의 70% 까지만 차지하고 넘으면 이 칸 안에서 스크롤한다 */}
         <div className="max-h-[70vh] overflow-y-auto border-t border-border bg-background landscape:lg:col-start-1 landscape:lg:row-start-2 landscape:lg:border-r">
           <div className="mx-auto w-full max-w-[900px] space-y-2 px-4 py-3 landscape:lg:max-w-none landscape:lg:px-6 landscape:lg:py-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold tracking-tight">바꿀 것</h2>
-              <button onClick={() => setLibraryOpen(true)} className={SMALL_BUTTON}>
-                저장한 지시문{saved.length > 0 && ` ${saved.length}`}
-              </button>
-            </div>
-            <textarea
-              value={change}
-              onChange={(e) => setChange(e.target.value)}
-              onKeyDown={onPromptKey}
-              rows={10}
+            <PromptFields
+              change={changeForm}
+              keep={keepForm}
+              onChange={setChangeForm}
+              onKeep={setKeepForm}
               maxLength={MAX_PROMPT}
-              placeholder="사진에서 바꿀 것을 적습니다(Ctrl+Enter 로 실행). 예: Change the background to a beach at sunset."
-              className={PROMPT_BOX}
-            />
-            <h2 className="text-sm font-semibold tracking-tight">지킬 것</h2>
-            <textarea
-              value={keep}
-              onChange={(e) => setKeep(e.target.value)}
               onKeyDown={onPromptKey}
-              rows={8}
-              maxLength={MAX_PROMPT}
-              placeholder="그대로 둘 것을 적습니다(비워도 됩니다). 바꿀 것 뒤에 붙여 보냅니다. 예: Keep her pose and position exactly as they are."
-              className={PROMPT_BOX}
+              action={
+                <button onClick={() => setLibraryOpen(true)} className={SMALL_BUTTON}>
+                  저장한 지시문{saved.length > 0 && ` ${saved.length}`}
+                </button>
+              }
             />
             <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => void run()}
-                disabled={!file || !change.trim() || !picked?.ready || running}
+                disabled={!file || !change || !picked?.ready || running}
                 className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
               >
                 편집하기
@@ -1229,15 +1307,15 @@ export default function PhotoEditPage() {
                     />
                     <button
                       onClick={() => void savePrompt(change, keep)}
-                      disabled={!saveTitle.trim() || (!change.trim() && !keep.trim())}
+                      disabled={!saveTitle.trim() || (!change && !keep)}
                       className={SMALL_BUTTON}
                     >
                       지금 지시문 저장
                     </button>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    지금 적혀 있는 바꿀 것과 지킬 것을 이 제목으로 저장합니다. 한쪽만 적어 저장해도
-                    되고, 같은 제목이 있으면 덮어씁니다.
+                    지금 켜 둔 바꿀 것과 지킬 것을 이 제목으로 저장합니다(끈 항목은 저장하지
+                    않습니다). 한쪽만 적어 저장해도 되고, 같은 제목이 있으면 덮어씁니다.
                   </p>
                 </div>
 
@@ -1250,96 +1328,54 @@ export default function PhotoEditPage() {
                         key={p.title}
                         className="space-y-2 rounded-[18px] border border-border bg-background p-4"
                       >
-                        {editing?.origin === p.title ? (
-                          <>
-                            <input
-                              value={editing.title}
-                              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-                              maxLength={100}
-                              placeholder="제목"
-                              aria-label="지시문 제목"
-                              className={`${FIELD} w-full px-4 py-2`}
-                            />
-                            {(
-                              [
-                                ["바꿀 것", "change"],
-                                ["지킬 것", "keep"],
-                              ] as const
-                            ).map(([label, field]) => (
-                              <label key={field} className="block space-y-1">
-                                <span className="text-xs">{label}</span>
-                                <textarea
-                                  value={editing[field]}
-                                  onChange={(e) =>
-                                    setEditing({ ...editing, [field]: e.target.value })
-                                  }
-                                  rows={6}
-                                  maxLength={MAX_PROMPT}
-                                  className={PROMPT_BOX}
-                                />
-                              </label>
-                            ))}
-                            <div className="flex justify-end gap-2">
-                              <button onClick={() => setEditing(null)} className={SMALL_BUTTON}>
-                                취소
-                              </button>
-                              <button
-                                onClick={() => void saveEditing()}
-                                disabled={
-                                  !editing.title.trim() ||
-                                  (!editing.change.trim() && !editing.keep.trim())
-                                }
-                                className={`${SMALL_BUTTON} border-primary text-primary`}
-                              >
-                                저장
-                              </button>
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
-                                {p.title}
-                              </h3>
-                              <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
-                                불러오기
-                              </button>
-                              <button
-                                onClick={() => setEditing({ ...p, origin: p.title })}
-                                title="저장해 둔 제목과 내용을 여기서 고칩니다"
-                                className={SMALL_BUTTON}
-                              >
-                                고치기
-                              </button>
-                              <button
-                                onClick={() => void overwritePrompt(p.title)}
-                                disabled={!change.trim() && !keep.trim()}
-                                title="지금 적혀 있는 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
-                                className={SMALL_BUTTON}
-                              >
-                                덮어쓰기
-                              </button>
-                              <button
-                                onClick={() => {
-                                  if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
-                                    void storePrompts(saved.filter((x) => x.title !== p.title));
-                                }}
-                                className={SMALL_BUTTON}
-                              >
-                                삭제
-                              </button>
-                            </div>
-                            {p.change && (
-                              <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                                <span className="text-foreground">바꿀 것</span> {p.change}
-                              </p>
-                            )}
-                            {p.keep && (
-                              <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                                <span className="text-foreground">지킬 것</span> {p.keep}
-                              </p>
-                            )}
-                          </>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
+                            {p.title}
+                          </h3>
+                          <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
+                            불러오기
+                          </button>
+                          <button
+                            onClick={() =>
+                              setEditing({
+                                origin: p.title,
+                                title: p.title,
+                                change: parseChange(p.change),
+                                keep: parseKeep(p.keep),
+                              })
+                            }
+                            title="저장해 둔 제목과 내용을 고치는 창을 엽니다"
+                            className={SMALL_BUTTON}
+                          >
+                            고치기
+                          </button>
+                          <button
+                            onClick={() => void overwritePrompt(p.title)}
+                            disabled={!change && !keep}
+                            title="지금 켜 둔 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
+                            className={SMALL_BUTTON}
+                          >
+                            덮어쓰기
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
+                                void storePrompts(saved.filter((x) => x.title !== p.title));
+                            }}
+                            className={SMALL_BUTTON}
+                          >
+                            삭제
+                          </button>
+                        </div>
+                        {p.change && (
+                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                            <span className="text-foreground">바꿀 것</span> {p.change}
+                          </p>
+                        )}
+                        {p.keep && (
+                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                            <span className="text-foreground">지킬 것</span> {p.keep}
+                          </p>
                         )}
                       </li>
                     ))}
@@ -1348,6 +1384,50 @@ export default function PhotoEditPage() {
               </>
             )}
             {error && <p className="text-xs text-destructive">{error}</p>}
+          </div>
+        </div>
+      )}
+
+      {/* 저장한 지시문 고치기 — 저장한 지시문 창 위에 뜬다. 고치던 내용을 잃지 않게 바깥을 눌러도 닫지 않는다 */}
+      {editing && (
+        <div
+          role="dialog"
+          aria-label="저장한 지시문 고치기"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4"
+        >
+          <div className="flex max-h-full w-full max-w-[640px] flex-col gap-4 rounded-[18px] border border-border bg-card p-5">
+            <input
+              value={editing.title}
+              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+              maxLength={100}
+              placeholder="제목"
+              aria-label="지시문 제목"
+              className={`${FIELD} w-full px-4 py-2`}
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <PromptFields
+                change={editing.change}
+                keep={editing.keep}
+                onChange={(form) => setEditing((prev) => prev && { ...prev, change: form })}
+                onKeep={(form) => setEditing((prev) => prev && { ...prev, keep: form })}
+                maxLength={MAX_PROMPT}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              {error && <p className="min-w-0 flex-1 text-xs text-destructive">{error}</p>}
+              <button onClick={() => setEditing(null)} className={SMALL_BUTTON}>
+                취소
+              </button>
+              <button
+                onClick={() => void saveEditing()}
+                disabled={
+                  !editing.title.trim() || (!changeText(editing.change) && !keepText(editing.keep))
+                }
+                className={`${SMALL_BUTTON} border-primary text-primary`}
+              >
+                저장
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -373,9 +373,10 @@ async def edit_photo(
 ) -> StreamingResponse:
     """사진을 지시문대로 편집하고 진행 상황과 결과를 SSE 로 돌려준다.
 
-    결과는 저장 폴더(photo.edit.save_dir)에 자동 저장된다 — 파일 이름은 모델이름-원본이름-날짜_시간.png.
-    같은 이름의 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은 저장 폴더 아래
-    sources 에 내용이 같은 것은 한 벌만 둔다.
+    결과는 저장 폴더(photo.edit.save_dir) 아래 모델 이름 폴더에 자동 저장된다 — 파일 이름은
+    모델이름-원본이름-날짜_시간.png.
+    모델 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은
+    저장 폴더 아래 sources 에 내용이 같은 것은 한 벌만 둔다.
     이벤트: stage(단계 이름) · progress(그리는 단계 수) · done(image = PNG data URL, file = 저장한 파일 이름, width·height,
     seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
     """

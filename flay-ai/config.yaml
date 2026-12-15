@@ -226,7 +226,7 @@ photo:
     comfy_args:  ["--cache-classic", "--reserve-vram", "2.0"]
     start_timeout_sec: 120     # ComfyUI 가 뜰 때까지 기다리는 한도
     work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
-    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름-원본이름-날짜_시간.png (+ 같은 이름 .json = 만든 정보, sources/ = 원본 사진)
+    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름/모델이름-원본이름-날짜_시간.png (+ 모델이름/info/ = 만든 정보 .json, sources/ = 원본 사진)
     prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
     loras_file:  "data/photo/edit_loras.json"  # 화면에서 모델별로 붙인 LoRA 목록(ComfyUI models/loras 의 파일)
     # LoRA 파일 설명 — 화면의 LoRA 칸에 보여 준다. 키는 ComfyUI models/loras 기준 파일 이름(하위 폴더는 / 로).
@@ -424,7 +424,7 @@ photo:
     models:
       klein4:
         label: "FLUX.2 klein 4B"
-        note: "가장 가볍고 빠름 · 4단계 · Apache 2.0"
+        note: "가장 가볍고 빠름 · 4단계"  # 라이선스: Apache 2.0
         family: flux2
         unet: "flux-2-klein-4b-fp8.safetensors"
         clip: "qwen_3_4b.safetensors"
@@ -432,7 +432,7 @@ photo:
         steps: 4
       klein9:
         label: "FLUX.2 klein 9B"
-        note: "klein 4B 의 큰 판 · 4단계 · 비상업 라이선스"
+        note: "klein 4B 의 큰 판 · 4단계"  # 라이선스: 비상업
         family: flux2
         unet: "flux-2-klein-9b-Q6_K.gguf"
         clip: "qwen_3_8b_fp8mixed.safetensors"
@@ -440,7 +440,7 @@ photo:
         steps: 4
       kontext:
         label: "FLUX.1 Kontext dev"
-        note: "원본을 잘 지키는 편집 · 20단계 · 영어 지시문만 · 비상업 라이선스"
+        note: "원본을 잘 지키는 편집 · 20단계 · 영어 지시문만"  # 라이선스: 비상업
         family: kontext
         unet: "flux1-kontext-dev-Q5_K_M.gguf"
         clip: "clip_l.safetensors"
@@ -449,7 +449,7 @@ photo:
         steps: 20
       qwen:
         label: "Qwen-Image-Edit 2511 (4단계)"
-        note: "가장 큰 모델 · Q4 양자화 + 4단계 LoRA · Apache 2.0"
+        note: "가장 큰 모델 · Q4 양자화 + 4단계 LoRA"  # 라이선스: Apache 2.0
         family: qwen
         unet: "qwen-image-edit-2511-Q4_K_M.gguf"
         clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
@@ -476,7 +476,7 @@ photo:
         steps: 4
       longcat:
         label: "LongCat-Image-Edit"
-        note: "50단계라 가장 느림 · 읽을 때 fp8 로 줄여 올림 · Apache 2.0"
+        note: "50단계라 가장 느림 · 읽을 때 fp8 로 줄여 올림"  # 라이선스: Apache 2.0
         family: longcat
         unet: "longcat_image_edit_bf16.safetensors"
         weight_dtype: "fp8_e4m3fn"
@@ -484,6 +484,16 @@ photo:
         vae: "ae.safetensors"
         steps: 50
         cfg: 4.5
+      longcat_turbo:
+        label: "LongCat-Image-Edit Turbo"
+        note: "LongCat 을 8단계용으로 줄인 판 · 읽을 때 fp8 로 줄여 올림"  # 라이선스: Apache 2.0
+        family: longcat
+        unet: "longcat_image_edit_turbo_bf16.safetensors"
+        weight_dtype: "fp8_e4m3fn"
+        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        vae: "ae.safetensors"
+        steps: 8
+        cfg: 1.0
 
 showcase:
   # 연출 클립 — 구간 트림 → 안정화(person) → 화질 개선 체인. 세부는 stabilize:/enhance: 를 따름.

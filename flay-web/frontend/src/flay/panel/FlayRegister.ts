@@ -1,4 +1,4 @@
-import { translate, type AIResponse } from '@ai/index-proxy';
+import { AI_ENABLED, translate, type AIResponse } from '@ai/index-proxy';
 import GroundFlay from '@base/GroundFlay';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Actress } from '@lib/services/FlayFetch';
@@ -185,6 +185,8 @@ export default class FlayRegister extends GroundFlay {
         if (inputTitle.value !== '' || inputDesc.value !== '') {
           // FlaySearch.translate.Papago(inputTitle.value + ' ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■ ' + inputDesc.value);
           FlaySearch.translate.DeepL(inputTitle.value + ' ■■■■■■■■■■■■■■■■■■■■■■■ ' + inputDesc.value);
+
+          if (!AI_ENABLED) return;
 
           // #translateResult 에 ... 애니메이션 표시해서 번역 중임을 알림
           const translateResultEl = this.querySelector('#translateResult') as HTMLInputElement;

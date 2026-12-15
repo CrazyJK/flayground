@@ -4,7 +4,7 @@ import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Actress, Flay } from '@lib/services/FlayFetch';
 import FlaySearch from '@lib/services/FlaySearch';
 import favoriteSVG from '@svg/favorite';
-import { generate } from '../ai/index-proxy';
+import { AI_ENABLED, generate } from '../ai/index-proxy';
 import './inc/Popup';
 import './popup.actress.scss';
 
@@ -75,6 +75,7 @@ class PopupActress {
     this.searchAvdbsBtn = document.querySelector('#searchAvdbsBtn')!;
     this.searchMinnanoBtn = document.querySelector('#searchMinnanoBtn')!;
     this.searchAIBtn = document.querySelector('#searchAI')!;
+    this.searchAIBtn.classList.toggle('hide', !AI_ENABLED);
 
     this.favLabel.innerHTML = favoriteSVG;
     document.title = this.name;

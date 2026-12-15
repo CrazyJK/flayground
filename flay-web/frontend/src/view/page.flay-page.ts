@@ -1,7 +1,7 @@
 import FlayPage from '@flay/domain/FlayPage';
 import FlayCondition from '@flay/panel/FlayCondition';
 import FlayPagination from '@flay/panel/FlayPagination';
-import { generate } from '../ai/index-proxy';
+import { AI_ENABLED, generate } from '../ai/index-proxy';
 import './inc/Page';
 import './page.flay-page.scss';
 
@@ -11,7 +11,7 @@ const flayPage = document.querySelector('body > main > article')!.appendChild(ne
 
 flayCondition.addEventListener('fetch', () => {
   flayPagination.set(flayCondition.opusList);
-  suggestOpusByAI(flayCondition.opusList);
+  if (AI_ENABLED) suggestOpusByAI(flayCondition.opusList);
 });
 flayPagination.addEventListener('change', async () => {
   flayPagination.off();

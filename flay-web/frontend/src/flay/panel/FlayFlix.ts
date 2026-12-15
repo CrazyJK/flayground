@@ -1,4 +1,4 @@
-import { generate } from '@ai/index-proxy';
+import { AI_ENABLED, generate } from '@ai/index-proxy';
 import GroundFlay from '@base/GroundFlay';
 import PlayTimeDB from '@flay/idb/PlayTimeDB';
 import { FlayBasket } from '@flay/panel/FlayBasket';
@@ -300,7 +300,7 @@ export class FlayFlix extends GroundFlay {
       // 스켈레톤 제거 후 태그 순차 렌더링
       this.renderTags();
       void this.renderBasketRow();
-      void this.renderAIRecommendations();
+      if (AI_ENABLED) void this.renderAIRecommendations();
     } catch (error) {
       console.error('데이터 로드 오류:', error);
       this.innerHTML = `<h1>Welcome to Flay</h1><p>데이터 로드 실패</p>`;
@@ -413,12 +413,14 @@ export class FlayFlix extends GroundFlay {
     const tagContainer = this.querySelector('.tag-container') as HTMLElement;
 
     // AI 추천 전용 스켈레톤 (맨 위, AI 응답 후 제거)
-    const aiSkeleton = document.createElement('div');
-    aiSkeleton.className = 'tag skeleton skeleton-ai';
-    aiSkeleton.innerHTML = `
+    if (AI_ENABLED) {
+      const aiSkeleton = document.createElement('div');
+      aiSkeleton.className = 'tag skeleton skeleton-ai';
+      aiSkeleton.innerHTML = `
       <span class="skeleton-text"></span>
       <div class="flays">${'<div class="flay-cover skeleton-cover"></div>'.repeat(SKELETON_COVER_COUNT)}</div>`;
-    tagContainer.appendChild(aiSkeleton);
+      tagContainer.appendChild(aiSkeleton);
+    }
 
     // 일반 스켈레톤
     for (let i = 0; i < SKELETON_COUNT; i++) {

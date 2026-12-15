@@ -19,6 +19,12 @@ import type { AIResponse, AIVendor, GenerateOptions } from './types';
 const API_BASE = 'https://flay.kamoru.jk:3002/api';
 
 /**
+ * flay-mcp 를 호출하는 화면 기능의 사용 여부.
+ * false 면 FlayFlix AI 추천, 작품 페이지 opus 추천, 배우 팝업 AI 버튼, 등록 화면 자동 번역이 모두 꺼진다.
+ */
+export const AI_ENABLED: boolean = false;
+
+/**
  * AI 텍스트 생성
  *
  * @param prompt - 프롬프트

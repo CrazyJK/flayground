@@ -27,7 +27,7 @@ const STROKE_MAX_POINTS = 5000; // 칠 하나의 점 개수 상한(서버와 같
  * POST /api/photo/cutout 응답 — image 는 대상 경계로 잘린 투명 PNG(data URL), box 는 원본 픽셀 위치,
  * size 는 대상 크기(픽셀, 경계 여유의 기준), scale 은 image 의 배율(image 의
  * 실제 크기는 box 의 w·h 에 이 값을 곱한 것), faces 는 복원한 얼굴 수(얼굴 복원을 요청하지 않았으면
- * null).
+ * null), corners 는 채운 흰 모서리 수(채우기를 요청하지 않았으면 null).
  */
 type Cutout = {
   image: string;
@@ -37,6 +37,7 @@ type Cutout = {
   size: number;
   scale: number;
   faces: number | null;
+  corners: number | null;
   elapsed_ms: number;
 };
 
@@ -94,11 +95,12 @@ type Tool = "click" | "add" | "remove";
  */
 type Stroke = { add: boolean; r: number; pts: [number, number][] };
 
-/** 뽑아내기 요청 한 건의 내용 — step 은 경계 여유(칸), bright·enhance·face 는 밝게·화질 개선·얼굴 복원. */
+/** 뽑아내기 요청 한 건의 내용 — step 은 경계 여유(칸), corners·bright·enhance·face 는 흰 모서리 채우기·밝게·화질 개선·얼굴 복원. */
 type Job = {
   points: Point[];
   step: number;
   strokes: Stroke[];
+  corners: boolean;
   bright: Bright;
   enhance: Enhance;
   face: Face;
@@ -130,6 +132,7 @@ function wholeCutout(url: string, [w, h]: [number, number]): Cutout {
     size: 0,
     scale: 1,
     faces: null,
+    corners: null,
     elapsed_ms: 0,
   };
 }
@@ -310,6 +313,8 @@ function BusyBadge({ busy, seconds }: { busy: Busy; seconds: number }) {
  * (자르기는 화면에서 하고 서버에는 보내지 않는다).
  * 화질 개선은 따로 켜고 끄는 세 가지다 — 밝게(어두운 곳 끌어올리기, 조금·많이), 선명하게(Real-ESRGAN,
  * 크기 그대로·2배·4배), 얼굴 복원(매끈하게 = GFPGAN, 또렷하게 = GPEN 중 하나). 어느 하나라도 켜면 서버가 개선한 결과를 따로 만들어 주고(고칠 때마다 수 초 더 걸린다), 결과에는 그쪽을 보여 주고 저장한다.
+ * 흰 모서리 채우기를 켜면 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다(화질 개선과 같은 방식으로 서버가 만들고,
+ * 화질 개선보다 먼저 한다).
  * 원본 위에 겹쳐 보이는 것은 늘 원래 화질로 뽑은 것이라, 왼쪽 원본과 견주어 볼 수 있다.
  * 서버가 일하는 동안에는 결과 위에 작업 중 표시가 뜬다.
  */
@@ -331,6 +336,7 @@ export default function PhotoPage() {
   const [hover, setHover] = useState<[number, number] | null>(null); // 붓 위치(0~1 정규화)
   const [natural, setNatural] = useState<[number, number] | null>(null); // 사진 크기 [w, h]
   const [crop, setCrop] = useState<Crop>(NO_CROP); // 결과 자르기 테두리
+  const [corners, setCorners] = useState(false); // 흰 모서리 채우기
   const [bright, setBright] = useState<Bright>(0); // 밝게
   const [enhance, setEnhance] = useState<Enhance>(0); // 화질 개선
   const [face, setFace] = useState<Face>(""); // 얼굴 복원
@@ -359,7 +365,7 @@ export default function PhotoPage() {
   const cropRef = useRef<HTMLDivElement | null>(null); // 화면상의 결과 사진 영역
   const reqRef = useRef(0); // 최신 요청 번호 — 늦게 도착한 이전 응답을 버린다
   const sentMarginRef = useRef(0); // 마지막으로 서버에 보낸 경계 여유(칸)
-  // 지금 선택에서 이미 받은 개선 결과 — "밝게/선명하게/얼굴 복원" 조합별. 선택이 바뀌면 비운다
+  // 지금 선택에서 이미 받은 개선 결과 — "흰 모서리/밝게/선명하게/얼굴 복원" 조합별. 선택이 바뀌면 비운다
   const keptRef = useRef(new Map<string, Cutout>());
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -374,6 +380,7 @@ export default function PhotoPage() {
     setStrokes([]);
     setLive(null);
     setCrop(NO_CROP);
+    setCorners(false);
     setBright(0);
     setEnhance(0);
     setFace("");
@@ -394,7 +401,7 @@ export default function PhotoPage() {
 
   /**
    * 선택이나 화질 개선 설정을 바꾸고 서버에 다시 요청한다.
-   * 먼저 원래 화질로 뽑아 바로 보여 주고(원본 위에는 계속 이쪽을 겹친다), 밝게·선명하게·얼굴
+   * 먼저 원래 화질로 뽑아 바로 보여 주고(원본 위에는 계속 이쪽을 겹친다), 흰 모서리 채우기·밝게·선명하게·얼굴
    * 복원 가운데 켜진 것이 있으면 이어서 개선한 결과를 따로 받는다. 설정만 바꿨으면 뽑아 둔 것은 그대로 쓰고,
    * 같은 선택에서 이미 받아 본 조합이면 서버에 묻지 않고 보관해 둔 결과를 바로 보여 준다.
    * 누른 곳도 더하는 칠도 없으면 사진 전체가 결과다(서버에 뽑아 달라고 하지 않는다).
@@ -403,7 +410,7 @@ export default function PhotoPage() {
    */
   async function select(change: Partial<Job> = {}) {
     if (!file || !imgUrl || !natural) return;
-    const prev = { points, strokes, bright, enhance, face };
+    const prev = { points, strokes, corners, bright, enhance, face };
     const next: Job = { ...prev, step: margin, ...change };
     // 누른 곳도 더하는 칠도 없으면 사진 전체 — 남은 빼는 칠은 함께 비운다
     const whole = next.points.length === 0 && !next.strokes.some((s) => s.add);
@@ -419,17 +426,19 @@ export default function PhotoPage() {
     const req = ++reqRef.current;
     setPoints(next.points);
     setStrokes(next.strokes);
+    setCorners(next.corners);
     setBright(next.bright);
     setEnhance(next.enhance);
     setFace(next.face);
     setErr(null);
-    /** 서버에 한 번 요청한다 — light 는 밝게, level 은 화질 개선, restore 는 얼굴 복원 모델(빈 값이면 끔). */
-    const request = async (light: Bright, level: Enhance, restore: Face) => {
+    /** 서버에 한 번 요청한다 — fill 은 흰 모서리 채우기, light 는 밝게, level 은 화질 개선, restore 는 얼굴 복원 모델(빈 값이면 끔). */
+    const request = async (fill: boolean, light: Bright, level: Enhance, restore: Face) => {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("points", JSON.stringify(next.points.map((p) => [p.x, p.y])));
       fd.append("margin", String(next.step * MARGIN_STEP_PCT));
       fd.append("strokes", JSON.stringify(next.strokes));
+      fd.append("corners", String(fill));
       fd.append("bright", String(light));
       fd.append("enhance", String(level));
       fd.append("face", restore);
@@ -446,7 +455,7 @@ export default function PhotoPage() {
         let base = wholeCutout(imgUrl, natural);
         if (!whole) {
           setBusy("cut");
-          base = await request(0, 0, "");
+          base = await request(false, 0, 0, "");
           if (req !== reqRef.current) return;
         }
         setCut(base);
@@ -455,13 +464,13 @@ export default function PhotoPage() {
         cutReady = true;
       }
       const kept = keptRef.current;
-      const key = `${next.bright}/${next.enhance}/${next.face}`;
+      const key = `${next.corners}/${next.bright}/${next.enhance}/${next.face}`;
       if (kept.has(key)) {
         setEnh(kept.get(key)!);
-      } else if (next.bright > 0 || next.enhance > 0 || next.face) {
+      } else if (next.corners || next.bright > 0 || next.enhance > 0 || next.face) {
         setElapsed(0);
         setBusy("enhance");
-        const better = await request(next.bright, next.enhance, next.face);
+        const better = await request(next.corners, next.bright, next.enhance, next.face);
         if (req !== reqRef.current) return;
         setEnh(better);
         // 보관 — 한도를 넘으면 오래된 것부터 버린다(방금 받은 것 하나는 남긴다)
@@ -483,6 +492,7 @@ export default function PhotoPage() {
         setStrokes(prev.strokes);
       } else {
         // 개선만 실패 — 설정만 바꾼 것이면 이전 설정(과 그 결과)으로, 새로 뽑은 것이면 끈다
+        setCorners(reuse && prev.corners);
         setBright(reuse ? prev.bright : 0);
         setEnhance(reuse ? prev.enhance : 0);
         setFace(reuse ? prev.face : "");
@@ -972,6 +982,10 @@ export default function PhotoPage() {
                           (shown.faces > 0
                             ? ` · 얼굴 ${shown.faces}개 복원`
                             : " · 얼굴을 찾지 못함")}
+                        {shown.corners != null &&
+                          (shown.corners > 0
+                            ? ` · 흰 모서리 ${shown.corners}곳 채움`
+                            : " · 흰 모서리를 찾지 못함")}
                       </p>
                       {/* 경계 여유: 누른 선택이 있을 때만 — 놓을 때 한 번만 다시 뽑는다 */}
                       {points.length > 0 && (
@@ -1005,6 +1019,26 @@ export default function PhotoPage() {
                           </p>
                         </div>
                       )}
+                      {/* 흰 모서리 채우기: 켜 두면 고칠 때마다 화질 개선과 함께 다시 만든다 */}
+                      <div className="space-y-1.5 border-t border-border pt-3">
+                        <h3 className="text-sm font-semibold tracking-tight">흰 모서리 채우기</h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[false, true].map((on) => (
+                            <button
+                              key={String(on)}
+                              onClick={() => select({ corners: on })}
+                              aria-pressed={corners === on}
+                              className={choiceClass(corners === on)}
+                            >
+                              {on ? "채우기" : "끔"}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          기울어진 사진이나 둥근 모서리에 남은 흰 부분을 맞닿은 사진을 경계에서 이어
+                          그려 채웁니다. 경계 바로 안쪽에 있는 물건은 살짝 비쳐 보일 수 있습니다.
+                        </p>
+                      </div>
                       {/* 화질 개선: 따로 켜고 끄는 세 가지 — 켜 두면 고칠 때마다 다시 돌린다 */}
                       <div className="space-y-2.5 border-t border-border pt-3">
                         <h3 className="text-sm font-semibold tracking-tight">화질 개선</h3>

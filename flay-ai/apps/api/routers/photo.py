@@ -8,8 +8,8 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
 알리고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.edit(ComfyUI 를 띄워 돌린다).
 
 엔드포인트(prefix=/api/photo):
-  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright)
-                 -> {image, box, width, height, size, scale, faces, elapsed_ms}
+  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright + corners)
+                 -> {image, box, width, height, size, scale, faces, corners, elapsed_ms}
   GET  /edit/models  -> {models: [{name, label, note, ready, params, lora, loras}], save_dir, lora_dir,
                  lora_files: [{name, note, models, strength}], lora_strength}
   PUT  /edit/loras/{model}  (json: {loras: [{name, strength}]}) -> {loras} — 그 모델에 붙일 LoRA 목록 바꾸기
@@ -105,6 +105,8 @@ async def cutout_photo(
     face: str = Form(""),
     # 밝게 — 어두운 곳을 끌어올린다. 0 = 끔, 1 = 조금, 2 = 많이
     bright: int = Form(0),
+    # 흰 모서리 채우기 — 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다
+    corners: bool = Form(False),
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 뽑아 배경이 투명한 PNG 로 돌려준다.
 
@@ -113,6 +115,7 @@ async def cutout_photo(
         width·height: 원본 크기, size: 대상 크기(고른 영역 넓이의 제곱근, 픽셀 — margin 의 기준),
         scale: image 의 배율(image 의 크기는 box 의 w·h 에 이 값을 곱한 것 — enhance 가 0 이면 1),
         faces: 복원한 얼굴 수(face 가 비었으면 null),
+        corners: 채운 흰 모서리 수(corners 를 켜지 않았으면 null),
         elapsed_ms: 처리 시간.
     """
     _localhost_only(request)
@@ -139,7 +142,16 @@ async def cutout_photo(
     t0 = time.perf_counter()
     try:
         res = await asyncio.to_thread(
-            cutout, data, pts, margin, brush, enhance, face, lambda: mine != _latest, bright
+            cutout,
+            data,
+            pts,
+            margin,
+            brush,
+            enhance,
+            face,
+            lambda: mine != _latest,
+            bright,
+            corners,
         )
     except CutoutError as e:
         raise HTTPException(400, str(e)) from e
@@ -157,6 +169,7 @@ async def cutout_photo(
         "size": res["size"],
         "scale": max(enhance, 1),
         "faces": res["faces"] if face else None,
+        "corners": res["corners"] if corners else None,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
     }
 

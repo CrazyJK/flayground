@@ -22,6 +22,8 @@ YOLO11-seg(사람 검출)로 클릭이 놓인 사람을 먼저 찾아 그 상자
 얼굴 복원(`face`): 뽑아낸 결과 속 얼굴을 고른 복원 모델로 다시 그린다(`packages/photo/face.py`).
 밝게(`bright`): 어두운 곳을 끌어올린다(`packages/photo/tone.py`, 모델 없음) — 화질 개선·얼굴
 복원보다 먼저 한다.
+흰 모서리 채우기(`corners`): 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다
+(`packages/photo/corners.py`, 모델 없음) — 밝게보다 먼저 한다.
 
 모델 경로는 영상 안정화 인물 모드와 같은 설정(`stabilize.sam2_*`, `stabilize.segment_model`)을 쓴다.
 두 모델은 첫 호출 때 한 번 올려 프로세스에 남긴다(합쳐 VRAM 약 0.9GB, 이후 클릭당 0.3초 안팎).
@@ -43,6 +45,7 @@ from typing import Any
 
 import numpy as np
 
+from packages.photo.corners import fill_white_corners
 from packages.photo.tone import GAMMAS, brighten
 from packages.settings import REPO_ROOT
 from packages.stabilizer.config import stabilize_config
@@ -406,6 +409,7 @@ def cutout(
     face: str = "",
     stale: Callable[[], bool] | None = None,
     bright: int = 0,
+    corners: bool = False,
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 함께 뽑아낸다.
 
@@ -429,12 +433,14 @@ def cutout(
         bright: 밝게 — 0(끔)·1(조금)·2(많이). 어두운 곳을 끌어올린다(`tone.brighten`). 대상을 고르는
             데는 원래 사진을 쓰고, 화질 개선·얼굴 복원은 밝게 한 사진으로 한다(밝게 한 뒤에 키워야
             어두운 곳이 뭉개지지 않는다).
+        corners: 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채울지(`corners.fill_white_corners`).
+            대상을 고르는 데는 원래 사진을 쓰고, 밝게·화질 개선·얼굴 복원은 채운 사진으로 한다.
 
     Returns:
         {"png": RGBA PNG 바이트, "box": 원본에서의 위치 (x, y, w, h) 픽셀,
          "width"·"height": 원본 크기,
          "size": 대상 크기(픽셀) — 클릭으로 고른 영역 넓이의 제곱근(여유·칠 적용 전),
-         "faces": 복원한 얼굴 수}.
+         "faces": 복원한 얼굴 수, "corners": 채운 모서리 수}.
 
     Raises:
         CutoutError: 입력 검증 실패, 디코딩 실패, 선택 영역 없음.
@@ -477,10 +483,21 @@ def cutout(
     selected = apply_strokes(selected, strokes)
     if opacity is not None and not whole:  # 투명한 곳에는 고를 것이 없다
         selected &= opacity > 0
+    filled = 0
+    if corners:
+        rgb, filled = fill_white_corners(rgb)
     if bright:
         rgb = brighten(rgb, bright)
     png, out_box, faces = compose_cutout(rgb, selected, enhance, face, stale, opacity)
-    return {"png": png, "box": out_box, "width": w, "height": h, "size": size, "faces": faces}
+    return {
+        "png": png,
+        "box": out_box,
+        "width": w,
+        "height": h,
+        "size": size,
+        "faces": faces,
+        "corners": filled,
+    }
 
 
 def _select_clicked(rgb: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:

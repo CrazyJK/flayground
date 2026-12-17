@@ -74,11 +74,23 @@ export const KEEP_ITEMS = [
 export const BACKGROUND = CHANGE_ITEMS.findIndex((item) => item.target === "the background");
 export const LIGHTING = KEEP_ITEMS.findIndex((item) => item.text.includes("new background"));
 
+/** 자유롭게 적은 문장 — 꺼도 적은 내용은 남아 있다 */
+export type Extra = { on: boolean; value: string };
+
 /** 바꿀 것 — items 는 CHANGE_ITEMS 순서(끈 항목도 적은 내용은 남아 있다), extra 는 자유롭게 적은 문장 */
-export type ChangeForm = { items: { on: boolean; value: string }[]; extra: string };
+export type ChangeForm = { items: { on: boolean; value: string }[]; extra: Extra };
 
 /** 지킬 것 — on 은 KEEP_ITEMS 순서, extra 는 자유롭게 적은 문장 */
-export type KeepForm = { on: boolean[]; extra: string };
+export type KeepForm = { on: boolean[]; extra: Extra };
+
+/** 자유 문장에서 지시문에 넣을 글 — 꺼져 있으면 빈 글. */
+const extraText = ({ on, value }: Extra) => (on ? value.trim() : "");
+
+/** 항목에 맞지 않고 남은 줄로 자유 문장을 만든다 — 내용이 있으면 켠다. */
+function toExtra(lines: string[]): Extra {
+  const value = lines.join("\n").trim();
+  return { on: value !== "", value };
+}
 
 /**
  * 바꿀 것을 지시문으로 만든다 — 켰지만 내용이 빈 항목은 뺀다.
@@ -90,7 +102,7 @@ export function changeText(form: ChangeForm): string {
     const typed = value.trim().replace(/\.$/, "");
     return on && typed ? `Change ${CHANGE_ITEMS[i].target} to ${typed}.` : "";
   });
-  return [...lines, form.extra.trim()].filter(Boolean).join("\n");
+  return [...lines, extraText(form.extra)].filter(Boolean).join("\n");
 }
 
 /**
@@ -100,7 +112,7 @@ export function changeText(form: ChangeForm): string {
  */
 export function keepText(form: KeepForm): string {
   const lines = KEEP_ITEMS.map((item, i) => (form.on[i] ? item.text : ""));
-  return [...lines, form.extra.trim()].filter(Boolean).join("\n");
+  return [...lines, extraText(form.extra)].filter(Boolean).join("\n");
 }
 
 /**
@@ -118,7 +130,7 @@ export function parseChange(text: string): ChangeForm {
     }
     return true;
   });
-  return { items, extra: rest.join("\n").trim() };
+  return { items, extra: toExtra(rest) };
 }
 
 /**
@@ -133,5 +145,5 @@ export function parseKeep(text: string): KeepForm {
     if (i >= 0) on[i] = true;
     return i < 0;
   });
-  return { on, extra: rest.join("\n").trim() };
+  return { on, extra: toExtra(rest) };
 }

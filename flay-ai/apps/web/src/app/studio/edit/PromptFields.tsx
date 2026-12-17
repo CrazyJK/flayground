@@ -4,6 +4,7 @@ import {
   BACKGROUND,
   CHANGE_ITEMS,
   type ChangeForm,
+  type Extra,
   KEEP_ITEMS,
   type KeepForm,
   LIGHTING,
@@ -13,8 +14,55 @@ const TEXT_BOX =
   "w-full rounded-[18px] border border-border bg-card px-4 text-sm outline-none focus:border-primary";
 
 /**
+ * 자유롭게 적는 칸 — 체크박스로 켜고 끈다. 꺼도 적은 내용은 칸에 남고, 꺼진 칸에 적기 시작하면 켜진다.
+ * @param extra 자유 문장
+ * @param onChange 켜고 끄거나 내용을 고쳤을 때
+ * @param label 무엇을 적는 칸인지
+ * @param maxLength 적을 수 있는 길이
+ * @param onKeyDown 키를 눌렀을 때(단축키용)
+ */
+function ExtraField({
+  extra,
+  onChange,
+  label,
+  maxLength,
+  onKeyDown,
+}: {
+  extra: Extra;
+  onChange: (extra: Extra) => void;
+  label: string;
+  maxLength: number;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-start gap-2">
+      <label className="flex cursor-pointer items-center gap-2 pt-2 text-sm">
+        <input
+          type="checkbox"
+          checked={extra.on}
+          onChange={(e) => onChange({ ...extra, on: e.target.checked })}
+          aria-label={`${label} 켜기`}
+          className="accent-primary"
+        />
+        추가
+      </label>
+      <textarea
+        value={extra.value}
+        onChange={(e) => onChange({ on: true, value: e.target.value })}
+        onKeyDown={onKeyDown}
+        rows={2}
+        maxLength={maxLength}
+        placeholder={`${label}을 한 줄에 한 문장씩 적습니다.`}
+        aria-label={label}
+        className={`${TEXT_BOX} field-sizing-content min-h-16 resize-y py-2 ${extra.on ? "" : "opacity-40"}`}
+      />
+    </div>
+  );
+}
+
+/**
  * 지시문 입력 칸 — 바꿀 것은 항목마다 체크박스와 바꿀 내용 칸, 지킬 것은 체크박스만 있고,
- * 각각 끝에 자유롭게 적는 칸이 있다. 켠 항목만 지시문에 들어가고, 항목에 마우스를 올리면 주의사항이 나온다.
+ * 각각 끝에 체크박스가 달린 자유롭게 적는 칸("추가")이 있다. 켠 것만 지시문에 들어가고, 항목에 마우스를 올리면 주의사항이 나온다.
  * @param change 바꿀 것
  * @param keep 지킬 것
  * @param onChange 바꿀 것이 바뀌었을 때
@@ -89,15 +137,12 @@ export default function PromptFields({
           </div>
         );
       })}
-      <textarea
-        value={change.extra}
-        onChange={(e) => onChange({ ...change, extra: e.target.value })}
-        onKeyDown={onKeyDown}
-        rows={2}
+      <ExtraField
+        extra={change.extra}
+        onChange={(extra) => onChange({ ...change, extra })}
+        label="그 밖에 바꿀 것"
         maxLength={maxLength}
-        placeholder="그 밖에 바꿀 것을 한 줄에 한 문장씩 적습니다."
-        aria-label="그 밖에 바꿀 것"
-        className={`${TEXT_BOX} field-sizing-content min-h-16 resize-y py-2`}
+        onKeyDown={onKeyDown}
       />
 
       <h2 className="pt-1 text-sm font-semibold tracking-tight">지킬 것</h2>
@@ -116,15 +161,12 @@ export default function PromptFields({
           <span className={keep.on[i] ? "" : "opacity-40"}>{item.label}</span>
         </label>
       ))}
-      <textarea
-        value={keep.extra}
-        onChange={(e) => onKeep({ ...keep, extra: e.target.value })}
-        onKeyDown={onKeyDown}
-        rows={2}
+      <ExtraField
+        extra={keep.extra}
+        onChange={(extra) => onKeep({ ...keep, extra })}
+        label="그 밖에 지킬 것"
         maxLength={maxLength}
-        placeholder="그 밖에 지킬 것을 한 줄에 한 문장씩 적습니다."
-        aria-label="그 밖에 지킬 것"
-        className={`${TEXT_BOX} field-sizing-content min-h-16 resize-y py-2`}
+        onKeyDown={onKeyDown}
       />
     </div>
   );

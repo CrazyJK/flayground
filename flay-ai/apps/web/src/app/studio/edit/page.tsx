@@ -247,7 +247,7 @@ export default function PhotoEditPage() {
     const lastKeep = window.localStorage.getItem(KEEP_STORAGE_KEY);
     setKeepForm(
       lastKeep === null
-        ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING), extra: "" }
+        ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING), extra: { on: false, value: "" } }
         : parseKeep(lastKeep)
     );
     setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");

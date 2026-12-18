@@ -211,7 +211,7 @@ def _run_photos(cfg: dict, params: dict[str, Any], jdir: Path, src: Path,
         stages: plan_stages 결과("photos", 선택 "upscale").
 
     Returns:
-        outputs — variant "photo"(파일·시각·점수·크기) N개 + variant "zip".
+        outputs — variant "photo"(파일·시각·점수·얼굴에서 쟀는지·크기) N개 + variant "zip".
     """
     from PIL import Image
 
@@ -251,14 +251,14 @@ def _run_photos(cfg: dict, params: dict[str, Any], jdir: Path, src: Path,
         shutil.copytree(frames_dir, photos_dir)
 
     outputs: list[dict[str, Any]] = []
-    for k, (idx, sharp, _blown) in enumerate(chosen, 1):
+    for k, (idx, sharp, _blown, face) in enumerate(chosen, 1):
         t = start + idx / fps
         name = f"best_{k:02d}_t{t:.2f}s.png"
         (photos_dir / f"f_{idx:08d}.png").rename(photos_dir / name)
         with Image.open(photos_dir / name) as im:
             w, h = im.size
         outputs.append({"variant": "photo", "file": f"photos/{name}", "t": round(t, 2),
-                        "frame": idx, "score": round(sharp, 1), "w": w, "h": h})
+                        "frame": idx, "score": round(sharp, 1), "face": face, "w": w, "h": h})
     zip_dir(photos_dir, jdir / "photos.zip")
     outputs.append({"variant": "zip", "file": "photos.zip", "count": len(chosen)})
     shutil.rmtree(frames_dir, ignore_errors=True)

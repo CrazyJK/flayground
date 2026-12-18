@@ -9,16 +9,25 @@ from packages.showcase.pipeline import _region_crop, plan_stages
 
 
 def test_select_best():
-    # (idx, sharp, blown) — 선명도 상위이면서 서로 min_gap 이상 떨어진 것만, 시간순 반환
-    scored = [(0, 50, 0), (1, 90, 0), (2, 95, 0), (3, 40, 0), (10, 80, 0), (11, 85, 0), (30, 60, 0)]
+    # (idx, sharp, blown, face) — 선명도 상위이면서 서로 min_gap 이상 떨어진 것만, 시간순 반환
+    scored = [(i, sharp, 0, True)
+              for i, sharp in [(0, 50), (1, 90), (2, 95), (3, 40), (10, 80), (11, 85), (30, 60)]]
     assert [s[0] for s in select_best(scored, 3, min_gap=5)] == [2, 11, 30]
     # 간격 0 이면 순수 상위 N
     assert [s[0] for s in select_best(scored, 2, min_gap=0)] == [1, 2]
     # 과노출 프레임은 제외, 전부 과노출이면 기준 무시
-    blown = [(0, 100, 0.5), (1, 20, 0.0)]
+    blown = [(0, 100, 0.5, True), (1, 20, 0.0, True)]
     assert [s[0] for s in select_best(blown, 1, 0)] == [1]
-    assert [s[0] for s in select_best([(0, 100, 0.5), (1, 20, 0.6)], 1, 0)] == [0]
+    assert [s[0] for s in select_best([(0, 100, 0.5, True), (1, 20, 0.6, True)], 1, 0)] == [0]
     assert select_best([], 3, 0) == [] and select_best(scored, 0, 0) == []
+
+
+def test_select_best_prefers_frames_scored_on_a_face():
+    # 얼굴에서 잰 프레임이 먼저 — 얼굴 없는 프레임은 점수가 높아도 장수를 못 채울 때만 고른다
+    scored = [(0, 900, 0, False), (1, 30, 0, True), (2, 800, 0, False), (3, 20, 0, True)]
+    assert [s[0] for s in select_best(scored, 1, 0)] == [1]
+    assert [s[0] for s in select_best(scored, 2, 0)] == [1, 3]
+    assert [s[0] for s in select_best(scored, 3, 0)] == [0, 1, 3]
 
 
 def test_plan_stages_photos():

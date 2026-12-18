@@ -1,8 +1,10 @@
 """베스트 사진 추출 — 구간 프레임을 선명도로 점수 매겨 상위 N장을 고르고 업스케일한다.
 
 디스크 폭증을 피하기 위해 두 단계로 나눈다:
-  1) 점수: 영상을 순서대로 디코딩(cv2)해 다운스케일 그레이의 라플라시안 분산(선명도)과
-     하이라이트 클리핑 비율(과노출)만 계산 — 프레임을 저장하지 않는다.
+  1) 점수: 영상을 순서대로 디코딩(cv2)해 선명도(라플라시안 분산)와 하이라이트 클리핑 비율(과노출)만
+     계산 — 프레임을 저장하지 않는다. 선명도는 얼굴에서 잰다: 프레임마다 얼굴 검출기(InsightFace)로
+     가장 큰 얼굴을 찾아 그 상자 안만 잰다(화면 전체로 재면 배경이 또렷하고 얼굴이 흐린 컷이 뽑힌다).
+     얼굴이 없는 프레임은 화면 전체(다운스케일 그레이)로 잰다.
   2) 추출: 선택된 프레임 번호만 ffmpeg select 필터로 PNG 추출 → (옵션) Real-ESRGAN 업스케일.
 
 선별(select_best)은 순수 함수 — 단위 테스트 대상.
@@ -23,25 +25,39 @@ log = logging.getLogger(__name__)
 _SCORE_WIDTH = 720
 # 하이라이트 클리핑(밝기>=250) 비율이 이 값을 넘으면 '날아간' 컷으로 제외
 _MAX_BLOWN = 0.10
+# 얼굴 선명도는 얼굴 상자를 이 크기(긴 변, px)로 맞춰 잰다 — 프레임마다 얼굴 크기가 달라도 견줄 수 있고,
+# 작은 얼굴은 키우면서 흐려져 크고 또렷한 얼굴이 높은 점수를 받는다
+_FACE_SIZE = 256
+_MIN_FACE = 32  # 얼굴 상자의 짧은 변(px)이 이보다 작으면 얼굴로 보지 않는다(멀리 있는 얼굴·오검출)
+_MIN_FACE_SCORE = 0.5  # 이 점수 미만의 검출은 얼굴로 보지 않는다
+
+# 프레임 점수 — (프레임번호, 선명도, 과노출비율, 얼굴에서 쟀는지)
+Scored = tuple[int, float, float, bool]
 
 
-def score_video(path: Path, on_progress: Callable[[float], None] | None = None
-                ) -> list[tuple[int, float, float]]:
-    """영상의 모든 프레임에 (프레임번호, 선명도, 과노출비율)을 매긴다.
+def score_video(path: Path, on_progress: Callable[[float], None] | None = None) -> list[Scored]:
+    """영상의 모든 프레임에 (프레임번호, 선명도, 과노출비율, 얼굴에서 쟀는지)를 매긴다.
+
+    선명도는 가장 큰 얼굴의 상자 안에서 재고, 얼굴이 없는 프레임만 화면 전체로 잰다(두 값은 재는
+    대상이 달라 서로 견줄 수 없다 — `select_best` 가 얼굴에서 잰 프레임을 먼저 고른다).
 
     Args:
         path: 입력 영상(트림본).
         on_progress: 0~1 진행 콜백(선택).
 
     Returns:
-        [(idx, sharpness, blown_ratio)] — 디코딩 순서.
+        [(idx, sharpness, blown_ratio, face)] — 디코딩 순서.
     """
     import cv2
     import numpy as np
+    import torch  # noqa: F401 — onnxruntime-gpu 는 CUDA DLL 을 스스로 싣지 못한다(torch 가 올려 둔 것을 쓴다)
 
+    from packages.indexer.faces import _load_face_app
+
+    detector = _load_face_app().det_model
     cap = cv2.VideoCapture(str(path))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    out: list[tuple[int, float, float]] = []
+    out: list[Scored] = []
     i = 0
     try:
         while True:
@@ -49,13 +65,26 @@ def score_video(path: Path, on_progress: Callable[[float], None] | None = None
             if not ok:
                 break
             h, w = frame.shape[:2]
+            # 가장 큰 얼굴 — 원본 해상도의 상자를 잘라 정해 둔 크기로 맞춘 뒤 잰다
+            boxes, _ = detector.detect(frame, max_num=0, metric="default")
+            boxes = boxes[boxes[:, 4] >= _MIN_FACE_SCORE]
+            face = None
+            if len(boxes):
+                x1, y1, x2, y2 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))[:4]
+                x1, y1 = max(int(x1), 0), max(int(y1), 0)
+                x2, y2 = min(int(x2), w), min(int(y2), h)
+                if min(x2 - x1, y2 - y1) >= _MIN_FACE:
+                    s = _FACE_SIZE / max(x2 - x1, y2 - y1)
+                    face = cv2.resize(
+                        cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY), None, fx=s, fy=s,
+                        interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
             if w > _SCORE_WIDTH:
                 frame = cv2.resize(frame, (_SCORE_WIDTH, max(int(h * _SCORE_WIDTH / w), 1)),
                                    interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            sharp = float(cv2.Laplacian(gray if face is None else face, cv2.CV_64F).var())
             blown = float(np.count_nonzero(gray >= 250)) / gray.size
-            out.append((i, sharp, blown))
+            out.append((i, sharp, blown, face is not None))
             i += 1
             if on_progress and total and i % 20 == 0:
                 on_progress(i / total)
@@ -64,10 +93,11 @@ def score_video(path: Path, on_progress: Callable[[float], None] | None = None
     return out
 
 
-def select_best(scored: list[tuple[int, float, float]], n: int, min_gap: int,
-                max_blown: float = _MAX_BLOWN) -> list[tuple[int, float, float]]:
+def select_best(scored: list[Scored], n: int, min_gap: int,
+                max_blown: float = _MAX_BLOWN) -> list[Scored]:
     """선명도 상위 N장을 고른다 — 서로 min_gap 프레임 이상 떨어진 것만(근접 중복 배제).
 
+    얼굴에서 잰 프레임을 먼저 고르고, 그것으로 장수를 못 채울 때만 얼굴이 없는 프레임을 고른다.
     과노출(blown > max_blown) 프레임은 제외하되, 전부 제외되면 과노출 기준을 무시한다.
 
     Args:
@@ -77,13 +107,13 @@ def select_best(scored: list[tuple[int, float, float]], n: int, min_gap: int,
         max_blown: 과노출 허용 상한(0~1).
 
     Returns:
-        선택된 [(idx, sharpness, blown)] — 시간순.
+        선택된 [(idx, sharpness, blown, face)] — 시간순.
     """
     if n <= 0 or not scored:
         return []
     cand = [s for s in scored if s[2] <= max_blown] or list(scored)
-    cand.sort(key=lambda s: s[1], reverse=True)
-    chosen: list[tuple[int, float, float]] = []
+    cand.sort(key=lambda s: (s[3], s[1]), reverse=True)
+    chosen: list[Scored] = []
     for s in cand:
         if all(abs(s[0] - c[0]) >= min_gap for c in chosen):
             chosen.append(s)

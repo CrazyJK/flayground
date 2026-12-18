@@ -16,7 +16,7 @@ _LOCAL_USAGE = (
     "        edge=crop|blur|black  scale_lock=1  lowfps=1  mute=1\n"
     "        enhance=0|1  upscale=none|2x|4k  speed=1|0.5|0.25  interpolate=off|smooth\n"
     "        model=photo|anime  fps=0|60  region=x,y,w,h(0~1)  subject=t,x,y\n"
-    "        output=video|photos  photo_n=5  photo_gap=0.3   (사진 모드: 선명 상위 N장 → PNG+ZIP)\n"
+    "        output=video|photos  photo_n=5  photo_gap=0.3   (사진 모드: 얼굴 선명 상위 N장 → PNG+ZIP)\n"
     "  start=0 end=0 이면 전체 구간(트림 생략).\n")
 
 

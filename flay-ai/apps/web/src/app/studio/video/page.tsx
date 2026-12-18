@@ -139,6 +139,7 @@ type JobOutput = {
   metrics?: { out_w?: number; out_h?: number; out_fps?: number; duration?: number };
   t?: number; // photo: 원본 기준 시각(초)
   score?: number; // photo: 선명도
+  face?: boolean; // photo: 선명도를 얼굴에서 쟀는지(얼굴이 없으면 화면 전체)
   w?: number;
   h?: number;
   count?: number; // zip: 장수
@@ -795,7 +796,7 @@ export default function VideoStudioPage() {
                 />
                 {photos && (
                   <p className="text-xs text-muted-foreground">
-                    구간에서 가장 선명한 프레임 N장을 PNG 로 뽑아 업스케일합니다(안정화·화질 단계는 쓰지 않음).
+                    구간에서 얼굴이 가장 선명한 프레임 N장을 PNG 로 뽑아 업스케일합니다(안정화·화질 단계는 쓰지 않음).
                   </p>
                 )}
               </div>
@@ -933,8 +934,9 @@ export default function VideoStudioPage() {
                     </label>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    모든 프레임을 선명도(라플라시안 분산)로 점수 매기고 과노출 컷을 제외한 뒤, 서로 최소 간격 이상
-                    떨어진 상위 N장을 고릅니다. 처리 구역을 지정하면 그 구역만 잘라 뽑습니다.
+                    모든 프레임에서 가장 큰 얼굴의 선명도(라플라시안 분산)로 점수 매기고 과노출 컷을 제외한 뒤, 서로
+                    최소 간격 이상 떨어진 상위 N장을 고릅니다. 얼굴이 없는 프레임은 화면 전체로 재고, 얼굴이 있는
+                    프레임으로 장수를 못 채울 때만 고릅니다. 처리 구역을 지정하면 그 구역만 잘라 뽑습니다.
                   </p>
                   <span className="text-xs font-semibold">업스케일</span>
                   <Pills items={UPSCALES} value={upscale} onChange={setUpscale} />
@@ -1143,7 +1145,7 @@ export default function VideoStudioPage() {
                         <img src={href} alt={o.file} className="block w-full rounded border border-border bg-black" />
                         <figcaption className="flex items-center gap-2 text-xs text-muted-foreground">
                           <span className="tabular-nums">
-                            {o.t?.toFixed(2)}s · 선명도 {o.score} · {o.w}×{o.h}
+                            {o.t?.toFixed(2)}s · {o.face ? "얼굴 선명도" : "선명도"} {o.score} · {o.w}×{o.h}
                           </span>
                           <a href={href} download className="ml-auto hover:text-foreground" title="PNG 다운로드">
                             ⬇

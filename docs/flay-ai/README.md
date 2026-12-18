@@ -73,7 +73,7 @@
   화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
   고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
   그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
-  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 kontext·longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
+  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
   `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
   범위 밖이면 `error`) → SSE: `stage`(단계 이름 `label`) · `progress`(그리는 단계
   `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·
@@ -84,15 +84,15 @@
   (화면의 "엔진 끄기", 상태는 `GET /api/photo/edit/engine` → `{on}`)으로 끄고, 다른 GPU 잡(사진 편집·영상 안정화·화질
   개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를
   붙일 수 있다 — `GET /api/photo/edit/models` 가 LoRA 를 넣는 폴더 `lora_dir` 와 거기 있는 파일 `lora_files`(ComfyUI `models/loras` 의 `.safetensors`,
-  하위 폴더 포함 — `[{name, note, models, strength}]`: `photo.edit.loras` 에 파일 이름별로 적어 둔 용도 `note`, 쓸 수 있는
+  하위 폴더 포함 — `[{name, tag, note, models, strength}]`: `photo.edit.loras` 에 파일 이름별로 적어 둔 한 단어 기능 이름 `tag`(화면의 LoRA 칸 제목 옆에 적용 중인 것을 이 이름으로 늘어놓는다)·용도 `note`, 쓸 수 있는
   모델 이름 `models`(없으면 null = 가리지 않음, 빈 목록이면 어느 모델에도 나오지 않음), 붙일 때의 세기 `strength`(없으면 1). 내려받을 LoRA 목록은
   [`edit-loras.md`](edit-loras.md))와 세기 범위 `lora_strength`(`[최소, 최대, 간격]`), 모델별 `lora`(설정에 고정된 파일)·`loras`(붙인 것
   `[{name, strength}]`)를 함께 주고, `PUT /api/photo/edit/loras/{model}`(`{loras: [{name, strength}]}` — 목록 전체, 빈
   목록이면 모두 뗀다, 10개까지, 없는 모델·파일이나 범위 밖 세기는 400)로 바꾼다. 목록은 `photo.edit.loras_file`(JSON)에
   모델 이름별로 두고, 그 모델로 편집할 때 본체 적재 바로 뒤에 순서대로 덧붙인다(붙여 둔 파일이 없어졌으면 `error`). 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
   그만둔다. 고를 수 있는 모델은 `photo.edit.models` 에 이름별로 적는다 — 계열
-  `family`(flux2 · kontext · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
-  `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`·`clip2`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
+  `family`(flux2 · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
+  `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
   ComfyUI-GGUF 커스텀 노드로 읽는다. 편집 크기는 약 100만 화소(`photo.edit.megapixels`)이고 결과도 그 크기다. 결과는
   `photo.edit.save_dir` 아래 모델 이름 폴더에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
   또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 모델 폴더 아래 `info/` 의 같은 이름 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·

@@ -13,13 +13,13 @@
 
 ## 작업 절차
 
-1. 표의 출처 페이지를 열어 **대상 모델이 맞는지** 확인한다(Qwen-Image-Edit 2511 / FLUX.1 Kontext dev /
-   FLUX.2 klein 4B·9B). 다른 판(예: Qwen-Image-Edit 2509, FLUX.1 dev, klein 4B ↔ 9B)용이면 받지 않고 보고한다.
+1. 표의 출처 페이지를 열어 **대상 모델이 맞는지** 확인한다(Qwen-Image-Edit 2511 / FLUX.2 klein 9B).
+   아래 "제외한 모델"용이면 받지 않는다. 다른 판(예: Qwen-Image-Edit 2509, FLUX.1 dev, klein 4B)용이면 받지 않고 보고한다.
 2. 그 페이지의 `.safetensors` 파일을 받아 표의 저장 이름으로 둔다. 한 저장소에 파일이 여럿이면 최신판(또는 페이지가
    권하는 판)을 고르고 어떤 파일을 골랐는지 보고에 적는다.
 3. 페이지에 **트리거 문구**(지시문에 넣어야 하는 정해진 말)나 권장 세기가 있으면 `config.yaml` 의 그 항목
    `note`·`strength` 에 반영한다. `note` 는 한국어로 "용도 — 트리거: `문구`" 꼴로 적는다.
-4. "묶음" 항목은 파일마다 `photo.edit.loras` 에 항목을 새로 더한다(키 = 저장 이름, `note`·`models` 필수).
+4. "묶음" 항목은 파일마다 `photo.edit.loras` 에 항목을 새로 더한다(키 = 저장 이름, `tag`·`note`·`models` 필수 — `tag` 는 기능을 한 단어로).
 5. Civitai 는 로그인이나 API 키를 요구할 수 있다. 받지 못한 항목은 건너뛰고 사유와 함께 보고한다 — 키를 임의로
    만들거나 다른 미러에서 받지 않는다.
 6. 끝나면 확인한다(cwd = `flay-ai/`):
@@ -33,7 +33,7 @@
 
 수치는 조사 시점(2026-12)에 각 페이지에 적혀 있던 값으로, 집계 기준이 서로 달라 순위는 아니다.
 
-### Qwen-Image-Edit 2511 — `models: [qwen, qwen8, qwen_q3]`
+### Qwen-Image-Edit 2511 — `models: [qwen, qwen8]`
 
 4단계·8단계 Lightning LoRA 는 모델 설정(`lora`)에 이미 고정돼 있다 — 다시 받거나 붙이지 않는다. `photo.edit.loras` 에
 `models: []` 로 적혀 있어 추가 목록에도 나오지 않는다.
@@ -54,35 +54,30 @@
 적어 둔 것이다. 그 Space 의 Light-Migration · Any-Pose · Style-Transfer 는 참고 사진이 한 장 더 필요하다. 지시 편집은 사진 한 장만
 받으므로 받지 않는다.
 
-### FLUX.1 Kontext dev — `models: [kontext]`
-
-| 저장 이름 | 용도 | 출처 | 참고 |
-| --- | --- | --- | --- |
-| `kontext/zoom-out.safetensors` | 화면을 넓혀 주변을 그려 넣기 | <https://civitai.com/models/1800528/flux-kontext-zoom-out-lora> | 다운로드 약 48,000. Civitai 로그인이 필요하다 |
-| `kontext/overlay.safetensors` | 사진 위에 글자·그래픽 얹기 | <https://huggingface.co/ilkerzgi/Overlay-Kontext-Dev-LoRA> | 좋아요 211. 이름이 `_comfy_converted` 로 끝나는 파일 |
-| `kontext/relighting-v3.safetensors` | 조명 바꾸기 | <https://huggingface.co/kontext-community/relighting-kontext-dev-lora-v3> | 키 이름이 `base_model.model.` 로 시작해 ComfyUI 가 읽지 못한다 — `diffusion_model.` 로 바꿔 저장한다 |
-| `kontext/make-person-real.safetensors` | 그림 속 인물을 실사로 | <https://huggingface.co/fofr/kontext-make-person-real> | |
-| `kontext/big-head.safetensors` | 머리를 크게(캐리커처) | <https://huggingface.co/ostris/kontext_big_head_lora> | |
-| `kontext/image-upscale.safetensors` | 흐린 사진을 선명하게 | <https://huggingface.co/strangerzonehf/Flux-Kontext-Ultimate-LoRA> | 묶음 저장소 — Kontext-Image-Upscale 만 이 이름으로. 나머지는 아래 묶음 규칙 |
-| `kontext/anime.safetensors` | 애니풍으로 | <https://civitai.com/models/1773436/anime-kontext-dev-lora> | |
-| `kontext/cubist.safetensors` | 입체파 그림풍으로 | <https://civitai.com/models/1753075/cubist-kontext-dev-lora> | |
-| `kontext/extract-clothes.safetensors` | 입은 옷만 뽑아내기 | <https://huggingface.co/ovi054/extract-clothes-kontext-dev-lora> | relighting-v3 와 같은 키 이름 — 같은 방법으로 바꿔 저장한다 |
-| 묶음: `kontext/style-<이름>.safetensors` | 화풍 바꾸기 20여 종 | <https://huggingface.co/Owen777/Kontext-Style-Loras> | 파일마다 `style-ghibli` 처럼 소문자·하이픈 이름으로 저장하고 `photo.edit.loras` 에 항목을 더한다 |
-| 묶음: `kontext/ultimate-<이름>.safetensors` | 위 Ultimate 저장소의 나머지 | <https://huggingface.co/strangerzonehf/Flux-Kontext-Ultimate-LoRA> | 같은 방식으로 항목을 더한다 |
-
-Kontext 는 영어 지시문만 따른다 — 트리거 문구도 영어 그대로 `note` 에 적는다.
-
-### FLUX.2 klein — 4B 용과 9B 용은 서로 바꿔 쓸 수 없다
+### FLUX.2 klein 9B — `models: [klein9]` (4B 용 LoRA 는 쓸 수 없다)
 
 | 저장 이름 | `models` | 용도 | 출처 | 참고 |
 | --- | --- | --- | --- | --- |
-| `klein9/consistency.safetensors` | `[klein9]` | 원본을 더 잘 지키게 | <https://huggingface.co/dx8152/Flux2-Klein-9B-Consistency> | 트리거 문구 없음. `Flux2-Klein-9B-consistency-V2.safetensors` |
 | `klein9/consistence-edit.safetensors` | `[klein9]` | 원본 일관성 유지 | <https://civitai.com/models/1939453/consistence-edit-lora> | 9B 판을 받는다. 권장 세기 0.45~0.5. Civitai 로그인이 필요하다 |
-| `klein4/consistence-edit.safetensors` | `[klein4]` | 원본 일관성 유지 | 같은 페이지 | 4B 판을 받는다. 권장 세기 0.5~0.7. Civitai 로그인이 필요하다 |
-| `klein4/ugly-kontext.safetensors` | `[klein4]` | 일부러 못생긴 그림풍으로(학습 예제) | <https://huggingface.co/stephenbtl/ugly-kontext-klein-4b-lora> | 맨 위의 최종 파일(`checkpoints/` 는 중간 저장분) |
 
 얼굴 바꾸기 LoRA(9B)는 얼굴 참고 사진을 따로 넣어야 해 받지 않는다.
 
 ### LongCat-Image-Edit
 
 공개된 LoRA 가 없다.
+
+## 제외한 모델 — 다시 설치하지 않는다
+
+사용자 결정으로 지시 편집에서 뺀 모델이다. 새 편집 모델이나 LoRA 를 찾을 때 후보에서 빼고, 이 모델용 LoRA 도 받지
+않는다. 사용자가 이름을 들어 다시 넣으라고 할 때만 되돌린다.
+
+| 모델 | 뺀 날 | 뺀 것 |
+| --- | --- | --- |
+| FLUX.1 Kontext dev (`flux1-kontext-dev-*.gguf`) | 2026-12-18 | `photo.edit.models` 의 `kontext` 항목, `kontext` 계열 실행 구성(`packages/photo/edit.py`), `photo.edit.loras` 의 `kontext/*` 항목 43개, 디스크의 본체 파일(`models/diffusion_models/`)과 LoRA 폴더(`models/loras/kontext/`) |
+| FLUX.2 klein 4B (`flux-2-klein-4b-*`) | 2026-12-18 | `photo.edit.models` 의 `klein4` 항목, `photo.edit.loras` 의 `klein4/*` 항목 2개, 디스크의 본체 파일·전용 텍스트 인코더(`qwen_3_4b.safetensors`)·LoRA 폴더(`models/loras/klein4/`), 결과 폴더 `klein4` — 9B 판(`klein9`)은 계속 쓴다 |
+| Qwen-Image-Edit 2511 의 Q3 양자화 (`qwen-image-edit-2511-Q3_K_M.gguf`) | 2026-12-18 | `photo.edit.models` 의 `qwen_q3` 항목, 디스크의 본체 파일, 결과 폴더 `qwen_q3` — Q4 판(`qwen`·`qwen8`)은 계속 쓴다 |
+| LongCat-Image-Edit 본판 (`longcat_image_edit_bf16.safetensors`) | 2026-12-18 | `photo.edit.models` 의 `longcat` 항목, 디스크의 본체 파일, 결과 폴더 `longcat` — Turbo 판(`longcat_turbo`)은 계속 쓴다 |
+| klein9 용 LoRA `klein9/consistency.safetensors` (<https://huggingface.co/dx8152/Flux2-Klein-9B-Consistency>) | 2026-12-18 | `photo.edit.loras` 의 항목, 디스크의 파일(`models/loras/klein9/`) — 모델 `klein9` 은 계속 쓴다 |
+
+텍스트 인코더 `clip_l.safetensors`·`t5xxl_fp8_e4m3fn_scaled.safetensors`(`models/text_encoders/`)는 다른 모델도 쓰는 범용 파일이라
+남겨 두었다 — 지시 편집 설정에서는 쓰지 않는다.

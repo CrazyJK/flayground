@@ -230,223 +230,84 @@ photo:
     prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
     loras_file:  "data/photo/edit_loras.json"  # 화면에서 모델별로 붙인 LoRA 목록(ComfyUI models/loras 의 파일)
     # LoRA 파일 설명 — 화면의 LoRA 칸에 보여 준다. 키는 ComfyUI models/loras 기준 파일 이름(하위 폴더는 / 로).
+    #   tag: 기능을 한 단어로 — LoRA 칸 제목 옆에 적용 중인 LoRA 를 이 이름으로 늘어놓는다(없으면 파일 이름)
     #   note: 용도(지시문에 넣을 트리거 문구가 있으면 함께 적는다)
     #   models: 이 LoRA 를 쓸 수 있는 모델 이름 — 그 모델을 골랐을 때만 추가 목록에 나온다(없으면 모든 모델, [] 이면 어느 모델에도 나오지 않는다)
     #   strength: 붙일 때의 세기(없으면 1)
     # 파일이 폴더에 없는 항목은 화면에 나오지 않는다. 내려받을 곳은 docs/flay-ai/edit-loras.md.
     loras:
       Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors:
-        note: "Qwen 4단계 가속 — qwen·qwen_q3 모델 설정(lora)에 이미 붙어 있다"
+        tag: "가속"
+        note: "Qwen 4단계 가속 — qwen 모델 설정(lora)에 이미 붙어 있다"
         models: []
       Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors:
+        tag: "가속"
         note: "Qwen 8단계 가속 — qwen8 모델 설정(lora)에 이미 붙어 있다"
         models: []
       ltx-2.3-22b-ic-lora-deblur-0.9.safetensors:
+        tag: "영상"
         note: "LTX 영상 모델용 — 지시 편집 모델에는 맞지 않는다"
         models: []
       ltx2.3-video-restoration-general.safetensors:
+        tag: "영상"
         note: "LTX 영상 모델용 — 지시 편집 모델에는 맞지 않는다"
         models: []
       qwen/multiple-angles.safetensors:
+        tag: "각도"
         note: "카메라 각도 바꾸기 — 트리거: `<sks> front view eye-level shot medium shot` 꼴(방향 front/front-right quarter/right side/back-right quarter/back/back-left quarter/left side/front-left quarter view · 높이 low-angle/eye-level/elevated/high-angle shot · 거리 close-up/medium shot/wide shot)"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
         strength: 0.9
       qwen/systms-action.safetensors:
+        tag: "피규어"
         note: "피사체를 액션 피규어·장난감처럼"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/icedit.safetensors:
+        tag: "보강"
         note: "지시문을 더 정확히 따르게 보강"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/photo-to-anime.safetensors:
+        tag: "애니"
         note: "실사를 애니풍으로"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/anime-v2.safetensors:
+        tag: "애니"
         note: "실사를 애니풍으로(V2) — 트리거: `Transform into anime.`"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/manga-tone.safetensors:
+        tag: "만화"
         note: "흑백 만화 톤으로"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/anything2real.safetensors:
+        tag: "실사"
         note: "그림·애니를 실사로 — 트리거: `change the picture 1 to realistic photograph, [그림 설명]`(권장 세기 0.75~1)"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/upscaler.safetensors:
+        tag: "선명"
         note: "흐린 사진을 선명하게 — 트리거: `Upscale this picture to 4K resolution.`"
-        models: [qwen, qwen8, qwen_q3]
+        models: [qwen, qwen8]
       qwen/object-remover.safetensors:
+        tag: "제거"
         note: "지시한 물체 지우기 — 트리거: `Remove the specified objects from the image while preserving the background and remaining elements maintaining realism and original details`(specified objects 자리에 지울 물체)"
-        models: [qwen, qwen8, qwen_q3]
-      kontext/zoom-out.safetensors:
-        note: "화면을 넓혀 주변을 그려 넣기 — 트리거: `Zoom out and keep the visible subject exactly the same in position, scale and appearance. Expand the canvas evenly in every direction and fill all new areas with a natural continuation of the scene, matching the original lighting, perspective and photographic style.`"
-        models: [kontext]
-      kontext/overlay.safetensors:
-        note: "사진 위에 글자·그래픽 얹기 — 트리거: `place it`(권장 세기 0.9~1)"
-        models: [kontext]
-      kontext/relighting-v3.safetensors:
-        note: "조명 바꾸기"
-        models: [kontext]
-      kontext/make-person-real.safetensors:
-        note: "그림 속 인물을 실사로 — 트리거: `make this person look real`"
-        models: [kontext]
-      kontext/big-head.safetensors:
-        note: "머리를 크게(캐리커처) — 트리거: `give this person a big head`"
-        models: [kontext]
-      kontext/image-upscale.safetensors:
-        note: "흐린 사진을 선명하게"
-        models: [kontext]
-      kontext/anime.safetensors:
-        note: "애니풍으로 — 트리거: `Convert this image to anime version`"
-        models: [kontext]
-      kontext/cubist.safetensors:
-        note: "입체파 그림풍으로 — 트리거: `Convert this image into cubist art style`"
-        models: [kontext]
-      kontext/extract-clothes.safetensors:
-        note: "입은 옷만 뽑아내기 — 트리거: `extract only the clothes over a plain background, product photography style`(clothes 자리에 shirt·dress 같은 옷 이름을 쓰면 더 잘 된다)"
-        models: [kontext]
-      kontext/style-3d-chibi.safetensors:
-        note: "3D 치비(2등신 캐릭터)풍으로 — 트리거: `Turn this image into the 3D Chibi style.`"
-        models: [kontext]
-      kontext/style-american-cartoon.safetensors:
-        note: "미국 만화풍으로 — 트리거: `Turn this image into the American Cartoon style.`"
-        models: [kontext]
-      kontext/style-chinese-ink.safetensors:
-        note: "수묵화풍으로 — 트리거: `Turn this image into the Chinese Ink style.`"
-        models: [kontext]
-      kontext/style-clay-toy.safetensors:
-        note: "점토 장난감풍으로 — 트리거: `Turn this image into the Clay Toy style.`"
-        models: [kontext]
-      kontext/style-fabric.safetensors:
-        note: "천으로 만든 인형풍으로 — 트리거: `Turn this image into the Fabric style.`"
-        models: [kontext]
-      kontext/style-ghibli.safetensors:
-        note: "지브리 애니풍으로 — 트리거: `Turn this image into the Ghibli style.`"
-        models: [kontext]
-      kontext/style-irasutoya.safetensors:
-        note: "이라스토야 삽화풍으로 — 트리거: `Turn this image into the Irasutoya style.`"
-        models: [kontext]
-      kontext/style-jojo.safetensors:
-        note: "죠죠 만화풍으로 — 트리거: `Turn this image into the Jojo style.`"
-        models: [kontext]
-      kontext/style-lego.safetensors:
-        note: "레고 블록풍으로 — 트리거: `Turn this image into the LEGO style.`"
-        models: [kontext]
-      kontext/style-line.safetensors:
-        note: "선화풍으로 — 트리거: `Turn this image into the Line style.`"
-        models: [kontext]
-      kontext/style-macaron.safetensors:
-        note: "마카롱 색감풍으로 — 트리거: `Turn this image into the Macaron style.`"
-        models: [kontext]
-      kontext/style-oil-painting.safetensors:
-        note: "유화풍으로 — 트리거: `Turn this image into the Oil Painting style.`"
-        models: [kontext]
-      kontext/style-origami.safetensors:
-        note: "종이접기풍으로 — 트리거: `Turn this image into the Origami style.`"
-        models: [kontext]
-      kontext/style-paper-cutting.safetensors:
-        note: "종이 오리기풍으로 — 트리거: `Turn this image into the Paper Cutting style.`"
-        models: [kontext]
-      kontext/style-picasso.safetensors:
-        note: "피카소풍으로 — 트리거: `Turn this image into the Picasso style.`"
-        models: [kontext]
-      kontext/style-pixel.safetensors:
-        note: "픽셀 아트풍으로 — 트리거: `Turn this image into the Pixel style.`"
-        models: [kontext]
-      kontext/style-poly.safetensors:
-        note: "로우 폴리풍으로 — 트리거: `Turn this image into the Poly style.`"
-        models: [kontext]
-      kontext/style-pop-art.safetensors:
-        note: "팝 아트풍으로 — 트리거: `Turn this image into the Pop Art style.`"
-        models: [kontext]
-      kontext/style-rick-morty.safetensors:
-        note: "릭 앤 모티 만화풍으로 — 트리거: `Turn this image into the Rick Morty style.`"
-        models: [kontext]
-      kontext/style-snoopy.safetensors:
-        note: "스누피 만화풍으로 — 트리거: `Turn this image into the Snoopy style.`"
-        models: [kontext]
-      kontext/style-van-gogh.safetensors:
-        note: "반 고흐풍으로 — 트리거: `Turn this image into the Van Gogh style.`"
-        models: [kontext]
-      kontext/style-vector.safetensors:
-        note: "벡터 일러스트풍으로 — 트리거: `Turn this image into the Vector style.`"
-        models: [kontext]
-      kontext/ultimate-cinematic-relighting.safetensors:
-        note: "영화 같은 조명으로 — 트리거: `[photo content], apply cinematic lighting with dynamic shadows and warm contrast for a film-like dramatic tone.`"
-        models: [kontext]
-      kontext/ultimate-top-down-view.safetensors:
-        note: "위에서 내려다본 모습으로 — 트리거: `[photo content], recreate the scene from a top-down perspective. Maintain all visual proportions, lighting consistency, and realistic spatial relationships.`"
-        models: [kontext]
-      kontext/ultimate-bottom-up-view.safetensors:
-        note: "아래에서 올려다본 모습으로 — 트리거: `[photo content], recreate the scene from a bottom-up perspective. Preserve accurate depth, scale, and lighting direction to enhance realism.`"
-        models: [kontext]
-      kontext/ultimate-cam-left-view.safetensors:
-        note: "왼쪽에서 본 모습으로 — 트리거: `[photo content], render the image from the left perspective, maintaining realistic lighting, proportions, and environmental continuity.`"
-        models: [kontext]
-      kontext/ultimate-cam-right-view.safetensors:
-        note: "오른쪽에서 본 모습으로 — 트리거: `[photo content], render the image from the right perspective, maintaining realistic lighting, proportions, and environmental continuity.`"
-        models: [kontext]
-      kontext/ultimate-scene-artistic.safetensors:
-        note: "장면을 예술적인 구도·조명으로 — 트리거: `[photo content], reinterpret the scene with creative composition, surreal lighting, or cinematic framing while keeping it realistic.`"
-        models: [kontext]
-      kontext/ultimate-monochrome-pencil.safetensors:
-        note: "흑백 연필 스케치로 — 트리거: `[photo content], convert the scene into a detailed pencil sketch while maintaining lighting depth and edge definition.`"
-        models: [kontext]
-      kontext/ultimate-photo-restore.safetensors:
-        note: "낡고 상한 사진 복원 — 트리거: `[photo content], restore and enhance the image by repairing any damage, fading, or discoloration.`"
-        models: [kontext]
-      kontext/ultimate-photo-cleanser.safetensors:
-        note: "원치 않는 물체·자국 지우기 — 트리거: `[photo content], remove unwanted objects or marks while keeping the lighting, texture, and background natural.`"
-        models: [kontext]
-      kontext/ultimate-polaroid-warm.safetensors:
-        note: "따뜻한 폴라로이드 색감으로 — 트리거: `[photo content], apply a nostalgic polaroid tone with warm highlights and soft color transitions.`"
-        models: [kontext]
-      kontext/ultimate-yarn-photo.safetensors:
-        note: "털실로 짠 듯한 모습으로(출처에 설명·트리거 없음 — 파일 이름으로 본 용도)"
-        models: [kontext]
-      kontext/ultimate-k-urp.safetensors:
-        note: "인물을 아주 사실적으로(출처에 설명·트리거 없음 — 파일 이름으로 본 용도)"
-        models: [kontext]
-      klein9/consistency.safetensors:
-        note: "원본을 더 잘 지키게(트리거 문구 없음)"
-        models: [klein9]
+        models: [qwen, qwen8]
       klein9/consistence-edit.safetensors:
+        tag: "일관성"
         note: "원본 일관성 유지"
         models: [klein9]
         strength: 0.5
-      klein4/consistence-edit.safetensors:
-        note: "원본 일관성 유지"
-        models: [klein4]
-        strength: 0.6
-      klein4/ugly-kontext.safetensors:
-        note: "일부러 못생긴 그림풍으로(학습 예제) — 트리거: `change the photo the cat into an ugly sketch of the same cat`(cat 자리에 대상, 권장 세기 0.7~1)"
-        models: [klein4]
-    megapixels:  1.0           # 편집 크기(백만 화소) — flux2·longcat 계열. kontext·qwen 은 모델이 정한 크기(약 1)
-    # 고를 수 있는 모델. 파일은 ComfyUI models/ 아래 — unet: diffusion_models, clip·clip2: text_encoders,
-    # vae: vae, lora: loras. family 가 실행 구성을 정한다(flux2 | kontext | qwen | longcat).
+    megapixels:  1.0           # 편집 크기(백만 화소) — flux2·longcat 계열. qwen 은 모델이 정한 크기(약 1)
+    # 고를 수 있는 모델. 파일은 ComfyUI models/ 아래 — unet: diffusion_models, clip: text_encoders,
+    # vae: vae, lora: loras. family 가 실행 구성을 정한다(flux2 | qwen | longcat).
+    # 제외한 모델 — 다시 넣지 않는다(기록: docs/flay-ai/edit-loras.md "제외한 모델"): FLUX.1 Kontext dev,
+    # FLUX.2 klein 4B, Qwen-Image-Edit 2511 의 Q3 양자화, LongCat-Image-Edit 본판(Turbo 가 아닌 것).
     models:
-      klein4:
-        label: "FLUX.2 klein 4B"
-        note: "가장 가볍고 빠름 · 4단계"  # 라이선스: Apache 2.0
-        family: flux2
-        unet: "flux-2-klein-4b-fp8.safetensors"
-        clip: "qwen_3_4b.safetensors"
-        vae: "flux2-vae.safetensors"
-        steps: 4
       klein9:
         label: "FLUX.2 klein 9B"
-        note: "klein 4B 의 큰 판 · 4단계"  # 라이선스: 비상업
+        note: "FLUX.2 klein 의 큰 판(9B) · 4단계"  # 라이선스: 비상업
         family: flux2
         unet: "flux-2-klein-9b-Q6_K.gguf"
         clip: "qwen_3_8b_fp8mixed.safetensors"
         vae: "flux2-vae.safetensors"
         steps: 4
-      kontext:
-        label: "FLUX.1 Kontext dev"
-        note: "원본을 잘 지키는 편집 · 20단계 · 영어 지시문만"  # 라이선스: 비상업
-        family: kontext
-        unet: "flux1-kontext-dev-Q5_K_M.gguf"
-        clip: "clip_l.safetensors"
-        clip2: "t5xxl_fp8_e4m3fn_scaled.safetensors"
-        vae: "ae.safetensors"
-        steps: 20
       qwen:
         label: "Qwen-Image-Edit 2511 (4단계)"
         note: "가장 큰 모델 · Q4 양자화 + 4단계 LoRA"  # 라이선스: Apache 2.0
@@ -465,25 +326,6 @@ photo:
         vae: "qwen_image_vae.safetensors"
         lora: "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors"
         steps: 8
-      qwen_q3:
-        label: "Qwen-Image-Edit 2511 (Q3, 4단계)"
-        note: "더 작은 Q3 양자화 — GPU 메모리에 다 들어가지만 품질은 조금 낮음"
-        family: qwen
-        unet: "qwen-image-edit-2511-Q3_K_M.gguf"
-        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        vae: "qwen_image_vae.safetensors"
-        lora: "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
-        steps: 4
-      longcat:
-        label: "LongCat-Image-Edit"
-        note: "50단계라 가장 느림 · 읽을 때 fp8 로 줄여 올림"  # 라이선스: Apache 2.0
-        family: longcat
-        unet: "longcat_image_edit_bf16.safetensors"
-        weight_dtype: "fp8_e4m3fn"
-        clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        vae: "ae.safetensors"
-        steps: 50
-        cfg: 4.5
       longcat_turbo:
         label: "LongCat-Image-Edit Turbo"
         note: "LongCat 을 8단계용으로 줄인 판 · 읽을 때 fp8 로 줄여 올림"  # 라이선스: Apache 2.0

@@ -58,8 +58,8 @@ def test_graph_is_wired(name: str) -> None:
 
 def test_seed_and_megapixels_reach_the_graph() -> None:
     """시드와 편집 크기가 바뀌면 그래프도 바뀐다."""
-    a, _ = build_graph(MODELS["klein4"], "a.png", "x", 1, 1.0)
-    b, _ = build_graph(MODELS["klein4"], "a.png", "x", 2, 0.5)
+    a, _ = build_graph(MODELS["klein9"], "a.png", "x", 1, 1.0)
+    b, _ = build_graph(MODELS["klein9"], "a.png", "x", 2, 0.5)
     noise = [
         n["inputs"]["noise_seed"]
         for g in (a, b)
@@ -77,7 +77,7 @@ def test_seed_and_megapixels_reach_the_graph() -> None:
 
 def test_unknown_family_is_rejected() -> None:
     with pytest.raises(EditError):
-        build_graph({**MODELS["klein4"], "family": "nope"}, "a.png", "x", 1, 1.0)
+        build_graph({**MODELS["klein9"], "family": "nope"}, "a.png", "x", 1, 1.0)
 
 
 def test_list_models_reports_every_configured_model() -> None:
@@ -96,25 +96,24 @@ def test_list_models_reports_every_configured_model() -> None:
 
 def test_tunables_follow_the_family() -> None:
     """계열의 그래프에 실제로 쓰이는 값만 바꿀 수 있다."""
-    assert set(tunables(MODELS["klein4"])) == {"steps", "megapixels"}
-    assert set(tunables(MODELS["kontext"])) == {"steps", "guidance"}
+    assert set(tunables(MODELS["klein9"])) == {"steps", "megapixels"}
     assert set(tunables(MODELS["qwen"])) == {"steps"}
-    assert set(tunables(MODELS["longcat"])) == {"steps", "cfg", "guidance", "megapixels"}
+    assert set(tunables(MODELS["longcat_turbo"])) == {"steps", "cfg", "guidance", "megapixels"}
 
 
 def test_apply_options_overrides_and_reaches_the_graph() -> None:
     """요청이 준 값이 모델 설정을 덮어쓰고 그래프에 들어간다. 설정 자체는 바뀌지 않는다."""
-    before = dict(MODELS["kontext"])
-    model, megapixels = apply_options(MODELS["kontext"], {"steps": 12, "guidance": 3.5})
+    before = dict(MODELS["longcat_turbo"])
+    model, megapixels = apply_options(MODELS["longcat_turbo"], {"steps": 12, "guidance": 3.5})
     assert (model["steps"], model["guidance"]) == (12, 3.5)
-    assert megapixels == edit_config()["megapixels"] and MODELS["kontext"] == before
+    assert megapixels == edit_config()["megapixels"] and MODELS["longcat_turbo"] == before
     graph, _ = build_graph(model, "a.png", "x", 1, megapixels)
     flat = [v for n in graph.values() for v in n["inputs"].values()]
     assert 12 in flat and 3.5 in flat
 
-    _, megapixels = apply_options(MODELS["klein4"], {"megapixels": 0.5})
+    _, megapixels = apply_options(MODELS["klein9"], {"megapixels": 0.5})
     assert megapixels == 0.5
-    assert apply_options(MODELS["klein4"], None)[0] == MODELS["klein4"]
+    assert apply_options(MODELS["klein9"], None)[0] == MODELS["klein9"]
 
 
 @pytest.mark.parametrize("name", list(MODELS))
@@ -150,14 +149,14 @@ def test_saved_loras_round_trip_and_validation(tmp_path, monkeypatch) -> None:
     )
     assert load_loras() == {}
 
-    saved = save_loras("klein4", [{"name": "a.safetensors", "strength": 1}])
+    saved = save_loras("klein9", [{"name": "a.safetensors", "strength": 1}])
     assert saved == [{"name": "a.safetensors", "strength": 1.0}]
     save_loras("qwen", [{"name": "b.safetensors", "strength": 0.5}])
-    assert load_loras() == {"klein4": saved, "qwen": [{"name": "b.safetensors", "strength": 0.5}]}
+    assert load_loras() == {"klein9": saved, "qwen": [{"name": "b.safetensors", "strength": 0.5}]}
     by_name = {m["name"]: m["loras"] for m in list_models()}
-    assert by_name["klein4"] == saved and by_name["kontext"] == []
+    assert by_name["klein9"] == saved and by_name["qwen8"] == []
 
-    assert save_loras("klein4", []) == [] and "klein4" not in load_loras()
+    assert save_loras("klein9", []) == [] and "klein9" not in load_loras()
 
     one = {"name": "a.safetensors", "strength": 1.0}
     for model, loras in (
@@ -173,22 +172,31 @@ def test_saved_loras_round_trip_and_validation(tmp_path, monkeypatch) -> None:
 
 def test_lora_catalog_joins_files_with_configured_notes(monkeypatch) -> None:
     """폴더에 있는 파일마다 설정의 설명이 붙는다 — 설정 키는 / 로 적고, 설명이 없으면 기본값이다."""
-    notes = {"sub/a.safetensors": {"note": "용도", "models": ["qwen"], "strength": 0.8}}
+    notes = {
+        "sub/a.safetensors": {"tag": "기능", "note": "용도", "models": ["qwen"], "strength": 0.8}
+    }
     monkeypatch.setattr("packages.photo.edit.edit_config", lambda: {"loras": notes})
     monkeypatch.setattr(
         "packages.photo.edit.lora_files", lambda: ["b.safetensors", "sub\\a.safetensors"]
     )
     assert lora_catalog() == [
-        {"name": "b.safetensors", "note": "", "models": None, "strength": 1.0},
-        {"name": "sub\\a.safetensors", "note": "용도", "models": ["qwen"], "strength": 0.8},
+        {"name": "b.safetensors", "tag": "", "note": "", "models": None, "strength": 1.0},
+        {
+            "name": "sub\\a.safetensors",
+            "tag": "기능",
+            "note": "용도",
+            "models": ["qwen"],
+            "strength": 0.8,
+        },
     ]
 
 
 def test_configured_lora_notes_name_real_models() -> None:
-    """설정에 적은 LoRA 설명의 models 는 설정에 있는 모델 이름이다."""
+    """설정에 적은 LoRA 설명의 models 는 설정에 있는 모델 이름이고, 기능 이름(tag)은 한 단어다."""
     for name, info in edit_config()["loras"].items():
         assert name.endswith(".safetensors") and "\\" not in name
         assert info["note"] and set(info.get("models") or []) <= set(MODELS)
+        assert info["tag"] and " " not in info["tag"]
 
 
 def test_apply_options_rejects_bad_values() -> None:
@@ -196,9 +204,9 @@ def test_apply_options_rejects_bad_values() -> None:
     with pytest.raises(EditError):
         apply_options(MODELS["qwen"], {"guidance": 3.0})
     with pytest.raises(EditError):
-        apply_options(MODELS["klein4"], {"steps": 0})
+        apply_options(MODELS["klein9"], {"steps": 0})
     with pytest.raises(EditError):
-        apply_options(MODELS["klein4"], {"megapixels": 4.0})
+        apply_options(MODELS["klein9"], {"megapixels": 4.0})
 
 
 @pytest.fixture
@@ -219,16 +227,16 @@ def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) ->
             return cls(2026, 12, 13, 18, 30, 50)
 
     monkeypatch.setattr("packages.photo.edit.datetime", Frozen)
-    first = save_result(b"one", "trip/photo 1.webp", "klein4", {})
-    assert first == "klein4-photo 1-20261213_183050.png"
-    assert (save_folder / "klein4" / first).read_bytes() == b"one"
+    first = save_result(b"one", "trip/photo 1.webp", "klein9", {})
+    assert first == "klein9-photo 1-20261213_183050.png"
+    assert (save_folder / "klein9" / first).read_bytes() == b"one"
 
     # 같은 초에 다시 저장하면 끝에 -2, -3 을 붙인다
     assert (
-        save_result(b"two", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-2.png"
+        save_result(b"two", "photo 1.webp", "klein9", {}) == "klein9-photo 1-20261213_183050-2.png"
     )
-    assert save_result(b"3", "photo 1.webp", "klein4", {}) == "klein4-photo 1-20261213_183050-3.png"
-    assert (save_folder / "klein4" / first).read_bytes() == b"one"
+    assert save_result(b"3", "photo 1.webp", "klein9", {}) == "klein9-photo 1-20261213_183050-3.png"
+    assert (save_folder / "klein9" / first).read_bytes() == b"one"
     # 파일 이름에 못 쓰는 글자는 바꾸고, 이름이 비면 photo 로 한다
     assert save_result(b"x", "a*b?.png", "qwen8", {}) == "qwen8-a_b_-20261213_183050.png"
     assert save_result(b"x", " . ", "qwen", {}) == "qwen-photo-20261213_183050.png"
@@ -288,14 +296,14 @@ def test_to_instruction_sends_rules_and_returns_trimmed_answer(monkeypatch) -> N
 
 def test_delete_result_removes_only_plain_png_names(save_folder) -> None:
     """폴더 안의 .png 파일 이름만 지운다 — 폴더를 벗어나는 이름과 없는 파일은 거절한다."""
-    name = save_result(b"one", "photo.webp", "klein4", {})
+    name = save_result(b"one", "photo.webp", "klein9", {})
     (save_folder / "keep.txt").write_text("x")
     source = save_source(b"photo", "png")  # 원본 폴더의 사진은 결과가 아니다
-    for bad in ("../" + name, "keep.txt", "klein4/" + name, "nothing.png", source):
+    for bad in ("../" + name, "keep.txt", "klein9/" + name, "nothing.png", source):
         with pytest.raises(EditError):
             delete_result(bad)
     delete_result(name)
-    assert not (save_folder / "klein4" / name).exists() and (save_folder / "keep.txt").exists()
+    assert not (save_folder / "klein9" / name).exists() and (save_folder / "keep.txt").exists()
 
 
 def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> None:
@@ -309,15 +317,15 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
         with pytest.raises(EditError):
             source_path(bad)
 
-    first = save_result(b"1", "a.jpg", "klein4", {"model": "klein4", "source": source})
+    first = save_result(b"1", "a.jpg", "klein9", {"model": "klein9", "source": source})
     # 만든 정보는 모델 폴더 아래 info 에 둔다
-    info = save_folder / "klein4" / "info" / f"{Path(first).stem}.json"
+    info = save_folder / "klein9" / "info" / f"{Path(first).stem}.json"
     assert info.is_file() and [p.name for p in info.parent.parent.glob("*.*")] == [first]
     second = save_result(b"2", "b.jpg", "qwen", {"model": "qwen", "source": source})
     (save_folder / "qwen" / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
     listed = {r["file"]: r for r in list_results()}
     assert set(listed) == {first, second, "plain.png"}
-    assert listed[first]["model"] == "klein4" and listed[first]["source"] == source
+    assert listed[first]["model"] == "klein9" and listed[first]["source"] == source
     assert set(listed["plain.png"]) == {"file", "created", "favorite"}
 
     # 같은 원본을 쓰는 결과가 남아 있으면 원본을 두고, 마지막 결과를 지울 때 함께 지운다
@@ -333,7 +341,7 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
 def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:
     """favorite 로 옮기면 결과와 만든 정보가 함께 가고, 목록·원본은 그대로이며, 되돌리면 모델 폴더로 간다."""
     source = save_source(b"photo", "png")
-    name = save_result(b"1", "a-b.png", "klein4", {"model": "klein4", "source": source})
+    name = save_result(b"1", "a-b.png", "klein9", {"model": "klein9", "source": source})
     info = f"{Path(name).stem}.json"
     before = list_results()[0]
     assert before["favorite"] is False
@@ -342,13 +350,13 @@ def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:
         set_favorite(name, True)
         assert (save_folder / "favorite" / name).read_bytes() == b"1"
         assert (save_folder / "favorite" / "info" / info).is_file()
-        assert not (save_folder / "klein4" / name).exists()
-        assert not (save_folder / "klein4" / "info" / info).exists()
+        assert not (save_folder / "klein9" / name).exists()
+        assert not (save_folder / "klein9" / "info" / info).exists()
         assert list_results() == [{**before, "favorite": True}]
 
     set_favorite(name, False)
-    assert (save_folder / "klein4" / name).is_file() and list_results() == [before]
-    assert (save_folder / "klein4" / "info" / info).is_file()
+    assert (save_folder / "klein9" / name).is_file() and list_results() == [before]
+    assert (save_folder / "klein9" / "info" / info).is_file()
 
     # favorite 에 있는 결과도 지울 수 있고, 안 쓰는 원본도 함께 지운다
     set_favorite(name, True)

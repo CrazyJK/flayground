@@ -61,7 +61,6 @@ _LINE_ENDS = ".!?,:;。！？"
 _FOLDERS = {
     "unet": "diffusion_models",
     "clip": "text_encoders",
-    "clip2": "text_encoders",
     "vae": "vae",
     "lora": "loras",
 }
@@ -83,8 +82,8 @@ _TUNABLE: dict[str, tuple[float, float, float]] = {
     "guidance": (0.0, 10.0, 0.1),
     "megapixels": (0.25, 1.5, 0.05),
 }
-# 계열별 guidance 기본값(공식 워크플로 값) — 이 계열들만 그래프에 guidance 가 있다
-_GUIDANCE = {"kontext": 2.5, "longcat": 4.5}
+# 계열별 guidance 기본값(공식 워크플로 값) — 이 계열만 그래프에 guidance 가 있다
+_GUIDANCE = {"longcat": 4.5}
 MAX_LORAS = 10  # 모델 하나에 붙일 수 있는 LoRA 수
 LORA_STRENGTH = (0.0, 2.0, 0.05)  # LoRA 세기 — (최솟값, 최댓값, 화면 입력 간격). 1 이 만든 그대로
 
@@ -366,7 +365,8 @@ def lora_catalog() -> list[dict[str, Any]]:
     """붙일 수 있는 LoRA 파일과 설정(`photo.edit.loras`)에 적어 둔 설명 — 화면의 LoRA 칸이 쓴다.
 
     Returns:
-        [{name, note, models, strength}] — name 은 lora_files() 의 이름, note 는 용도(없으면 빈 문자열),
+        [{name, tag, note, models, strength}] — name 은 lora_files() 의 이름, tag 는 기능을 한 단어로
+        적은 이름(없으면 빈 문자열), note 는 용도(없으면 빈 문자열),
         models 는 이 LoRA 를 쓸 수 있는 모델 이름 목록(None = 가리지 않음), strength 는 붙일 때의 세기.
         설정의 키는 폴더 구분을 / 로 적으므로 그렇게 바꿔 찾는다.
     """
@@ -377,6 +377,7 @@ def lora_catalog() -> list[dict[str, Any]]:
         out.append(
             {
                 "name": name,
+                "tag": info.get("tag", ""),
                 "note": info.get("note", ""),
                 "models": info.get("models"),
                 "strength": float(info.get("strength", 1.0)),
@@ -445,7 +446,7 @@ def tunables(model: dict[str, Any]) -> dict[str, float]:
 
     Returns:
         {값 이름: 기본값}. steps 는 모든 계열, cfg 는 longcat(나머지는 1 로 고정된 압축 학습 모델),
-        guidance 는 kontext·longcat, megapixels 는 flux2·longcat(나머지는 모델이 크기를 정한다).
+        guidance 는 longcat, megapixels 는 flux2·longcat(나머지는 모델이 크기를 정한다).
     """
     family = model["family"]
     out: dict[str, float] = {"steps": int(model["steps"])}
@@ -531,7 +532,7 @@ def build_graph(
 
     Args:
         model: 모델 설정(photo.edit.models 의 한 항목) — family, unet, clip, vae, steps 와
-            계열에 따라 clip2(두 번째 텍스트 인코더), lora, cfg, guidance, weight_dtype.
+            계열에 따라 lora, cfg, guidance, weight_dtype.
             loras 가 있으면([{name, strength}] — 화면에서 붙인 LoRA) 본체에 차례로 덧붙인다.
         image: ComfyUI 입력 폴더에 둔 원본 사진 파일 이름.
         prompt: 지시문.
@@ -552,7 +553,7 @@ def build_graph(
         return [node_id, 0]
 
     family, steps, cfg = model["family"], int(model["steps"]), float(model.get("cfg", 1.0))
-    if family not in ("flux2", "kontext", "qwen", "longcat"):
+    if family not in ("flux2", "qwen", "longcat"):
         raise EditError(f"알 수 없는 모델 계열입니다: {family}")
 
     # 모델 적재 — GGUF(양자화 파일)는 전용 노드로 읽는다
@@ -571,21 +572,12 @@ def build_graph(
             strength_model=float(lora["strength"]),
         )
     vae = add("VAELoader", _LOAD, vae_name=model["vae"])
-    if family == "kontext":
-        clip = add(
-            "DualCLIPLoader",
-            _LOAD,
-            clip_name1=model["clip"],
-            clip_name2=model["clip2"],
-            type="flux",
-        )
-    else:
-        clip_type = {"flux2": "flux2", "qwen": "qwen_image", "longcat": "longcat_image"}[family]
-        clip = add("CLIPLoader", _LOAD, clip_name=model["clip"], type=clip_type)
+    clip_type = {"flux2": "flux2", "qwen": "qwen_image", "longcat": "longcat_image"}[family]
+    clip = add("CLIPLoader", _LOAD, clip_name=model["clip"], type=clip_type)
 
     # 원본 사진 — 모델이 다루는 크기로 맞춘다
     photo = add("LoadImage", _LOAD, image=image)
-    if family in ("kontext", "qwen"):
+    if family == "qwen":
         photo = add("FluxKontextImageScale", _LOAD, image=photo)
     else:
         photo = add(
@@ -619,17 +611,7 @@ def build_graph(
             ),
         )
     else:
-        if family == "kontext":
-            text = add("CLIPTextEncode", _READ, text=prompt, clip=clip)
-            positive = add("ReferenceLatent", _READ, conditioning=text, latent=latent)
-            positive = add(
-                "FluxGuidance",
-                _READ,
-                conditioning=positive,
-                guidance=model.get("guidance", _GUIDANCE[family]),
-            )
-            negative = add("ConditioningZeroOut", _READ, conditioning=text)
-        elif family == "qwen":
+        if family == "qwen":
             net = add("ModelSamplingAuraFlow", _LOAD, model=net, shift=3.1)
             net = add("CFGNorm", _LOAD, model=net, strength=1.0)
             if model.get("lora"):

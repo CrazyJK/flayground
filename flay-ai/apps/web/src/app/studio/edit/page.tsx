@@ -14,6 +14,10 @@ import {
   LIGHTING,
   parseChange,
   parseKeep,
+  parsePrompt,
+  restoreChange,
+  restoreKeep,
+  storeForm,
 } from "./promptForm";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
@@ -21,8 +25,9 @@ const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오
 const MAX_COUNT = 8; // 한 번에 이어서 만드는 장수의 상한
 // 마지막으로 편집에 쓴 모델·지시문 — 다음에 화면을 열 때 되살린다
 const MODEL_STORAGE_KEY = "flayai-edit-model";
-const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것
-const KEEP_STORAGE_KEY = "flayai-edit-keep"; // 지킬 것
+const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것 — 끈 항목까지 입력한 그대로
+const KEEP_STORAGE_KEY = "flayai-edit-keep"; // 지킬 것 — 끈 항목까지 입력한 그대로
+const SMALL_SOURCE = 1_000_000; // 원본의 화소 수가 이보다 작으면 강조해 보인다(편집 크기 약 100만 화소)
 const MEMO_STORAGE_KEY = "flayai-edit-memo"; // 임시 메모 — 적는 대로 브라우저에 둔다
 const MAX_PROMPT = 2000; // 서버가 받는 지시문 길이 상한(바꿀 것과 지킬 것을 합친 길이)
 
@@ -32,11 +37,20 @@ type Param = { name: string; value: number; min: number; max: number; step: numb
 /** 모델에 붙인 LoRA 하나 — name 은 서버 LoRA 폴더 기준 파일 이름, strength 는 세기(1 = 만든 그대로) */
 type Lora = { name: string; strength: number };
 
+/** LoRA 파일 이름을 화면에 적을 이름으로 — 확장자를 뗀다. */
+const loraLabel = (name: string) => name.replace(/\.safetensors$/, "");
+
 /**
- * 서버 LoRA 폴더에 있는 파일 하나 — note 는 용도, models 는 쓸 수 있는 모델 이름(null = 가리지 않음),
- * strength 는 붙일 때의 세기
+ * 서버 LoRA 폴더에 있는 파일 하나 — tag 는 기능을 한 단어로 적은 이름(없으면 빈 문자열), note 는 용도,
+ * models 는 쓸 수 있는 모델 이름(null = 가리지 않음), strength 는 붙일 때의 세기
  */
-type LoraFile = { name: string; note: string; models: string[] | null; strength: number };
+type LoraFile = {
+  name: string;
+  tag: string;
+  note: string;
+  models: string[] | null;
+  strength: number;
+};
 
 /**
  * 고를 수 있는 편집 모델 — ready 는 서버에 모델 파일이 모두 있는지,
@@ -77,6 +91,7 @@ type Result = {
   id: number;
   batch: number; // 한 번의 요청으로 함께 만든 결과끼리 같은 값
   file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 모델이름-원본이름-날짜_시간.png
+  favorite: boolean; // 서버의 favorite 폴더로 옮겼는지
   image: string;
   width: number;
   height: number;
@@ -97,13 +112,14 @@ const PARAM_TEXT: Record<string, { label: string; hint: string }> = {
 
 const SMALL_BUTTON =
   "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
+// 도움말 표시(?) — 누르면 그 자리의 설명을 펴고 접는다
+const HELP_MARK =
+  "inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border text-xs text-muted-foreground aria-expanded:border-primary aria-expanded:text-primary";
 const FIELD =
   "rounded-full border border-border bg-card text-sm outline-none focus:border-primary disabled:opacity-40";
 const PHOTO = "w-full object-contain max-h-[70vh] landscape:lg:max-h-[calc(100vh-17rem)]";
 const PROMPT_BOX =
   "w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-sm outline-none focus:border-primary";
-// 버튼으로 바로 고르는 모델(이 순서대로) — 나머지 모델은 셀렉트박스에 나온다
-const MAIN_MODELS = ["klein4", "klein9", "kontext", "qwen", "longcat_turbo"];
 const TIDYING = "정리하는 중"; // 결과를 받은 뒤 서버가 뒷정리를 마칠 때까지의 단계 이름
 
 /**
@@ -184,6 +200,8 @@ export default function PhotoEditPage() {
   const [loraStrength, setLoraStrength] = useState([0, 2, 0.05]); // LoRA 세기의 [최소, 최대, 간격]
   const [paramsOpen, setParamsOpen] = useState(false); // 바꿀 수 있는 값 칸을 펴 두었는지 — 처음에는 접혀 있다
   const [loraOpen, setLoraOpen] = useState(false); // LoRA 칸을 펴 두었는지 — 처음에는 접혀 있다
+  // LoRA 칸에서 펴 둔 설명 — LoRA 의 이름(붙인 것은 그 용도, 기본은 뗄 수 없다는 안내) 또는 "folder"(LoRA 넣는 법), 없으면 null
+  const [loraHelp, setLoraHelp] = useState<string | null>(null);
   const [infoOpen, setInfoOpen] = useState(false); // 결과 아래의 설명을 펴 두었는지 — 처음에는 가려 둔다
   const [engineOn, setEngineOn] = useState(false); // 편집 엔진이 켜져 있는지(GPU 메모리를 쥐고 있다)
   const [model, setModel] = useState("");
@@ -193,6 +211,7 @@ export default function PhotoEditPage() {
   const [count, setCount] = useState("1"); // 한 번에 만들 장수
   const [file, setFile] = useState<File | null>(null);
   const [srcUrl, setSrcUrl] = useState("");
+  const [srcSize, setSrcSize] = useState<[number, number] | null>(null); // 원본 크기 [가로, 세로](픽셀)
   const [changeForm, setChangeForm] = useState(() => parseChange("")); // 지시문 중 바꿀 것
   const [keepForm, setKeepForm] = useState(() => parseKeep("")); // 지시문 중 지킬 것 — 비면 바꿀 것만 보낸다
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
@@ -233,22 +252,40 @@ export default function PhotoEditPage() {
   const picked = models?.find((m) => m.name === model) ?? null;
   const change = changeText(changeForm); // 켠 항목과 자유 문장을 모은 지시문
   const keep = keepText(keepForm);
-  const mainModels = MAIN_MODELS.flatMap((name) => models?.find((m) => m.name === name) ?? []);
-  const otherModels = models?.filter((m) => !MAIN_MODELS.includes(m.name)) ?? [];
+  // 적용 중인 LoRA 를 기능 이름으로 — 설정에 고정된 것은 "기본", 붙인 것은 한 단어 이름(없으면 파일 이름)
+  const appliedLoras = picked
+    ? [
+        ...(picked.lora ? ["기본"] : []),
+        ...picked.loras.map(
+          (l) =>
+            loraFiles.find((f) => f.name === l.name)?.tag ||
+            loraLabel(l.name).replace(/^.*[\\/]/, "")
+        ),
+      ]
+    : [];
+  // 고른 모델에 더 붙일 수 있는 LoRA 파일 — 이미 붙은 것과 다른 모델용은 뺀다
+  const addableLoras = picked
+    ? loraFiles.filter(
+        (f) =>
+          f.name !== picked.lora &&
+          !picked.loras.some((l) => l.name === f.name) &&
+          (f.models?.includes(picked.name) ?? true)
+      )
+    : [];
+  // 붙은 것도 붙일 것도 없는 모델은 LoRA 칸을 펴지 않고 "없음" 만 보인다
+  const noLora = appliedLoras.length === 0 && addableLoras.length === 0;
   // 기본값에서 바꾼 값의 수(시드 포함)
   const tweaked = [...Object.values(tweaks[model] ?? {}), seed].filter((v) => v.trim()).length;
 
   // 모델 목록 — 마지막에 쓴 모델을 고르고, 없거나 파일이 없으면 준비된 첫 모델을 고른다.
-  // 지시문도 마지막에 쓴 것을 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
+  // 지시문 칸도 마지막에 쓴 그대로(끈 항목까지) 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setChangeForm(parseChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? ""));
+    setChangeForm(restoreChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? ""));
     // 처음 쓰는 브라우저에서는 배경을 바꿀 때만 쓰는 조명 항목을 빼고 모두 켜 둔다
     const lastKeep = window.localStorage.getItem(KEEP_STORAGE_KEY);
     setKeepForm(
-      lastKeep === null
-        ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING), extra: { on: false, value: "" } }
-        : parseKeep(lastKeep)
+      lastKeep === null ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING) } : restoreKeep(lastKeep)
     );
     setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");
     fetch(`${API_BASE}/api/photo/edit/models`)
@@ -336,6 +373,7 @@ export default function PhotoEditPage() {
       if (old) URL.revokeObjectURL(old);
       return URL.createObjectURL(f);
     });
+    setSrcSize(null);
     setError("");
   }, []);
   const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
@@ -355,8 +393,8 @@ export default function PhotoEditPage() {
       return;
     }
     window.localStorage.setItem(MODEL_STORAGE_KEY, m.name);
-    window.localStorage.setItem(PROMPT_STORAGE_KEY, change);
-    window.localStorage.setItem(KEEP_STORAGE_KEY, keep);
+    window.localStorage.setItem(PROMPT_STORAGE_KEY, storeForm(changeForm));
+    window.localStorage.setItem(KEEP_STORAGE_KEY, storeForm(keepForm));
     const total = Math.min(Math.max(Math.floor(Number(count)) || 1, 1), MAX_COUNT);
     // 이 모델에 입력해 둔 값만 보낸다 — 빈칸은 서버 기본값
     const typedParams: [string, string][] = [];
@@ -367,7 +405,7 @@ export default function PhotoEditPage() {
       used.push(`${PARAM_TEXT[p.name]?.label ?? p.name} ${typed || p.value}`);
     }
     // 붙여 둔 LoRA 는 서버가 적용한다 — 여기서는 결과에 적어 둘 요약만 만든다
-    for (const l of m.loras) used.push(`LoRA ${l.name} ${l.strength}`);
+    for (const l of m.loras) used.push(`LoRA ${loraLabel(l.name)} ${l.strength}`);
     const controller = new AbortController();
     aborter.current = controller;
     setError("");
@@ -403,6 +441,7 @@ export default function PhotoEditPage() {
                 id,
                 batch,
                 file,
+                favorite: false,
                 image,
                 width,
                 height,
@@ -571,8 +610,9 @@ export default function PhotoEditPage() {
    * @param p 불러올 지시문
    */
   function loadPrompt(p: SavedPrompt) {
-    if (p.change) setChangeForm(parseChange(p.change));
-    if (p.keep) setKeepForm(parseKeep(p.keep));
+    const form = parsePrompt(p.change, p.keep);
+    if (changeText(form.change)) setChangeForm(form.change);
+    if (keepText(form.keep)) setKeepForm(form.keep);
     setLibraryOpen(false);
   }
 
@@ -617,8 +657,9 @@ export default function PhotoEditPage() {
     const values = Object.entries(item.options ?? {}).map(([k, v]) => [k, String(v)]);
     setTweaks((t) => ({ ...t, [m.name]: Object.fromEntries(values) }));
     setSeed(String(item.seed ?? ""));
-    setChangeForm(parseChange(item.change ?? ""));
-    setKeepForm(parseKeep(item.keep ?? ""));
+    const form = parsePrompt(item.change ?? "", item.keep ?? "");
+    setChangeForm(form.change);
+    setKeepForm(form.keep);
     await storeLoras(m.name, item.loras ?? []);
   }
 
@@ -640,6 +681,27 @@ export default function PhotoEditPage() {
     setResults(rest);
     if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
     if (zoomId === r.id) setZoomId(null);
+  }
+
+  /**
+   * 결과를 서버의 favorite 폴더로 옮기거나, 이미 거기 있으면 모델 폴더로 되돌린다.
+   * @param r 옮길 결과
+   */
+  async function toggleFavorite(r: Result) {
+    const on = !r.favorite;
+    try {
+      const url = `${API_BASE}/api/photo/edit/results/${encodeURIComponent(r.file)}/favorite`;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e) {
+      setError(`옮기지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    setResults((list) => list.map((x) => (x.id === r.id ? { ...x, favorite: on } : x)));
   }
 
   // 도는 편집의 단계 · 지난 시간 — 결과 자리 위에 겹쳐 보여 준다
@@ -679,8 +741,9 @@ export default function PhotoEditPage() {
 
       {/* 화면 높이 안에 가둔다. 위쪽(사진·모델·원본·결과)만 스크롤하고 지시문 칸은 아래에 붙어 있다.
           가로로 넓은 화면(landscape + lg 이상)은 왼쪽 칸(설정 위, 지시문 아래) · 가운데 칸(원본·결과) ·
-          오른쪽 끝의 좁은 칸(만든 결과 목록)으로 나눈다 */}
-      <main className="flex-1 min-h-0 flex flex-col landscape:lg:grid landscape:lg:grid-cols-[400px_minmax(0,1fr)_168px] landscape:lg:grid-rows-[minmax(0,1fr)_auto]">
+          오른쪽 끝의 좁은 칸(만든 결과 목록)으로 나눈다. 왼쪽 칸은 설정이 내용만큼(높이의 45% 까지, 넘으면
+          그 안에서 스크롤) 차지하고 남는 높이는 모두 지시문 칸이 쓴다 */}
+      <main className="flex-1 min-h-0 flex flex-col landscape:lg:grid landscape:lg:grid-cols-[400px_minmax(0,1fr)_168px] landscape:lg:grid-rows-[fit-content(45%)_minmax(0,1fr)]">
         <div className="flex-1 min-h-0 overflow-y-auto landscape:lg:contents">
           <div className="mx-auto w-full max-w-[900px] space-y-6 px-4 py-6 landscape:lg:contents">
             <div className="space-y-6 landscape:lg:col-start-1 landscape:lg:row-start-1 landscape:lg:mb-0 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-r landscape:lg:border-border landscape:lg:p-6">
@@ -693,16 +756,27 @@ export default function PhotoEditPage() {
                   onChange={(e) => onPick(e.target.files?.[0] ?? null)}
                   className="text-sm w-full"
                 />
-                <p className="text-xs text-muted-foreground">
-                  끌어다 놓거나 붙여 넣어도 됩니다. 결과는 편집 크기(기본 약 100만 화소)로 나오고
-                  저장 폴더에 자동 저장됩니다.
-                </p>
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-sm font-semibold tracking-tight">모델</h2>
+                {/* 제목 옆의 버튼은 편집 엔진을 끈다 — 엔진이 꺼져 있으면 누를 수 없고, 설명은 마우스를 올리면 나온다 */}
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold tracking-tight">모델</h2>
+                  <button
+                    onClick={() => void stopEngine()}
+                    disabled={!engineOn || running}
+                    title={
+                      engineOn
+                        ? "편집 엔진이 켜져 있습니다. 다음 편집은 바로 시작합니다. 켜져 있는 동안 GPU 메모리를 쥐고 있어 검색·대화가 느려질 수 있습니다. 사진 편집·영상 작업을 시작하면 저절로 꺼집니다."
+                        : "편집 엔진이 꺼져 있습니다. 첫 편집 때 켜지고 편집이 끝나도 켜 둡니다. 편집하는 동안 대화·검색 모델은 내려갔다가 다음에 쓸 때 다시 올라옵니다."
+                    }
+                    className={SMALL_BUTTON}
+                  >
+                    엔진 끄기
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {mainModels.map((m) => (
+                  {models?.map((m) => (
                     <button
                       key={m.name}
                       onClick={() => setModel(m.name)}
@@ -717,31 +791,6 @@ export default function PhotoEditPage() {
                     </button>
                   ))}
                 </div>
-                {/* 나머지 모델 — 버튼의 모델을 골랐으면 "다른 모델" 로 보인다 */}
-                <select
-                  value={otherModels.some((m) => m.name === model) ? model : ""}
-                  onChange={(e) => setModel(e.target.value)}
-                  disabled={!models || running}
-                  aria-label="다른 편집 모델"
-                  className={`${FIELD} w-full px-4 py-2`}
-                >
-                  <option value="" disabled>
-                    다른 모델
-                  </option>
-                  {otherModels.map((m) => (
-                    <option key={m.name} value={m.name} disabled={!m.ready}>
-                      {m.label}
-                      {m.ready ? "" : " (파일 없음)"}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-xs text-muted-foreground">
-                  {picked
-                    ? picked.ready
-                      ? `${picked.label} — ${picked.note}`
-                      : "이 모델의 파일이 서버에 없습니다."
-                    : "모델 목록을 불러오는 중입니다."}
-                </p>
               </div>
 
               {picked && (
@@ -832,147 +881,172 @@ export default function PhotoEditPage() {
 
               {picked && (
                 <div className="space-y-2">
-                  {/* 접혀 있어도 적용 중인 LoRA 수는 제목 옆에 보인다 */}
+                  {/* 접혀 있어도 적용 중인 LoRA 는 제목 옆에 기능 이름으로 보인다. 쓸 LoRA 가 없는 모델은 "없음" 만 */}
                   <h2 className="text-sm font-semibold tracking-tight">
-                    <button
-                      onClick={() => setLoraOpen(!loraOpen)}
-                      aria-expanded={loraOpen}
-                      className="flex w-full cursor-pointer items-center gap-2 text-left"
-                    >
-                      LoRA
-                      {picked.loras.length + (picked.lora ? 1 : 0) > 0 && (
-                        <span className="text-xs font-normal text-muted-foreground">
-                          {picked.loras.length + (picked.lora ? 1 : 0)}개 적용 중
-                        </span>
-                      )}
-                      <span className="ml-auto text-xs font-normal text-muted-foreground">
-                        {loraOpen ? "접기" : "펴기"}
+                    {noLora ? (
+                      <span className="flex items-center gap-2">
+                        LoRA
+                        <span className="text-xs font-normal text-muted-foreground">없음</span>
                       </span>
-                    </button>
-                  </h2>
-                  {loraOpen && (
-                    <>
-                      {picked.lora && (
-                        <p className="break-all text-xs text-muted-foreground">
-                          <span className="text-foreground">기본</span> {picked.lora} — 이 모델의
-                          설정에 고정돼 있어 뗄 수 없습니다.
-                        </p>
-                      )}
-                      {picked.loras.map((l) => (
-                        <div
-                          key={l.name}
-                          className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 text-sm"
-                        >
-                          <span className="break-all">
-                            {l.name}
-                            <span className="block text-xs text-muted-foreground">
-                              {loraFiles.find((f) => f.name === l.name)?.note}
-                            </span>
+                    ) : (
+                      <button
+                        onClick={() => setLoraOpen(!loraOpen)}
+                        aria-expanded={loraOpen}
+                        className="flex w-full cursor-pointer items-center gap-2 text-left"
+                      >
+                        LoRA
+                        {appliedLoras.length > 0 && (
+                          <span className="text-xs font-normal text-muted-foreground">
+                            {appliedLoras.join(", ")} 적용
                           </span>
-                          {/* 세기 — 칸을 벗어날 때 저장한다. 저장된 값이 바뀌면 칸을 새로 그린다 */}
-                          <input
-                            key={l.strength}
-                            type="number"
-                            min={loraStrength[0]}
-                            max={loraStrength[1]}
-                            step={loraStrength[2]}
-                            defaultValue={l.strength}
-                            onBlur={(e) => {
-                              const strength = Number(e.target.value);
-                              if (e.target.value.trim() === "" || strength === l.strength) return;
-                              void storeLoras(
-                                picked.name,
-                                picked.loras.map((x) =>
-                                  x.name === l.name ? { ...x, strength } : x
-                                )
-                              );
-                            }}
-                            disabled={running}
-                            aria-label={`${l.name} 세기`}
-                            title={`세기 (${loraStrength[0]}~${loraStrength[1]}) — 1 이 만든 그대로`}
-                            className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
-                          />
+                        )}
+                        <span className="ml-auto text-xs font-normal text-muted-foreground">
+                          {loraOpen ? "접기" : "펴기"}
+                        </span>
+                      </button>
+                    )}
+                  </h2>
+                  {loraOpen && !noLora && (
+                    <>
+                      {/* 설정에 고정된 기본 LoRA — 이름만 보이고, 안내는 ? 를 누르면 편다 */}
+                      {picked.lora && (
+                        <p className="break-all text-sm">
+                          {loraLabel(picked.lora)}
                           <button
                             onClick={() =>
-                              void storeLoras(
-                                picked.name,
-                                picked.loras.filter((x) => x.name !== l.name)
-                              )
+                              setLoraHelp(loraHelp === picked.lora ? null : picked.lora)
                             }
-                            disabled={running}
-                            className={SMALL_BUTTON}
+                            aria-expanded={loraHelp === picked.lora}
+                            aria-label={`${picked.lora} 설명 보기`}
+                            className={`${HELP_MARK} ml-1.5 align-middle`}
                           >
-                            제거
+                            ?
                           </button>
-                        </div>
-                      ))}
+                          {loraHelp === picked.lora && (
+                            <span className="block text-xs text-muted-foreground">
+                              기본 LoRA — 이 모델의 설정에 고정돼 있어 뗄 수 없습니다.
+                            </span>
+                          )}
+                        </p>
+                      )}
+                      {picked.loras.map((l) => {
+                        const note = loraFiles.find((f) => f.name === l.name)?.note;
+                        return (
+                          <div
+                            key={l.name}
+                            className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 text-sm"
+                          >
+                            <span className="break-all">
+                              {loraLabel(l.name)}
+                              {/* 용도는 가려 두고 ? 를 누르면 편다 */}
+                              {note && (
+                                <button
+                                  onClick={() => setLoraHelp(loraHelp === l.name ? null : l.name)}
+                                  aria-expanded={loraHelp === l.name}
+                                  aria-label={`${l.name} 용도 보기`}
+                                  className={`${HELP_MARK} ml-1.5 align-middle`}
+                                >
+                                  ?
+                                </button>
+                              )}
+                              {loraHelp === l.name && (
+                                <span className="block text-xs text-muted-foreground">{note}</span>
+                              )}
+                            </span>
+                            {/* 세기 — 칸을 벗어날 때 저장한다. 저장된 값이 바뀌면 칸을 새로 그린다 */}
+                            <input
+                              key={l.strength}
+                              type="number"
+                              min={loraStrength[0]}
+                              max={loraStrength[1]}
+                              step={loraStrength[2]}
+                              defaultValue={l.strength}
+                              onBlur={(e) => {
+                                const strength = Number(e.target.value);
+                                if (e.target.value.trim() === "" || strength === l.strength) return;
+                                void storeLoras(
+                                  picked.name,
+                                  picked.loras.map((x) =>
+                                    x.name === l.name ? { ...x, strength } : x
+                                  )
+                                );
+                              }}
+                              disabled={running}
+                              aria-label={`${l.name} 세기`}
+                              title={`세기 (${loraStrength[0]}~${loraStrength[1]}) — 1 이 만든 그대로`}
+                              className={`${FIELD} w-full px-3 py-1.5 tabular-nums`}
+                            />
+                            <button
+                              onClick={() =>
+                                void storeLoras(
+                                  picked.name,
+                                  picked.loras.filter((x) => x.name !== l.name)
+                                )
+                              }
+                              disabled={running}
+                              className={SMALL_BUTTON}
+                            >
+                              제거
+                            </button>
+                          </div>
+                        );
+                      })}
                       {/* 고르면 바로 그 LoRA 의 세기(설정에 없으면 1)로 붙인다 — 이미 붙였거나 설정에 고정된
                       파일, 다른 모델용이라고 적어 둔 파일은 목록에서 뺀다 */}
-                      <select
-                        value=""
-                        onChange={(e) =>
-                          void storeLoras(picked.name, [
-                            ...picked.loras,
-                            {
-                              name: e.target.value,
-                              strength:
-                                loraFiles.find((f) => f.name === e.target.value)?.strength ?? 1,
-                            },
-                          ])
-                        }
-                        disabled={running}
-                        aria-label="붙일 LoRA"
-                        className={`${FIELD} w-full px-4 py-2`}
-                      >
-                        <option value="">LoRA 추가…</option>
-                        {loraFiles
-                          .filter(
-                            (f) =>
-                              f.name !== picked.lora &&
-                              !picked.loras.some((l) => l.name === f.name) &&
-                              (f.models?.includes(picked.name) ?? true)
-                          )
-                          .map((f) => (
+                      <div className="flex items-center gap-2">
+                        <select
+                          value=""
+                          onChange={(e) =>
+                            void storeLoras(picked.name, [
+                              ...picked.loras,
+                              {
+                                name: e.target.value,
+                                strength:
+                                  loraFiles.find((f) => f.name === e.target.value)?.strength ?? 1,
+                              },
+                            ])
+                          }
+                          disabled={running}
+                          aria-label="붙일 LoRA"
+                          className={`${FIELD} w-full px-4 py-2`}
+                        >
+                          <option value="">LoRA 추가…</option>
+                          {addableLoras.map((f) => (
                             <option key={f.name} value={f.name}>
-                              {f.name}
+                              {loraLabel(f.name)}
                               {f.note && ` — ${f.note}`}
                             </option>
                           ))}
-                      </select>
-                      <p className="break-all text-xs text-muted-foreground">
-                        <span className="text-foreground">LoRA 폴더</span> {loraDir}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        새 LoRA 는 이 폴더에 .safetensors 파일을 넣고 화면을 새로 고치면 위 목록에
-                        나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}. 용도를 적어
-                        둔 LoRA 는 맞는 모델에서만 목록에 나옵니다. 용도가 없는 파일은 이 모델용인지
-                        확인하고 붙이세요(다른 모델용은 효과가 없거나 편집이 실패합니다). 붙인 LoRA
-                        는 모델마다 따로 기억하고 다음 편집부터 적용합니다.
-                      </p>
+                        </select>
+                        <button
+                          onClick={() => setLoraHelp(loraHelp === "folder" ? null : "folder")}
+                          aria-expanded={loraHelp === "folder"}
+                          aria-label="LoRA 넣는 법 보기"
+                          className={HELP_MARK}
+                        >
+                          ?
+                        </button>
+                      </div>
+                      {/* LoRA 넣는 법은 가려 두고 ? 를 누르면 편다 */}
+                      {loraHelp === "folder" && (
+                        <>
+                          <p className="break-all text-xs text-muted-foreground">
+                            <span className="text-foreground">LoRA 폴더</span> {loraDir}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            새 LoRA 는 이 폴더에 .safetensors 파일을 넣고 화면을 새로 고치면 위
+                            목록에 나옵니다{loraFiles.length === 0 && "(지금은 파일이 없습니다)"}.
+                            용도를 적어 둔 LoRA 는 맞는 모델에서만 목록에 나옵니다. 용도가 없는
+                            파일은 이 모델용인지 확인하고 붙이세요(다른 모델용은 효과가 없거나
+                            편집이 실패합니다). 붙인 LoRA 는 모델마다 따로 기억하고 다음 편집부터
+                            적용합니다.
+                          </p>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
               )}
-
-              {/* 한 줄로 상태만 보이고, 자세한 설명은 마우스를 올리면 나온다 */}
-              <div
-                className="flex items-center gap-2"
-                title={
-                  engineOn
-                    ? "켜져 있습니다. 다음 편집은 바로 시작합니다. 켜져 있는 동안 GPU 메모리를 쥐고 있어 검색·대화가 느려질 수 있습니다. 사진 편집·영상 작업을 시작하면 저절로 꺼집니다."
-                    : "꺼져 있습니다. 첫 편집 때 켜지고 편집이 끝나도 켜 둡니다. 편집하는 동안 대화·검색 모델은 내려갔다가 다음에 쓸 때 다시 올라옵니다."
-                }
-              >
-                <h2 className="text-sm font-semibold tracking-tight">편집 엔진</h2>
-                <span className="text-xs text-muted-foreground">{engineOn ? "켜짐" : "꺼짐"}</span>
-                <button
-                  onClick={() => void stopEngine()}
-                  disabled={!engineOn || running}
-                  className={`${SMALL_BUTTON} ml-auto`}
-                >
-                  엔진 끄기
-                </button>
-              </div>
             </div>
 
             <div className="space-y-6 landscape:lg:col-start-2 landscape:lg:row-span-2 landscape:lg:row-start-1 landscape:lg:min-h-0 landscape:lg:min-w-0 landscape:lg:overflow-y-auto landscape:lg:p-6">
@@ -990,9 +1064,30 @@ export default function PhotoEditPage() {
                     <img
                       src={srcUrl}
                       alt="원본 사진"
+                      onLoad={(e) =>
+                        setSrcSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])
+                      }
                       className={`${PHOTO} rounded-[18px] border border-border bg-muted`}
                     />
-                    <p className="break-all text-xs text-muted-foreground">{file?.name}</p>
+                    {/* 화소 수는 편집 크기(약 100만 화소)보다 작으면 강조색으로 — 선명하게 하는 LoRA 를 붙일 만한 사진 */}
+                    <p className="break-all text-xs text-muted-foreground">
+                      {file?.name}
+                      {srcSize && (
+                        <>
+                          {` · ${srcSize[0]}×${srcSize[1]}px · `}
+                          <span
+                            className={srcSize[0] * srcSize[1] < SMALL_SOURCE ? "text-primary" : ""}
+                            title={
+                              srcSize[0] * srcSize[1] < SMALL_SOURCE
+                                ? "편집 크기(약 100만 화소)보다 작은 사진입니다. 흐리면 선명하게 하는 LoRA 를 붙여 보세요."
+                                : undefined
+                            }
+                          >
+                            {Math.round((srcSize[0] * srcSize[1]) / 10000).toLocaleString()}만 화소
+                          </span>
+                        </>
+                      )}
+                    </p>
                   </section>
 
                   <section className="space-y-2">
@@ -1040,6 +1135,17 @@ export default function PhotoEditPage() {
                             className={SMALL_BUTTON}
                           >
                             {infoOpen ? "설명 가리기" : "설명 보기"}
+                          </button>
+                          <button
+                            onClick={() => void toggleFavorite(shown)}
+                            title={
+                              shown.favorite
+                                ? "파일을 원래 모델 폴더로 되돌립니다"
+                                : "파일을 저장 폴더 아래 favorite 폴더로 옮깁니다"
+                            }
+                            className={SMALL_BUTTON}
+                          >
+                            {shown.favorite ? "★ favorite 에서 빼기" : "☆ favorite 로 이동"}
                           </button>
                         </div>
                         {infoOpen && (
@@ -1109,10 +1215,11 @@ export default function PhotoEditPage() {
           </div>
         </div>
 
-        {/* 지시문 — 스크롤과 상관없이 늘 아래쪽에 붙어 있다. 창이 낮아도 위쪽 설정이 가려지지 않게
-            화면 높이의 70% 까지만 차지하고 넘으면 이 칸 안에서 스크롤한다 */}
-        <div className="max-h-[70vh] overflow-y-auto border-t border-border bg-background landscape:lg:col-start-1 landscape:lg:row-start-2 landscape:lg:border-r">
-          <div className="mx-auto w-full max-w-[900px] space-y-2 px-4 py-3 landscape:lg:max-w-none landscape:lg:px-6 landscape:lg:py-4">
+        {/* 지시문 — 스크롤과 상관없이 늘 아래쪽에 붙어 있고, 넘으면 이 칸 안에서 스크롤한다.
+            가로로 넓은 화면은 설정 아래의 남는 높이를 모두 차지하고(실행 버튼은 맨 아래에 둔다), 그 밖의
+            화면은 내용만큼 커지되 위쪽의 원본·결과가 가려지지 않게 화면 높이의 84% 까지만 차지한다 */}
+        <div className="max-h-[84vh] overflow-y-auto landscape:lg:max-h-none border-t border-border bg-background landscape:lg:col-start-1 landscape:lg:row-start-2 landscape:lg:border-r">
+          <div className="mx-auto w-full max-w-[900px] space-y-2 px-4 py-3 landscape:lg:flex landscape:lg:min-h-full landscape:lg:max-w-none landscape:lg:flex-col landscape:lg:px-6 landscape:lg:py-4">
             <PromptFields
               change={changeForm}
               keep={keepForm}
@@ -1126,7 +1233,7 @@ export default function PhotoEditPage() {
                 </button>
               }
             />
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3 landscape:lg:mt-auto">
               <button
                 onClick={() => void run()}
                 disabled={!file || !change || !picked?.ready || running}
@@ -1340,8 +1447,7 @@ export default function PhotoEditPage() {
                               setEditing({
                                 origin: p.title,
                                 title: p.title,
-                                change: parseChange(p.change),
-                                keep: parseKeep(p.keep),
+                                ...parsePrompt(p.change, p.keep),
                               })
                             }
                             title="저장해 둔 제목과 내용을 고치는 창을 엽니다"

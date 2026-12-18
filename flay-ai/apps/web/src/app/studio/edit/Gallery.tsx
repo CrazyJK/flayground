@@ -44,6 +44,7 @@ const resultUrl = (file: string) =>
  * 그림을 누르면 그 결과를 크게 놓고 만든 정보(모델·쓴 값·시드·LoRA·지시문)를 보여 주며(원본 사진은 보이지 않는다),
  * 그림 위에서 휠을 굴리거나 방향키를 누르면 이전(← ↑ · 휠 위 = 더 최근)·다음(→ ↓ · 휠 아래) 결과로 넘어간다.
  * "favorite 로 이동"은 파일을 서버의 favorite 폴더로 옮기고(목록에 ★ 로 보인다) 다시 누르면 모델 폴더로 되돌린다.
+ * 위의 "favorite 만" 버튼을 켜면 favorite 폴더의 결과만 보이고, 이전·다음도 그 안에서 넘어간다.
  * "이 설정으로 다시 만들기"는 그 정보를 지시 편집 화면에 넘기고, "지우기"는 저장된 파일을 지운다.
  * 만든 정보가 없는 결과(정보를 적기 전에 만든 파일)는 그림만 보고 지울 수 있다.
  * Esc 는 자세히 보기에서 목록으로, 목록에서 갤러리 닫기.
@@ -68,18 +69,20 @@ export default function Gallery({
 }) {
   const [items, setItems] = useState<StoredResult[] | null>(null);
   const [openFile, setOpenFile] = useState<string | null>(null); // 자세히 보는 결과의 파일 이름
+  const [onlyFavorite, setOnlyFavorite] = useState(false); // favorite 폴더의 결과만 보는지
   const [error, setError] = useState("");
 
   const wheeledAt = useRef(0); // 휠로 마지막에 그림을 넘긴 때
 
+  const shown = items && (onlyFavorite ? items.filter((r) => r.favorite) : items); // 필터를 거친 목록
   const open = items?.find((r) => r.file === openFile) ?? null;
 
   /**
-   * 자세히 보는 결과를 목록에서 앞뒤로 옮긴다 — 끝에서는 그대로 둔다.
+   * 자세히 보는 결과를 보이는 목록에서 앞뒤로 옮긴다 — 끝에서는 그대로 둔다.
    * @param delta -1 = 이전(더 최근), 1 = 다음
    */
   function step(delta: number) {
-    const next = items?.[(items?.findIndex((r) => r.file === openFile) ?? -1) + delta];
+    const next = shown?.[(shown?.findIndex((r) => r.file === openFile) ?? -1) + delta];
     if (open && next) setOpenFile(next.file);
   }
 
@@ -158,9 +161,17 @@ export default function Gallery({
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-lg font-semibold tracking-tight">갤러리</h2>
         <p className="min-w-0 flex-1 break-all text-xs text-muted-foreground">
-          {items ? `${items.length}장` : "불러오는 중"} · 저장 폴더: {saveDir}
+          {shown ? `${shown.length}장` : "불러오는 중"} · 저장 폴더: {saveDir}
         </p>
         {error && <p className="text-xs text-destructive">{error}</p>}
+        <button
+          onClick={() => setOnlyFavorite(!onlyFavorite)}
+          aria-pressed={onlyFavorite}
+          title="favorite 폴더로 옮긴 결과만 봅니다"
+          className={`${SMALL_BUTTON} ${onlyFavorite ? "border-primary text-primary" : ""}`}
+        >
+          ★ favorite 만
+        </button>
         {open && (
           <button onClick={() => setOpenFile(null)} className={SMALL_BUTTON}>
             목록으로
@@ -191,7 +202,9 @@ export default function Gallery({
           </div>
           <div className="max-h-[30vh] shrink-0 space-y-1 overflow-y-auto text-xs text-muted-foreground">
             <p className="break-all tabular-nums">
-              {(items?.indexOf(open) ?? 0) + 1}/{items?.length} · {open.file} ·{" "}
+              {/* 필터에서 빠진 결과(보는 중에 favorite 에서 뺀 것)는 순번 없이 보인다 */}
+              {shown?.includes(open) && `${shown.indexOf(open) + 1}/${shown.length} · `}
+              {open.file} ·{" "}
               {open.created.replace("T", " ")}
               {open.model &&
                 ` · ${open.label} · ${open.width}×${open.height}px · ${open.seconds}초`}
@@ -204,8 +217,10 @@ export default function Gallery({
                       ([name, value]) => `${paramLabel(name)} ${value}`
                     ),
                     `시드 ${open.seed}`,
-                    ...(open.lora ? [`기본 LoRA ${open.lora}`] : []),
-                    ...(open.loras ?? []).map((l) => `LoRA ${l.name} ${l.strength}`),
+                    ...(open.lora ? [`기본 LoRA ${open.lora.replace(/\.safetensors$/, "")}`] : []),
+                    ...(open.loras ?? []).map(
+                      (l) => `LoRA ${l.name.replace(/\.safetensors$/, "")} ${l.strength}`
+                    ),
                   ].join(" · ")}
                 </p>
                 <p className="whitespace-pre-wrap break-words">
@@ -249,13 +264,15 @@ export default function Gallery({
       )}
 
       {/* 목록 — 보이는 것만 그림을 불러온다 */}
-      {!open && items && (
+      {!open && shown && (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {items.length === 0 && (
-            <p className="text-sm text-muted-foreground">저장된 결과가 없습니다.</p>
+          {shown.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              {onlyFavorite ? "favorite 로 옮긴 결과가 없습니다." : "저장된 결과가 없습니다."}
+            </p>
           )}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-            {items.map((r) => (
+            {shown.map((r) => (
               <button
                 key={r.file}
                 onClick={() => setOpenFile(r.file)}

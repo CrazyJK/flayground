@@ -1,5 +1,6 @@
 // 지시문의 틀 — 자주 쓰는 문장을 항목으로 두고 켠 것만 모아 지시문을 만든다.
 // 서버와 저장 파일에는 완성된 지시문(한 줄에 한 문장)이 오가고, 화면에서만 항목으로 나눠 다룬다.
+// 마지막에 쓴 입력은 끈 항목과 끈 자유 문장까지 그대로 브라우저에 둔다(storeForm · restoreChange · restoreKeep).
 
 /** 바꿀 것의 항목 — "Change {target} to {적은 내용}." 이 된다. pattern 은 비슷하게 적은 문장에서
  * 대상을 알아보는 식, note 는 마우스를 올리면 나오는 주의사항 */
@@ -77,19 +78,19 @@ export const LIGHTING = KEEP_ITEMS.findIndex((item) => item.text.includes("new b
 /** 자유롭게 적은 문장 — 꺼도 적은 내용은 남아 있다 */
 export type Extra = { on: boolean; value: string };
 
-/** 바꿀 것 — items 는 CHANGE_ITEMS 순서(끈 항목도 적은 내용은 남아 있다), extra 는 자유롭게 적은 문장 */
-export type ChangeForm = { items: { on: boolean; value: string }[]; extra: Extra };
+/** 바꿀 것 — items 는 CHANGE_ITEMS 순서(끈 항목도 적은 내용은 남아 있다), extra 는 자유롭게 적은 문장들 */
+export type ChangeForm = { items: { on: boolean; value: string }[]; extra: Extra[] };
 
-/** 지킬 것 — on 은 KEEP_ITEMS 순서, extra 는 자유롭게 적은 문장 */
-export type KeepForm = { on: boolean[]; extra: Extra };
+/** 지킬 것 — on 은 KEEP_ITEMS 순서 */
+export type KeepForm = { on: boolean[] };
 
-/** 자유 문장에서 지시문에 넣을 글 — 꺼져 있으면 빈 글. */
-const extraText = ({ on, value }: Extra) => (on ? value.trim() : "");
+/** 자유 문장들에서 지시문에 넣을 글 — 켠 것만. */
+const extraText = (extra: Extra[]) => extra.map(({ on, value }) => (on ? value.trim() : ""));
 
-/** 항목에 맞지 않고 남은 줄로 자유 문장을 만든다 — 내용이 있으면 켠다. */
-function toExtra(lines: string[]): Extra {
-  const value = lines.join("\n").trim();
-  return { on: value !== "", value };
+/** 항목에 맞지 않고 남은 줄로 자유 문장들을 만든다 — 한 줄이 켠 문장 하나, 남은 줄이 없으면 끈 빈 칸 하나. */
+function toExtra(lines: string[]): Extra[] {
+  const found = lines.map((line) => line.trim()).filter(Boolean);
+  return found.length ? found.map((value) => ({ on: true, value })) : [{ on: false, value: "" }];
 }
 
 /**
@@ -102,17 +103,18 @@ export function changeText(form: ChangeForm): string {
     const typed = value.trim().replace(/\.$/, "");
     return on && typed ? `Change ${CHANGE_ITEMS[i].target} to ${typed}.` : "";
   });
-  return [...lines, extraText(form.extra)].filter(Boolean).join("\n");
+  return [...lines, ...extraText(form.extra)].filter(Boolean).join("\n");
 }
 
 /**
  * 지킬 것을 지시문으로 만든다.
- * @param form 항목과 자유 문장
+ * @param form 켠 항목
  * @returns 한 줄에 한 문장씩 적은 지시문
  */
 export function keepText(form: KeepForm): string {
-  const lines = KEEP_ITEMS.map((item, i) => (form.on[i] ? item.text : ""));
-  return [...lines, extraText(form.extra)].filter(Boolean).join("\n");
+  return KEEP_ITEMS.filter((_, i) => form.on[i])
+    .map((item) => item.text)
+    .join("\n");
 }
 
 /**
@@ -134,10 +136,11 @@ export function parseChange(text: string): ChangeForm {
 }
 
 /**
- * 지시문을 지킬 것의 항목으로 나눈다 — 항목과 같은 줄은 그 항목을 켜고, 나머지 줄은 자유 문장에 둔다.
+ * 지킬 것의 지시문을 항목과 나머지 줄로 나눈다 — 항목과 같은 줄은 그 항목을 켠다.
  * @param text 저장해 두었거나 결과를 만들 때 쓴 지시문
+ * @returns on 은 KEEP_ITEMS 순서, rest 는 항목에 맞지 않는 줄
  */
-export function parseKeep(text: string): KeepForm {
+function splitKeep(text: string): { on: boolean[]; rest: string[] } {
   const on = KEEP_ITEMS.map(() => false);
   const rest = text.split(/\r?\n/).filter((line) => {
     const bare = line.trim().replace(/^-\s*/, "").replace(/\.$/, "");
@@ -145,5 +148,59 @@ export function parseKeep(text: string): KeepForm {
     if (i >= 0) on[i] = true;
     return i < 0;
   });
-  return { on, extra: toExtra(rest) };
+  return { on, rest };
+}
+
+/**
+ * 지시문을 지킬 것의 항목으로 나눈다 — 항목과 같은 줄은 그 항목을 켜고, 나머지 줄은 버린다.
+ * @param text 저장해 두었거나 결과를 만들 때 쓴 지시문
+ */
+export const parseKeep = (text: string): KeepForm => ({ on: splitKeep(text).on });
+
+/**
+ * 지시문 한 벌(바꿀 것 · 지킬 것)을 화면의 칸으로 나눈다 — 지킬 것에서 항목에 맞지 않는 줄은 버리지 않고
+ * 바꿀 것의 자유 문장으로 옮긴다(모델은 두 글을 이어 붙인 하나의 지시문으로 읽는다).
+ * @param change 바꿀 것의 지시문
+ * @param keep 지킬 것의 지시문
+ */
+export function parsePrompt(change: string, keep: string): { change: ChangeForm; keep: KeepForm } {
+  const { on, rest } = splitKeep(keep);
+  return { change: parseChange([change, ...rest].join("\n")), keep: { on } };
+}
+
+/**
+ * 입력한 그대로(끈 항목과 끈 자유 문장까지) 브라우저에 둘 글로 만든다.
+ * @param form 바꿀 것 또는 지킬 것
+ */
+export const storeForm = (form: ChangeForm | KeepForm) => JSON.stringify(form);
+
+/**
+ * 브라우저에 둔 글에서 바꿀 것을 되살린다 — 항목 수가 달라졌으면 모자란 자리는 끈 빈 항목으로 채운다.
+ * storeForm 으로 만든 글이 아니면 완성된 지시문으로 보고 항목으로 나눈다.
+ * @param stored 브라우저에 둔 글
+ */
+export function restoreChange(stored: string): ChangeForm {
+  try {
+    const form = JSON.parse(stored) as Partial<ChangeForm>;
+    return {
+      items: CHANGE_ITEMS.map((_, i) => form.items?.[i] ?? { on: false, value: "" }),
+      extra: form.extra?.length ? form.extra : toExtra([]),
+    };
+  } catch {
+    return parseChange(stored);
+  }
+}
+
+/**
+ * 브라우저에 둔 글에서 지킬 것을 되살린다 — 항목 수가 달라졌으면 모자란 자리는 끈 항목으로 채운다.
+ * storeForm 으로 만든 글이 아니면 완성된 지시문으로 보고 항목으로 나눈다.
+ * @param stored 브라우저에 둔 글
+ */
+export function restoreKeep(stored: string): KeepForm {
+  try {
+    const form = JSON.parse(stored) as Partial<KeepForm>;
+    return { on: KEEP_ITEMS.map((_, i) => form.on?.[i] ?? false) };
+  } catch {
+    return parseKeep(stored);
+  }
 }

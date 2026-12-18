@@ -10,59 +10,92 @@ import {
   LIGHTING,
 } from "./promptForm";
 
+// 글을 적는 칸 — 길게 적어도 줄을 바꾸지 않고 한 줄로 보인다(넘치는 글은 커서를 옮겨 본다)
 const TEXT_BOX =
-  "w-full rounded-[18px] border border-border bg-card px-4 text-sm outline-none focus:border-primary";
+  "w-full resize-none overflow-hidden whitespace-pre rounded-full border border-border bg-card px-4 py-1.5 text-sm outline-none focus:border-primary";
+
+const SMALL_BUTTON =
+  "rounded-lg border border-border px-2 py-1 text-xs cursor-pointer active:scale-95 transition-transform";
 
 /**
- * 자유롭게 적는 칸 — 체크박스로 켜고 끈다. 꺼도 적은 내용은 칸에 남고, 꺼진 칸에 적기 시작하면 켜진다.
- * @param extra 자유 문장
- * @param onChange 켜고 끄거나 내용을 고쳤을 때
+ * 자유롭게 적는 칸들 — 칸마다 한 문장을 적고 체크박스로 켜고 끈다. 꺼도 적은 내용은 칸에 남고, 꺼진 칸에 적기 시작하면 켜진다.
+ * 아래의 버튼으로 칸을 더하고, 칸이 둘 이상이면 칸 옆의 x 로 지운다.
+ * @param extras 자유 문장들
+ * @param onChange 켜고 끄거나 내용을 고치거나 칸을 더하고 지웠을 때
  * @param label 무엇을 적는 칸인지
- * @param maxLength 적을 수 있는 길이
+ * @param maxLength 칸마다 적을 수 있는 길이
  * @param onKeyDown 키를 눌렀을 때(단축키용)
  */
-function ExtraField({
-  extra,
+function ExtraFields({
+  extras,
   onChange,
   label,
   maxLength,
   onKeyDown,
 }: {
-  extra: Extra;
-  onChange: (extra: Extra) => void;
+  extras: Extra[];
+  onChange: (extras: Extra[]) => void;
   label: string;
   maxLength: number;
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 }) {
+  /** 칸 하나를 고친다. */
+  const setExtra = (index: number, next: Extra) =>
+    onChange(extras.map((x, i) => (i === index ? next : x)));
+
   return (
-    <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-start gap-2">
-      <label className="flex cursor-pointer items-center gap-2 pt-2 text-sm">
-        <input
-          type="checkbox"
-          checked={extra.on}
-          onChange={(e) => onChange({ ...extra, on: e.target.checked })}
-          aria-label={`${label} 켜기`}
-          className="accent-primary"
-        />
-        추가
-      </label>
-      <textarea
-        value={extra.value}
-        onChange={(e) => onChange({ on: true, value: e.target.value })}
-        onKeyDown={onKeyDown}
-        rows={2}
-        maxLength={maxLength}
-        placeholder={`${label}을 한 줄에 한 문장씩 적습니다.`}
-        aria-label={label}
-        className={`${TEXT_BOX} field-sizing-content min-h-16 resize-y py-2 ${extra.on ? "" : "opacity-40"}`}
-      />
-    </div>
+    <>
+      {extras.map((extra, i) => (
+        <div key={i} className="grid grid-cols-[4rem_minmax(0,1fr)] items-start gap-2">
+          <label className="flex cursor-pointer items-center gap-2 pt-1.5 text-sm">
+            <input
+              type="checkbox"
+              checked={extra.on}
+              onChange={(e) => setExtra(i, { ...extra, on: e.target.checked })}
+              aria-label={`${label} ${i + 1} 켜기`}
+              className="accent-primary"
+            />
+            추가
+          </label>
+          <div className="flex items-start gap-2">
+            <textarea
+              value={extra.value}
+              onChange={(e) =>
+                setExtra(i, { on: true, value: e.target.value.replace(/\s*\n\s*/g, " ") })
+              }
+              onKeyDown={onKeyDown}
+              rows={1}
+              maxLength={maxLength}
+              placeholder={`${label}을 한 문장으로 적습니다.`}
+              aria-label={`${label} ${i + 1}`}
+              className={`${TEXT_BOX} ${extra.on ? "" : "opacity-40"}`}
+            />
+            {extras.length > 1 && (
+              <button
+                onClick={() => onChange(extras.filter((_, j) => j !== i))}
+                title="이 칸을 지웁니다"
+                aria-label={`${label} ${i + 1} 지우기`}
+                className={`${SMALL_BUTTON} mt-1`}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
+      <button
+        onClick={() => onChange([...extras, { on: false, value: "" }])}
+        className={`${SMALL_BUTTON} ml-[4.5rem]`}
+      >
+        추가 칸 더하기
+      </button>
+    </>
   );
 }
 
 /**
- * 지시문 입력 칸 — 바꿀 것은 항목마다 체크박스와 바꿀 내용 칸, 지킬 것은 체크박스만 있고,
- * 각각 끝에 체크박스가 달린 자유롭게 적는 칸("추가")이 있다. 켠 것만 지시문에 들어가고, 항목에 마우스를 올리면 주의사항이 나온다.
+ * 지시문 입력 칸 — 바꿀 것은 항목마다 체크박스와 바꿀 내용 칸이 있고 끝에 체크박스가 달린 자유롭게 적는
+ * 칸("추가")들이 있다(칸은 더하고 지울 수 있다). 지킬 것은 체크박스만 있다. 켠 것만 지시문에 들어가고, 항목에 마우스를 올리면 주의사항이 나온다.
  * @param change 바꿀 것
  * @param keep 지킬 것
  * @param onChange 바꿀 것이 바뀌었을 때
@@ -132,13 +165,13 @@ export default function PromptFields({
               maxLength={maxLength}
               placeholder="to 다음에 올 내용"
               aria-label={`${item.label} — 바꿀 내용`}
-              className={`${TEXT_BOX} field-sizing-content resize-none py-1.5 ${on ? "" : "opacity-40"}`}
+              className={`${TEXT_BOX} ${on ? "" : "opacity-40"}`}
             />
           </div>
         );
       })}
-      <ExtraField
-        extra={change.extra}
+      <ExtraFields
+        extras={change.extra}
         onChange={(extra) => onChange({ ...change, extra })}
         label="그 밖에 바꿀 것"
         maxLength={maxLength}
@@ -161,13 +194,6 @@ export default function PromptFields({
           <span className={keep.on[i] ? "" : "opacity-40"}>{item.label}</span>
         </label>
       ))}
-      <ExtraField
-        extra={keep.extra}
-        onChange={(extra) => onKeep({ ...keep, extra })}
-        label="그 밖에 지킬 것"
-        maxLength={maxLength}
-        onKeyDown={onKeyDown}
-      />
     </div>
   );
 }

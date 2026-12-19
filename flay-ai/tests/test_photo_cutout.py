@@ -15,6 +15,7 @@ from packages.photo.cutout import (
     apply_margin,
     apply_strokes,
     compose_cutout,
+    cut_to_part,
     cutout,
     keep_clicked_piece,
     pick_person,
@@ -381,3 +382,90 @@ def test_compose_cutout_enhance_1_keeps_the_size(monkeypatch: pytest.MonkeyPatch
     out = np.asarray(Image.open(io.BytesIO(png)))
     assert out.shape == (40, 80, 4)
     assert tuple(out[20, 40, :3]) == (9, 9, 9) and out[20, 40, 3] == 255
+
+
+def _faces(*boxes: tuple[float, float, float, float]) -> np.ndarray:
+    """가짜 얼굴 상자 [N, 4] (x1, y1, x2, y2)."""
+    return np.array(boxes, np.float32).reshape(-1, 4)
+
+
+def _last_row(mask: np.ndarray, x: int) -> int:
+    """x 열에서 마스크가 남은 마지막 행."""
+    return int(np.where(mask[:, x])[0].max())
+
+
+def test_cut_to_part_face_and_upper_cut_below_the_chin() -> None:
+    mask = np.zeros((200, 100), bool)
+    mask[10:190, 30:70] = True  # 세로로 긴 사람 덩어리
+    faces = _faces((40, 15, 60, 40))  # 턱 y2 = 40, 얼굴 높이 fh = 25
+    face = cut_to_part(mask, faces, "face")
+    assert _last_row(face, 50) == 46  # y < 40 + 0.25 * 25 = 46.25
+    assert face[10:47, 30:70].all() and not face[47:].any()
+    upper = cut_to_part(mask, faces, "upper")
+    assert _last_row(upper, 50) == 107  # y < 40 + 2.7 * 25 = 107.5
+    assert mask[10:190, 30:70].all()  # 원본은 그대로
+
+
+def test_cut_to_part_oval_keeps_only_eyes_nose_and_mouth() -> None:
+    """얼굴만(oval)은 다섯 점으로 잡은 눈·코·입 둘레의 타원만 남긴다 — 이마·턱·상자 모서리는 빠진다."""
+    mask = np.zeros((200, 100), bool)
+    mask[10:190, 20:80] = True
+    # 상자 뒤에 왼눈·오른눈·코·입 왼끝·입 오른끝 — 두 눈 사이 20, 눈~입 20 → 중심 (50, 70), 반지름 20 × 17
+    face = np.array([[30, 40, 70, 90, 40, 60, 60, 60, 50, 70, 43, 80, 57, 80]], np.float32)
+    out = cut_to_part(mask, face, "oval")
+    assert out[70, 50] and out[60, 40] and out[60, 60] and out[80, 43] and out[80, 57]
+    assert not out[45, 50] and not out[89, 50]  # 이마 · 턱
+    assert not out[41, 31] and not out[89, 69]  # 상자 모서리
+    assert abs(int(out.sum()) - np.pi * 20 * 17) < 0.1 * np.pi * 20 * 17
+
+    # 같은 얼굴을 중심에서 90° 돌리면(두 눈이 세로로 놓임) 타원도 따라 돈다 — 긴 쪽이 세로
+    turned = np.array([[30, 45, 70, 85, 60, 60, 60, 80, 50, 70, 40, 63, 40, 77]], np.float32)
+    out = cut_to_part(mask, turned, "oval")
+    assert out[70, 50] and out[88, 50] and not out[70, 69]
+
+
+def test_cut_to_part_keeps_pieces_without_a_face() -> None:
+    mask = np.zeros((200, 200), bool)
+    mask[10:190, 20:60] = True  # 사람
+    mask[100:190, 140:180] = True  # 떨어진 가방(얼굴 없음)
+    out = cut_to_part(mask, _faces((30, 15, 50, 40)), "face")
+    assert out[100:190, 140:180].all()
+    assert out[10:47, 20:60].all() and not out[47:, 20:60].any()
+
+
+def test_cut_to_part_without_any_face_raises() -> None:
+    mask = np.zeros((100, 100), bool)
+    mask[10:90, 30:70] = True
+    with pytest.raises(CutoutError):
+        cut_to_part(mask, _faces(), "upper")
+    with pytest.raises(CutoutError):  # 얼굴이 고른 영역 밖에만 있다
+        cut_to_part(mask, _faces((80, 5, 95, 20)), "face")
+
+
+def test_cut_to_part_cuts_each_piece_at_its_own_face() -> None:
+    mask = np.zeros((300, 200), bool)
+    mask[10:290, 20:60] = True  # 키 큰 사람
+    mask[60:290, 120:160] = True  # 얼굴이 더 아래·더 작은 사람
+    faces = _faces((30, 20, 50, 45), (130, 70, 150, 85), (32, 22, 40, 30))  # 셋째는 작은 오검출
+    out = cut_to_part(mask, faces, "upper")
+    assert _last_row(out, 40) == 112  # y < 45 + 2.7 * 25 = 112.5 (덩어리 안의 가장 큰 얼굴 기준)
+    assert _last_row(out, 140) == 125  # y < 85 + 2.7 * 15 = 125.5
+
+
+def test_cutout_with_part_also_returns_the_whole_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """선택 범위를 주면 범위로 자르기 전의 대상 전체도 함께 돌려준다 — 범위가 없으면 None."""
+    mask = np.zeros((200, 100), bool)
+    mask[10:190, 20:80] = True
+    monkeypatch.setattr("packages.photo.cutout._select_clicked", lambda rgb, pts: mask.copy())
+    monkeypatch.setattr("packages.photo.cutout._detect_faces", lambda rgb: _faces((30, 20, 70, 60)))
+    res = cutout(_png(100, 200), [(0.5, 0.5)], part="face")
+    assert tuple(res["whole"]["box"]) == (20, 10, 60, 180)
+    assert res["box"][3] < 180 and res["whole"]["png"][:4] == b"\x89PNG"
+    assert cutout(_png(100, 200), [(0.5, 0.5)])["whole"] is None
+
+
+def test_cutout_rejects_unknown_part() -> None:
+    with pytest.raises(CutoutError):
+        cutout(_png(20, 20), [(0.5, 0.5)], part="legs")

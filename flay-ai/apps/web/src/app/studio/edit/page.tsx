@@ -1,9 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
-import Gallery, { type StoredResult, WHEEL_GAP_MS } from "./Gallery";
+import {
+  EDIT_REDO_KEY,
+  GALLERY_CHANNEL,
+  type GalleryMessage,
+  MERGE_REDO_KEY,
+  notifyGallery,
+  openGallery,
+  PARAM_TEXT,
+  POPUP_BLOCKED,
+  REDO_MESSAGE,
+  REDO_REPLY,
+  type RedoMessage,
+  type RedoReply,
+  runEdit,
+} from "./editApi";
+import { type StoredResult, WHEEL_GAP_MS } from "./Gallery";
 import PromptFields from "./PromptFields";
 import {
   type ChangeForm,
@@ -69,28 +85,11 @@ type Model = {
 /** 제목을 붙여 저장한 지시문 — 바꿀 것과 지킬 것 중 한쪽은 비어 있어도 된다 */
 type SavedPrompt = { title: string; change: string; keep: string };
 
-/** 서버가 보내는 진행 이벤트 */
-type EditEvent =
-  | { type: "stage"; label: string }
-  | { type: "progress"; value: number; max: number }
-  | { type: "preview"; image: string }
-  | {
-      type: "done";
-      image: string;
-      file: string;
-      width: number;
-      height: number;
-      seed: number;
-      seconds: number;
-      stages: [string, number][];
-    }
-  | { type: "error"; message: string };
-
 /** 편집 결과 하나 — 어떤 모델·지시문·값으로 만들었는지와 걸린 시간을 함께 둔다 */
 type Result = {
   id: number;
   batch: number; // 한 번의 요청으로 함께 만든 결과끼리 같은 값
-  file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 모델이름-원본이름-날짜_시간.png
+  file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 원본이름_s시드.png
   favorite: boolean; // 서버의 favorite 폴더로 옮겼는지
   image: string;
   width: number;
@@ -100,14 +99,6 @@ type Result = {
   model: string;
   settings: string; // 쓴 값 요약(단계 수·시드 등)
   prompt: string;
-};
-
-// 바꿀 수 있는 값의 화면 이름과 설명 — 키는 서버가 주는 값 이름
-const PARAM_TEXT: Record<string, { label: string; hint: string }> = {
-  steps: { label: "그리는 단계", hint: "많을수록 느리고 정교해집니다" },
-  cfg: { label: "CFG 세기", hint: "1보다 크면 단계마다 두 번 계산해 느려집니다" },
-  guidance: { label: "지시 강도", hint: "높이면 지시문을 더 따르고 낮추면 원본을 더 지킵니다" },
-  megapixels: { label: "편집 크기", hint: "백만 화소 — 클수록 느리고 GPU 메모리를 더 씁니다" },
 };
 
 const SMALL_BUTTON =
@@ -121,43 +112,6 @@ const PHOTO = "w-full object-contain max-h-[70vh] landscape:lg:max-h-[calc(100vh
 const PROMPT_BOX =
   "w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-sm outline-none focus:border-primary";
 const TIDYING = "정리하는 중"; // 결과를 받은 뒤 서버가 뒷정리를 마칠 때까지의 단계 이름
-
-/**
- * 편집을 요청하고 서버가 보내는 진행 이벤트(SSE)를 차례로 넘긴다.
- * @param form 사진·지시문·모델과 바꿀 값을 담은 요청 본문
- * @param onEvent 이벤트를 받을 함수
- * @param signal 중지 신호 — 끊으면 서버도 편집을 그만둔다
- */
-async function runEdit(form: FormData, onEvent: (ev: EditEvent) => void, signal: AbortSignal) {
-  const r = await fetch(`${API_BASE}/api/photo/edit`, { method: "POST", body: form, signal });
-  if (!r.ok || !r.body) {
-    const detail = await r
-      .json()
-      .then((j) => (typeof j.detail === "string" ? j.detail : ""))
-      .catch(() => "");
-    throw new Error(detail || (r.status === 422 ? "입력한 값을 확인하세요" : `HTTP ${r.status}`));
-  }
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    // SSE 이벤트 경계: 빈 줄
-    const parts = buf.split(/\r?\n\r?\n/);
-    buf = parts.pop() ?? "";
-    for (const block of parts) {
-      const payload = block
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("data:"))
-        .map((l) => l.slice(5).trimStart())
-        .join("\n")
-        .trim();
-      if (payload) onEvent(JSON.parse(payload) as EditEvent);
-    }
-  }
-}
 
 /**
  * 편집 엔진이 켜져 있는지 서버에 묻는다. 묻지 못하면 꺼진 것으로 본다.
@@ -189,10 +143,12 @@ async function fetchEngineOn(): Promise<boolean> {
  * 편집 엔진은 첫 편집 때 켜져 편집이 끝나도 켜져 있고(다음 편집이 바로 시작), 왼쪽 칸 아래의 버튼으로 끈다.
  * 결과는 서버가 만든 정보·원본 사진과 함께 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
  * 만든 결과는 오른쪽 목록에 쌓이고 누르면 화면 가득 크게 보며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
- * "갤러리"는 저장 폴더의 결과를 전부 보여 주고, 거기서 고른 결과의 설정(원본 사진·모델·값·시드·LoRA·지시문)을
- * 이 화면에 채워 다시 만들 수 있다 — 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
+ * "갤러리"는 저장 폴더의 결과를 전부 보여 주는 팝업 창을 열고, 거기서 고른 결과의 설정(원본 사진·모델·값·시드·LoRA·
+ * 지시문)을 이 화면에 채워 다시 만들 수 있다 — 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
+ * 결과가 생기거나 지워지거나 favorite 로 옮겨지면 다른 창에 알리고, 다른 창이 알린 지우기·favorite 이동을 반영한다.
  */
 export default function PhotoEditPage() {
+  const router = useRouter();
   const [models, setModels] = useState<Model[] | null>(null);
   const [saveDir, setSaveDir] = useState(""); // 서버가 결과를 자동 저장하는 폴더
   const [loraDir, setLoraDir] = useState(""); // 서버에서 LoRA 파일을 넣는 폴더
@@ -234,7 +190,6 @@ export default function PhotoEditPage() {
   const [results, setResults] = useState<Result[]>([]);
   const [shownId, setShownId] = useState<number | null>(null); // 가운데에 보이는 결과 — 새로 만들면 그것
   const [zoomId, setZoomId] = useState<number | null>(null); // 화면 가득 크게 보는 결과
-  const [galleryOpen, setGalleryOpen] = useState(false); // 갤러리가 열려 있는지
   const [running, setRunning] = useState(false); // 편집이 도는 중인지
   const [stage, setStage] = useState(""); // 지금 단계
   const [turn, setTurn] = useState(""); // 여러 장을 만들 때 지금 몇 번째인지("2/4") — 한 장이면 빈 문자열
@@ -277,9 +232,27 @@ export default function PhotoEditPage() {
   // 기본값에서 바꾼 값의 수(시드 포함)
   const tweaked = [...Object.values(tweaks[model] ?? {}), seed].filter((v) => v.trim()).length;
 
+  // 사진 합성 화면에서 넘겨받은 결과를 화면이 뜰 때 채운다
+  const redoOnOpen = useEffectEvent((item: StoredResult, list: Model[]) => void redo(item, list));
+
+  // 다른 창(갤러리·다른 탭)이 알린 지우기·favorite 이동을 이 화면의 결과에 반영한다 — 새 결과 알림은 넘긴다
+  const onGalleryMessage = useEffectEvent((msg: GalleryMessage) => {
+    if (msg.type === "deleted") {
+      const rest = results.filter((x) => x.file !== msg.file);
+      if (rest.length === results.length) return;
+      setResults(rest);
+      if (shown?.file === msg.file) setShownId(rest[rest.length - 1]?.id ?? null);
+      if (zoomed?.file === msg.file) setZoomId(null);
+    } else if (msg.type === "favorite")
+      setResults((list) => list.map((x) => (x.file === msg.file ? { ...x, favorite: msg.on } : x)));
+  });
+
   // 모델 목록 — 마지막에 쓴 모델을 고르고, 없거나 파일이 없으면 준비된 첫 모델을 고른다.
   // 지시문 칸도 마지막에 쓴 그대로(끈 항목까지) 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
   useEffect(() => {
+    // 사진 합성 화면에서 넘겨받은 결과 —새로 고침 때 다시 채워지지 않게 읽자마자 지운다
+    const redoText = window.sessionStorage.getItem(EDIT_REDO_KEY);
+    window.sessionStorage.removeItem(EDIT_REDO_KEY);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setChangeForm(restoreChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? ""));
     // 처음 쓰는 브라우저에서는 배경을 바꿀 때만 쓰는 조명 항목을 빼고 모두 켜 둔다
@@ -306,6 +279,7 @@ export default function PhotoEditPage() {
           const last = window.localStorage.getItem(MODEL_STORAGE_KEY);
           const usable = j.models.filter((m) => m.ready);
           setModel((usable.find((m) => m.name === last) ?? usable[0] ?? j.models[0])?.name ?? "");
+          if (redoText) redoOnOpen(JSON.parse(redoText) as StoredResult, j.models);
         }
       )
       .catch(() => setError("모델 목록을 가져오지 못했습니다(API 서버 확인)"));
@@ -453,6 +427,7 @@ export default function PhotoEditPage() {
               };
               setResults((list) => [...list, made].slice(-KEPT_RESULTS));
               setShownId(id);
+              notifyGallery({ type: "added", file });
               // 서버가 뒷정리를 마칠 때까지 미리보기를 치워 결과가 바로 보이게 한다
               setPreview("");
               setStage(TIDYING);
@@ -626,14 +601,29 @@ export default function PhotoEditPage() {
 
   /**
    * 갤러리에서 고른 결과를 만들 때의 설정을 이 화면에 채운다 — 원본 사진, 모델, 바꿀 수 있는 값, 시드, 지시문,
-   * 그 모델에 붙일 LoRA. 올려 둔 사진이 있으면 바꿀지 먼저 묻고, 채운 뒤 갤러리를 닫는다.
+   * 그 모델에 붙일 LoRA. 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
+   * 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면을 건드리지 않고 그 항목을 sessionStorage 에 담아
+   * 사진 합성 화면으로 옮겨 간다 — 그 화면이 넘겨받아 되살린다. 올려 둔 사진이 있으면 옮겨 갈지 먼저 묻는다.
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
+   * @param list 모델 목록 — 화면이 뜨자마자 부를 때는 방금 받은 목록을 준다
    */
-  async function redo(item: StoredResult) {
-    const m = models?.find((x) => x.name === item.model);
+  async function redo(item: StoredResult, list: Model[] | null = models) {
+    if (item.merge || item.source2) {
+      if (running) return;
+      if (
+        file &&
+        !window.confirm(
+          "사진 합성 화면으로 옮겨 갑니다. 이 화면에 올려 둔 사진과 만든 결과 목록은 사라집니다. 옮겨 갈까요?"
+        )
+      )
+        return;
+      window.sessionStorage.setItem(MERGE_REDO_KEY, JSON.stringify(item));
+      router.push("/studio/merge");
+      return;
+    }
+    const m = list?.find((x) => x.name === item.model);
     if (running || !m || !item.source) {
       if (!m) setError(`이 결과를 만든 모델이 지금 설정에 없습니다: ${item.model}`);
-      setGalleryOpen(false);
       return;
     }
     if (
@@ -641,7 +631,6 @@ export default function PhotoEditPage() {
       !window.confirm("지금 올려 둔 사진과 지시문·설정을 이 결과를 만들 때의 것으로 바꿀까요?")
     )
       return;
-    setGalleryOpen(false);
     try {
       const url = `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(item.source)}`;
       const res = await fetch(url);
@@ -663,6 +652,32 @@ export default function PhotoEditPage() {
     await storeLoras(m.name, item.loras ?? []);
   }
 
+  // 갤러리 창의 다시 만들기 — 먼저 받았다고 답하고(확인 창이 뜨면 그동안 답이 늦어진다) 이 창을 앞으로 가져와 채운다
+  const onRedoMessage = useEffectEvent((e: MessageEvent<RedoMessage>) => {
+    const reply: RedoReply = {
+      type: REDO_REPLY,
+      note: running ? "지시 편집이 도는 중이라 다시 만들기를 하지 않았습니다" : "",
+    };
+    (e.source as Window | null)?.postMessage(reply, e.origin);
+    if (running) return;
+    window.focus();
+    window.setTimeout(() => void redo(e.data.item), 0);
+  });
+
+  // 다른 창의 알림(GALLERY_CHANNEL)과 갤러리 창의 다시 만들기(postMessage)를 받는다
+  useEffect(() => {
+    const channel = new BroadcastChannel(GALLERY_CHANNEL);
+    channel.onmessage = (e: MessageEvent<GalleryMessage>) => onGalleryMessage(e.data);
+    const onMessage = (e: MessageEvent<RedoMessage>) => {
+      if (e.origin === window.location.origin && e.data?.type === REDO_MESSAGE) onRedoMessage(e);
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      channel.close();
+      window.removeEventListener("message", onMessage);
+    };
+  }, []);
+
   /**
    * 결과 하나를 지운다 — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다).
    * @param r 지울 결과
@@ -681,10 +696,11 @@ export default function PhotoEditPage() {
     setResults(rest);
     if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
     if (zoomId === r.id) setZoomId(null);
+    notifyGallery({ type: "deleted", file: r.file });
   }
 
   /**
-   * 결과를 서버의 favorite 폴더로 옮기거나, 이미 거기 있으면 모델 폴더로 되돌린다.
+   * 결과를 서버의 favorite 폴더로 옮기거나, 이미 거기 있으면 저장 폴더로 되돌린다.
    * @param r 옮길 결과
    */
   async function toggleFavorite(r: Result) {
@@ -702,6 +718,7 @@ export default function PhotoEditPage() {
       return;
     }
     setResults((list) => list.map((x) => (x.id === r.id ? { ...x, favorite: on } : x)));
+    notifyGallery({ type: "favorite", file: r.file, on });
   }
 
   // 도는 편집의 단계 · 지난 시간 — 결과 자리 위에 겹쳐 보여 준다
@@ -1140,7 +1157,7 @@ export default function PhotoEditPage() {
                             onClick={() => void toggleFavorite(shown)}
                             title={
                               shown.favorite
-                                ? "파일을 원래 모델 폴더로 되돌립니다"
+                                ? "파일을 저장 폴더로 되돌립니다"
                                 : "파일을 저장 폴더 아래 favorite 폴더로 옮깁니다"
                             }
                             className={SMALL_BUTTON}
@@ -1176,7 +1193,12 @@ export default function PhotoEditPage() {
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold tracking-tight">만든 결과</h2>
                 <p className="break-all text-xs text-muted-foreground">저장 폴더: {saveDir}</p>
-                <button onClick={() => setGalleryOpen(true)} className={SMALL_BUTTON}>
+                <button
+                  onClick={() => {
+                    if (!openGallery()) setError(POPUP_BLOCKED);
+                  }}
+                  className={SMALL_BUTTON}
+                >
                   갤러리
                 </button>
               </div>
@@ -1536,16 +1558,6 @@ export default function PhotoEditPage() {
             </div>
           </div>
         </div>
-      )}
-
-      {galleryOpen && (
-        <Gallery
-          saveDir={saveDir}
-          busy={running}
-          paramLabel={(name) => PARAM_TEXT[name]?.label ?? name}
-          onRedo={(item) => void redo(item)}
-          onClose={() => setGalleryOpen(false)}
-        />
       )}
 
       {/* 화면 가득 크게 보기 — 아무 곳이나 누르거나 Esc 로 닫는다 */}

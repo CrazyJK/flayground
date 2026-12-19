@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+import io
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from packages.photo.edit import (
     EditError,
     apply_options,
     build_graph,
+    check_loras,
     close_lines,
     delete_result,
+    edit,
     edit_config,
     engine_on,
     list_models,
@@ -20,6 +24,7 @@ from packages.photo.edit import (
     load_loras,
     load_prompts,
     lora_catalog,
+    merge_info,
     save_loras,
     save_prompts,
     save_result,
@@ -56,6 +61,32 @@ def test_graph_is_wired(name: str) -> None:
     assert ("LoraLoaderModelOnly" in kinds) == ("lora" in model)
 
 
+@pytest.mark.parametrize("name", list(MODELS))
+def test_second_photo_is_added_as_a_reference(name: str) -> None:
+    """둘째 사진은 참고 그림으로 더 들어간다 — 한 장만 받는 계열은 받지 않는다."""
+    model = MODELS[name]
+    multi = next(m["multi"] for m in list_models() if m["name"] == name)
+    assert multi == (model["family"] != "longcat")
+    if not multi:
+        with pytest.raises(EditError):
+            build_graph(model, "a.png", "x", 1, 1.0, "b.png")
+        return
+    one, _ = build_graph(model, "a.png", "x", 1, 1.0)
+    two, _ = build_graph(model, "a.png", "x", 1, 1.0, "b.png")
+    loads = [n["inputs"]["image"] for n in two.values() if n["class_type"] == "LoadImage"]
+    assert loads == ["a.png", "b.png"] and len(two) > len(one)
+    # 둘째 사진에서 나온 연결이 조건(지시문 + 참고 그림) 쪽으로 이어진다
+    second_id = next(i for i, n in two.items() if n["inputs"].get("image") == "b.png")
+    refs = [n for n in two.values() if [second_id, 0] in n["inputs"].values()]
+    assert refs and all(
+        i in two
+        for n in two.values()
+        for v in n["inputs"].values()
+        if isinstance(v, list) and len(v) == 2
+        for i in [v[0]]
+    )
+
+
 def test_seed_and_megapixels_reach_the_graph() -> None:
     """시드와 편집 크기가 바뀌면 그래프도 바뀐다."""
     a, _ = build_graph(MODELS["klein9"], "a.png", "x", 1, 1.0)
@@ -84,7 +115,7 @@ def test_list_models_reports_every_configured_model() -> None:
     """모델 목록은 설정 순서 그대로이고 화면이 쓰는 항목을 모두 담는다."""
     listed = list_models()
     assert [m["name"] for m in listed] == list(MODELS)
-    keys = {"name", "label", "note", "ready", "params", "lora", "loras"}
+    keys = {"name", "label", "note", "ready", "multi", "params", "lora", "loras"}
     assert all(set(m) == keys for m in listed)
     assert all(m["lora"] == MODELS[m["name"]].get("lora", "") for m in listed)
     # 바꿀 수 있는 값은 기본값이 설정과 같고 범위 안에 있다
@@ -170,6 +201,76 @@ def test_saved_loras_round_trip_and_validation(tmp_path, monkeypatch) -> None:
     assert load_loras() == {"qwen": [{"name": "b.safetensors", "strength": 0.5}]}
 
 
+def _graph_model(loras: list[dict] | None) -> dict:
+    """edit() 를 그래프를 만드는 데까지만 돌려 build_graph 가 받은 모델 설정을 돌려준다.
+
+    만든 정보의 loras 도 이 설정의 loras 를 그대로 적는다. 사진은 1x1 PNG, 모델은 klein9.
+
+    Args:
+        loras: edit() 의 loras 인자(None 이면 붙여 둔 목록을 쓴다).
+
+    Returns:
+        build_graph 에 넘어간 모델 설정 dict.
+
+    Raises:
+        EditError: 그래프를 만들기 전에 edit() 가 거절했을 때.
+    """
+    got: dict = {}
+
+    class Reached(Exception):
+        """build_graph 까지 왔다는 표시."""
+
+    def fake_build_graph(model, *args, **kwargs):  # noqa: ARG001
+        got.update(model)
+        raise Reached
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(buf, "PNG")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("packages.photo.edit.build_graph", fake_build_graph)
+        events = edit(buf.getvalue(), "make it brighter", "klein9", 1, loras=loras)
+        with pytest.raises(Reached):
+            asyncio.run(anext(events))
+    return got
+
+
+def test_request_loras_replace_saved_ones_for_that_edit_only(tmp_path, monkeypatch) -> None:
+    """요청이 준 LoRA 목록은 붙여 둔 목록 대신 그래프에 쓰이고, 빈 목록이면 아무것도 붙지 않으며, 저장되지 않는다."""
+    monkeypatch.setattr("packages.photo.edit.loras_file", lambda: tmp_path / "loras.json")
+    monkeypatch.setattr(
+        "packages.photo.edit.lora_files", lambda: ["a.safetensors", "b.safetensors"]
+    )
+    saved = save_loras("klein9", [{"name": "a.safetensors", "strength": 0.5}])
+
+    # 주지 않으면 붙여 둔 목록
+    assert _graph_model(None)["loras"] == saved
+    # 주면 그 목록만 — 그래프에도 그 LoRA 만 이어진다
+    mine = _graph_model([{"name": "b.safetensors", "strength": 1}])
+    assert mine["loras"] == [{"name": "b.safetensors", "strength": 1.0}]
+    graph, _ = build_graph(mine, "a.png", "x", 1, 1.0)
+    names = [n["inputs"]["lora_name"] for n in graph.values() if "lora_name" in n["inputs"]]
+    assert "b.safetensors" in names and "a.safetensors" not in names
+    # 빈 목록이면 붙여 둔 것도 쓰지 않는다
+    assert _graph_model([])["loras"] == []
+    # 붙여 둔 목록은 그대로다
+    assert load_loras() == {"klein9": saved}
+
+
+def test_request_loras_are_validated(tmp_path, monkeypatch) -> None:
+    """요청이 준 LoRA 목록도 붙여 둘 때와 같은 규칙으로 검사한다 — 없는 파일이면 EditError."""
+    monkeypatch.setattr("packages.photo.edit.loras_file", lambda: tmp_path / "loras.json")
+    monkeypatch.setattr("packages.photo.edit.lora_files", lambda: ["a.safetensors"])
+    one = {"name": "a.safetensors", "strength": 1.0}
+    for loras in (
+        [{"name": "gone.safetensors", "strength": 1.0}],  # 폴더에 없는 파일
+        [one, one],  # 같은 파일 두 번
+        [{"name": "a.safetensors", "strength": 2.5}],  # 범위 밖 세기
+    ):
+        with pytest.raises(EditError):
+            _graph_model(loras)
+    assert check_loras([one]) == [one]
+
+
 def test_lora_catalog_joins_files_with_configured_notes(monkeypatch) -> None:
     """폴더에 있는 파일마다 설정의 설명이 붙는다 — 설정 키는 / 로 적고, 설명이 없으면 기본값이다."""
     notes = {
@@ -180,13 +281,21 @@ def test_lora_catalog_joins_files_with_configured_notes(monkeypatch) -> None:
         "packages.photo.edit.lora_files", lambda: ["b.safetensors", "sub\\a.safetensors"]
     )
     assert lora_catalog() == [
-        {"name": "b.safetensors", "tag": "", "note": "", "models": None, "strength": 1.0},
+        {
+            "name": "b.safetensors",
+            "tag": "",
+            "note": "",
+            "models": None,
+            "strength": 1.0,
+            "prompt": "",
+        },
         {
             "name": "sub\\a.safetensors",
             "tag": "기능",
             "note": "용도",
             "models": ["qwen"],
             "strength": 0.8,
+            "prompt": "",
         },
     ]
 
@@ -216,30 +325,26 @@ def save_folder(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_save_result_names_by_model_source_and_time(save_folder, monkeypatch) -> None:
-    """모델 이름 폴더에 모델이름-원본이름-날짜_시간.png 로 저장하고, 같은 초에 또 저장해도 덮어쓰지 않는다."""
+def test_save_result_names_by_source_and_seed(save_folder) -> None:
+    """저장 폴더에 원본이름_s시드.png 로 저장하고, 이름이 겹쳐도 덮어쓰지 않는다."""
+    first = save_result(b"one", "trip/photo 1.webp", 42, {})
+    assert first == "photo 1_s42.png"
+    assert (save_folder / first).read_bytes() == b"one"
 
-    class Frozen(datetime):
-        """now() 가 늘 같은 때를 돌려주는 시계 — 같은 초에 저장하는 경우를 만든다."""
-
-        @classmethod
-        def now(cls, tz=None):  # noqa: ARG003
-            return cls(2026, 12, 13, 18, 30, 50)
-
-    monkeypatch.setattr("packages.photo.edit.datetime", Frozen)
-    first = save_result(b"one", "trip/photo 1.webp", "klein9", {})
-    assert first == "klein9-photo 1-20261213_183050.png"
-    assert (save_folder / "klein9" / first).read_bytes() == b"one"
-
-    # 같은 초에 다시 저장하면 끝에 -2, -3 을 붙인다
-    assert (
-        save_result(b"two", "photo 1.webp", "klein9", {}) == "klein9-photo 1-20261213_183050-2.png"
-    )
-    assert save_result(b"3", "photo 1.webp", "klein9", {}) == "klein9-photo 1-20261213_183050-3.png"
-    assert (save_folder / "klein9" / first).read_bytes() == b"one"
+    # 같은 원본을 같은 시드로 또 만들면 끝에 -2, -3 을 붙인다 — favorite 로 옮겨 둔 것과도 겹치지 않는다
+    assert save_result(b"two", "photo 1.webp", 42, {}) == "photo 1_s42-2.png"
+    set_favorite(first, True)
+    assert save_result(b"3", "photo 1.webp", 42, {}) == "photo 1_s42-3.png"
+    assert (save_folder / "favorite" / first).read_bytes() == b"one"
+    # 앞서 만든 결과를 원본으로 쓰면 시드(와 겹침 번호)만 바꾼다 — 시드 꼴이 아닌 끝은 그대로 둔다
+    assert save_result(b"x", "photo 1_s42.png", 7, {}) == "photo 1_s7.png"
+    assert save_result(b"x", "photo 1_s42-2.png", 8, {}) == "photo 1_s8.png"
+    assert save_result(b"x", "ABC-123.jpg", 9, {}) == "ABC-123_s9.png"
+    assert save_result(b"x", "a_small.jpg", 9, {}) == "a_small_s9.png"
     # 파일 이름에 못 쓰는 글자는 바꾸고, 이름이 비면 photo 로 한다
-    assert save_result(b"x", "a*b?.png", "qwen8", {}) == "qwen8-a_b_-20261213_183050.png"
-    assert save_result(b"x", " . ", "qwen", {}) == "qwen-photo-20261213_183050.png"
+    assert save_result(b"x", "a*b?.png", 1, {}) == "a_b__s1.png"
+    assert save_result(b"x", " . ", 1, {}) == "photo_s1.png"
+    assert save_result(b"x", "_s5.png", 1, {}) == "photo_s1-2.png"
 
 
 def test_saved_prompts_round_trip(tmp_path, monkeypatch) -> None:
@@ -296,14 +401,14 @@ def test_to_instruction_sends_rules_and_returns_trimmed_answer(monkeypatch) -> N
 
 def test_delete_result_removes_only_plain_png_names(save_folder) -> None:
     """폴더 안의 .png 파일 이름만 지운다 — 폴더를 벗어나는 이름과 없는 파일은 거절한다."""
-    name = save_result(b"one", "photo.webp", "klein9", {})
+    name = save_result(b"one", "photo.webp", 1, {})
     (save_folder / "keep.txt").write_text("x")
     source = save_source(b"photo", "png")  # 원본 폴더의 사진은 결과가 아니다
     for bad in ("../" + name, "keep.txt", "klein9/" + name, "nothing.png", source):
         with pytest.raises(EditError):
             delete_result(bad)
     delete_result(name)
-    assert not (save_folder / "klein9" / name).exists() and (save_folder / "keep.txt").exists()
+    assert not (save_folder / name).exists() and (save_folder / "keep.txt").exists()
 
 
 def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> None:
@@ -317,16 +422,22 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
         with pytest.raises(EditError):
             source_path(bad)
 
-    first = save_result(b"1", "a.jpg", "klein9", {"model": "klein9", "source": source})
-    # 만든 정보는 모델 폴더 아래 info 에 둔다
-    info = save_folder / "klein9" / "info" / f"{Path(first).stem}.json"
-    assert info.is_file() and [p.name for p in info.parent.parent.glob("*.*")] == [first]
-    second = save_result(b"2", "b.jpg", "qwen", {"model": "qwen", "source": source})
-    (save_folder / "qwen" / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
+    first = save_result(b"1", "a.jpg", 1, {"model": "klein9", "source": source})
+    # 만든 정보는 저장 폴더 아래 info 에 둔다
+    info = save_folder / "info" / f"{Path(first).stem}.json"
+    assert info.is_file() and [p.name for p in save_folder.glob("*.*")] == [first]
+    second = save_result(b"2", "b.jpg", 2, {"model": "qwen", "source": source})
+    (save_folder / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
     listed = {r["file"]: r for r in list_results()}
     assert set(listed) == {first, second, "plain.png"}
     assert listed[first]["model"] == "klein9" and listed[first]["source"] == source
     assert set(listed["plain.png"]) == {"file", "created", "favorite"}
+
+    # 둘째 사진으로만 쓰인 원본도 그 결과를 지울 때 함께 지운다
+    person = save_source(b"person", "png")
+    pair = save_result(b"4", "c.jpg", 3, {"model": "qwen", "source": source, "source2": person})
+    delete_result(pair)
+    assert not (save_folder / "sources" / person).exists() and source_path(source).is_file()
 
     # 같은 원본을 쓰는 결과가 남아 있으면 원본을 두고, 마지막 결과를 지울 때 함께 지운다
     delete_result(first)
@@ -339,9 +450,9 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
 
 
 def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:
-    """favorite 로 옮기면 결과와 만든 정보가 함께 가고, 목록·원본은 그대로이며, 되돌리면 모델 폴더로 간다."""
+    """favorite 로 옮기면 결과와 만든 정보가 함께 가고, 목록·원본은 그대로이며, 되돌리면 저장 폴더로 간다."""
     source = save_source(b"photo", "png")
-    name = save_result(b"1", "a-b.png", "klein9", {"model": "klein9", "source": source})
+    name = save_result(b"1", "a-b.png", 5, {"model": "klein9", "source": source})
     info = f"{Path(name).stem}.json"
     before = list_results()[0]
     assert before["favorite"] is False
@@ -350,13 +461,13 @@ def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:
         set_favorite(name, True)
         assert (save_folder / "favorite" / name).read_bytes() == b"1"
         assert (save_folder / "favorite" / "info" / info).is_file()
-        assert not (save_folder / "klein9" / name).exists()
-        assert not (save_folder / "klein9" / "info" / info).exists()
+        assert not (save_folder / name).exists()
+        assert not (save_folder / "info" / info).exists()
         assert list_results() == [{**before, "favorite": True}]
 
     set_favorite(name, False)
-    assert (save_folder / "klein9" / name).is_file() and list_results() == [before]
-    assert (save_folder / "klein9" / "info" / info).is_file()
+    assert (save_folder / name).is_file() and list_results() == [before]
+    assert (save_folder / "info" / info).is_file()
 
     # favorite 에 있는 결과도 지울 수 있고, 안 쓰는 원본도 함께 지운다
     set_favorite(name, True)
@@ -378,3 +489,71 @@ def test_stop_engine_is_harmless_when_off_and_refused_while_editing(monkeypatch)
     with pytest.raises(EditError):
         stop_engine()
     assert len(swept) == 1
+
+
+def _png(color: str) -> bytes:
+    """테스트용 작은 PNG 파일 내용."""
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_merge_info_keeps_state_and_server_keys_win(save_folder) -> None:
+    """합성 상태는 그대로 두고 서버 키가 이기며, 파일이 없는 키는 빠지고 사진은 sources 에 생긴다."""
+    bg, cut = _png("red"), _png("blue")
+    state = {
+        "mode": "cutout",
+        "x": 0.5,
+        "bg": "fake",
+        "bg_name": "fake",
+        "target": "fake",
+        "cut": "x",
+    }
+    files = {"bg": (bg, "room.png"), "cut": (cut, "cut.png")}
+    out = merge_info(state, files, {"bg": "png", "cut": "png"})
+    assert out["mode"] == "cutout" and out["x"] == 0.5
+    assert out["bg_name"] == "room.png" and "target" not in out and "target_name" not in out
+    assert "cut_name" not in out
+    assert source_path(out["bg"]).read_bytes() == bg and source_path(out["cut"]).read_bytes() == cut
+    assert state["bg"] == "fake"  # 받은 객체는 건드리지 않는다
+
+
+def test_delete_result_keeps_merge_sources_used_by_other_results(save_folder) -> None:
+    """합성 원본(bg·target·cut)은 다른 결과가 쓰는 동안 남고, 마지막으로 쓰던 결과를 지우면 함께 지워진다."""
+    merge = merge_info(
+        {},
+        {
+            "bg": (_png("red"), "a.png"),
+            "target": (_png("green"), "b.png"),
+            "cut": (_png("blue"), ""),
+        },
+        {"bg": "png", "target": "png", "cut": "png"},
+    )
+    first = save_result(b"1", "a.png", 1, {"model": "qwen", "merge": merge})
+    # 둘째 결과는 배경 원본을 일반 source 로 쓴다 — 다섯 자리 어디서든 쓰이면 남아야 한다
+    second = save_result(b"2", "a.png", 2, {"model": "qwen", "source": merge["bg"]})
+    delete_result(first)
+    assert source_path(merge["bg"]).is_file()
+    for key in ("target", "cut"):
+        with pytest.raises(EditError):
+            source_path(merge[key])
+    delete_result(second)
+    with pytest.raises(EditError):
+        source_path(merge["bg"])
+    assert list_results() == []
+
+
+def test_merge_request_validation(monkeypatch) -> None:
+    """merge 가 JSON 객체가 아니거나 너무 길면 GPU 를 건드리기 전에 400 을 낸다."""
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
+    from apps.api.routers import photo
+
+    monkeypatch.setattr(photo, "gpu_busy", lambda **_: "")
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    form = {"prompt": "x", "model": "klein9"}
+    files = {"file": ("a.png", _png("red"), "image/png")}
+    for bad in ("not json", "[1, 2]", '"s"', "1", " " * (photo.MAX_MERGE + 1)):
+        r = client.post("/api/photo/edit", data={**form, "merge": bad}, files=files)
+        assert r.status_code == 400, bad

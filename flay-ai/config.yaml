@@ -226,7 +226,7 @@ photo:
     comfy_args:  ["--cache-classic", "--reserve-vram", "2.0"]
     start_timeout_sec: 120     # ComfyUI 가 뜰 때까지 기다리는 한도
     work_dir:    "data/photo/_edit"  # 원본·결과를 잠시 두는 곳(편집이 끝나면 지운다)
-    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 모델이름/모델이름-원본이름-날짜_시간.png (+ 모델이름/info/ = 만든 정보 .json, sources/ = 원본 사진, favorite/ = 갤러리에서 고른 결과)
+    save_dir:    "data/photo/edit"   # 결과를 자동 저장하는 곳 — 원본이름_s시드.png (+ info/ = 만든 정보 .json, sources/ = 원본 사진, favorite/ = 갤러리에서 고른 결과)
     prompts_file: "data/photo/edit_prompts.json"  # 화면에서 제목을 붙여 저장한 지시문 목록
     loras_file:  "data/photo/edit_loras.json"  # 화면에서 모델별로 붙인 LoRA 목록(ComfyUI models/loras 의 파일)
     # LoRA 파일 설명 — 화면의 LoRA 칸에 보여 준다. 키는 ComfyUI models/loras 기준 파일 이름(하위 폴더는 / 로).
@@ -234,6 +234,7 @@ photo:
     #   note: 용도(지시문에 넣을 트리거 문구가 있으면 함께 적는다)
     #   models: 이 LoRA 를 쓸 수 있는 모델 이름 — 그 모델을 골랐을 때만 추가 목록에 나온다(없으면 모든 모델, [] 이면 어느 모델에도 나오지 않는다)
     #   strength: 붙일 때의 세기(없으면 1)
+    #   prompt: 사진 합성 화면에서 이 LoRA 를 켜면 지시문 끝에 붙일 문장(없으면 붙이지 않는다)
     # 파일이 폴더에 없는 항목은 화면에 나오지 않는다. 내려받을 곳은 docs/flay-ai/edit-loras.md.
     loras:
       Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors:
@@ -285,6 +286,7 @@ photo:
         tag: "선명"
         note: "흐린 사진을 선명하게 — 트리거: `Upscale this picture to 4K resolution.`"
         models: [qwen, qwen8]
+        prompt: "Upscale this picture to 4K resolution. Make the whole image uniformly sharp, including the background."
       qwen/object-remover.safetensors:
         tag: "제거"
         note: "지시한 물체 지우기 — 트리거: `Remove the specified objects from the image while preserving the background and remaining elements maintaining realism and original details`(specified objects 자리에 지울 물체)"

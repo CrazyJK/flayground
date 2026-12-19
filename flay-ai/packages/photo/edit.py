@@ -13,15 +13,19 @@
 잡이 시작될 때, 서버가 뜨고 내려갈 때). 편집이 실패하거나 도중에 그만두면 프로그램을 꺼서 끝낸다 —
 다음 편집이 새로 띄운다.
 
-결과는 저장 폴더(photo.edit.save_dir) 아래 모델 이름 폴더에 PNG 로 자동 저장한다 — 화면은
+결과는 저장 폴더(photo.edit.save_dir)에 `원본이름_s시드.png` 로 자동 저장한다 — 화면은
 내려받지 않고 그 파일을 쓴다.
-결과마다 모델 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고,
+결과마다 저장 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고,
 원본 사진은 저장 폴더 아래 sources 에 내용 해시 이름으로 둔다 — 같은 사진으로 여러 번 편집해도 원본은 한 벌이다.
+사진 합성 화면이 화면 상태(merge)와 배경·대상 원본·오려 낸 대상(merge_files)을 함께 주면 만든 정보의 merge 에
+상태를 그대로 적고, 그 사진들도 sources 에 두어 이름을 적는다 — 갤러리에서 합성 화면을 되살리는 데 쓴다.
+사진을 두 장 넣으면(사진 합성 — 첫째는 배경, 둘째는 넣을 인물) 둘 다 참고 그림으로 넘기고 결과의 크기는 첫째를 따른다.
 갤러리에서 고른 결과는 만든 정보와 함께 저장 폴더 아래 favorite 폴더로 옮긴다.
 
 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일 — 화풍·인물·질감 같은 특정 성향을 더한다)를
 골라 붙일 수 있다. 붙일 수 있는 파일은 ComfyUI 의 models/loras 폴더에 있는 것이고, 모델별로 고른
-목록과 세기는 photo.edit.loras_file 에 적어 두어 그 모델로 편집할 때마다 적용한다.
+목록과 세기는 photo.edit.loras_file 에 적어 두어 그 모델로 편집할 때마다 적용한다. 요청이 목록을
+따로 주면(사진 합성) 그 요청에서만 적어 둔 목록 대신 그것을 쓴다.
 
 설정: config.yaml 의 photo.edit (ComfyUI 위치·포트, 저장 폴더, 고를 수 있는 모델과 모델별 파일·단계 수).
 """
@@ -84,6 +88,7 @@ _TUNABLE: dict[str, tuple[float, float, float]] = {
 }
 # 계열별 guidance 기본값(공식 워크플로 값) — 이 계열만 그래프에 guidance 가 있다
 _GUIDANCE = {"longcat": 4.5}
+_MULTI = ("flux2", "qwen")  # 참고 그림을 여러 장 받는 계열 — 사진 두 장을 합칠 수 있다
 MAX_LORAS = 10  # 모델 하나에 붙일 수 있는 LoRA 수
 LORA_STRENGTH = (0.0, 2.0, 0.05)  # LoRA 세기 — (최솟값, 최댓값, 화면 입력 간격). 1 이 만든 그대로
 
@@ -148,7 +153,7 @@ def source_dir() -> Path:
 
 
 def favorite_dir() -> Path:
-    """마음에 들어 따로 모은 결과를 두는 폴더 — 저장 폴더 아래 `favorite`(모델 폴더와 같은 구조)."""
+    """마음에 들어 따로 모은 결과를 두는 폴더 — 저장 폴더 아래 `favorite`(저장 폴더와 같은 구조)."""
     return save_dir() / "favorite"
 
 
@@ -173,7 +178,7 @@ def save_source(data: bytes, fmt: str) -> str:
 
 
 def info_path(path: Path) -> Path:
-    """결과의 만든 정보 파일 경로 — 결과가 있는 폴더(모델 폴더·favorite) 아래 `info` 의 같은 이름 `.json`.
+    """결과의 만든 정보 파일 경로 — 결과가 있는 폴더(저장 폴더·favorite) 아래 `info` 의 같은 이름 `.json`.
 
     Args:
         path: 결과 PNG 파일 경로.
@@ -181,28 +186,30 @@ def info_path(path: Path) -> Path:
     return path.parent / "info" / f"{path.stem}.json"
 
 
-def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> str:
-    """편집 결과와 그 결과를 만든 정보를 저장 폴더 아래 모델 이름 폴더에 쓴다.
+def save_result(png: bytes, source: str, seed: int, info: dict[str, Any]) -> str:
+    """편집 결과와 그 결과를 만든 정보를 저장 폴더에 쓴다.
 
-    파일 이름은 `모델이름-원본이름-날짜_시간.png`(날짜_시간 = 만든 때, YYYYMMDD_HHMMSS). 같은 사진으로
-    여러 번 돌려도 만든 때가 달라 덮어쓰지 않고, 같은 초에 또 저장하면 끝에 `-2`, `-3` … 을 붙인다.
+    파일 이름은 `원본이름_s시드.png`. 앞서 만든 결과(`이름_s시드`)를 원본으로 썼으면 이름은 그대로 두고
+    시드만 바꾼다. 같은 원본을 같은 시드로 또 만들어 이름이 겹치면(favorite 로 옮겨 둔 것 포함) 끝에
+    `-2`, `-3` … 을 붙여 덮어쓰지 않는다.
 
     Args:
         png: 결과 PNG 파일 내용.
         source: 원본 사진 파일 이름(확장자·폴더는 떼고 쓴다).
-        model: 모델 이름(photo.edit.models 의 키).
+        seed: 그 결과를 만든 잡음 시드.
         info: 만든 정보 — info_path 의 `.json` 에 적는다(list_results 가 읽는다).
 
     Returns:
         저장한 파일 이름(폴더 없이).
     """
-    folder = save_dir() / model
+    folder = save_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    # 원본 이름에서 파일 이름에 못 쓰는 글자를 바꾼다
-    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem).strip(" .")[:120] or "photo"
-    base = f"{model}-{stem}-{datetime.now():%Y%m%d_%H%M%S}"
+    # 원본 이름에서 파일 이름에 못 쓰는 글자를 바꾸고, 앞서 붙인 시드(와 겹침 번호)를 뗀다
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem)
+    stem = re.sub(r"_s\d+(-\d+)?$", "", stem).strip(" .")[:120] or "photo"
+    base = f"{stem}_s{seed}"
     name, n = f"{base}.png", 1
-    while (folder / name).exists():  # 같은 초에 이미 저장한 것이 있다
+    while (folder / name).exists() or (favorite_dir() / name).exists():
         n += 1
         name = f"{base}-{n}.png"
     (folder / name).write_bytes(png)
@@ -214,9 +221,9 @@ def save_result(png: bytes, source: str, model: str, info: dict[str, Any]) -> st
 
 
 def result_path(name: str) -> Path:
-    """저장 폴더의 결과 파일 경로 — 모델 이름 폴더들과 favorite 에서 그 이름의 파일을 찾는다.
+    """저장 폴더의 결과 파일 경로 — 저장 폴더와 favorite 에서 그 이름의 파일을 찾는다.
 
-    파일 이름이 모델 이름으로 시작해 폴더가 달라도 겹치지 않으므로 이름만으로 찾는다.
+    save_result 가 두 폴더를 함께 보고 이름을 정해 겹치지 않으므로 이름만으로 찾는다.
 
     Args:
         name: 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
@@ -226,8 +233,8 @@ def result_path(name: str) -> Path:
     """
     if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.png', name):
         raise EditError("결과 파일 이름이 아닙니다")
-    for folder in save_dir().glob("*/"):
-        if folder != source_dir() and (folder / name).is_file():
+    for folder in (save_dir(), favorite_dir()):
+        if (folder / name).is_file():
             return folder / name
     raise EditError("그런 결과 파일이 없습니다")
 
@@ -250,14 +257,15 @@ def source_path(name: str) -> Path:
 
 
 def list_results() -> list[dict[str, Any]]:
-    """저장 폴더의 결과 전부(모든 모델 폴더와 favorite) — 갤러리 화면이 쓴다.
+    """저장 폴더의 결과 전부(favorite 로 옮겨 둔 것 포함) — 갤러리 화면이 쓴다.
 
     Returns:
         최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
-        (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds)이고,
+        (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds, 사진 두 장이면
+        source2·source2_name, 사진 합성 화면이 보냈으면 merge — 화면 상태와 bg·bg_name·target·target_name·cut)이고,
         정보 파일이 없는 결과는 file·created·favorite 만 든다.
     """
-    paths = [p for p in save_dir().glob("*/*.png") if p.parent != source_dir()]
+    paths = [*save_dir().glob("*.png"), *favorite_dir().glob("*.png")]
     out: list[dict[str, Any]] = []
     for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True):
         side = info_path(path)
@@ -269,11 +277,11 @@ def list_results() -> list[dict[str, Any]]:
 
 
 def set_favorite(name: str, on: bool) -> None:
-    """결과를 favorite 폴더로 옮기거나 원래 모델 폴더로 되돌린다 — 만든 정보 파일도 함께 옮긴다.
+    """결과를 favorite 폴더로 옮기거나 저장 폴더로 되돌린다 — 만든 정보 파일도 함께 옮긴다.
 
     Args:
         name: 결과 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
-        on: True 면 favorite 폴더로, False 면 파일 이름 앞의 모델 이름 폴더로. 이미 그 상태면 그대로 둔다.
+        on: True 면 favorite 폴더로, False 면 저장 폴더로. 이미 그 상태면 그대로 둔다.
 
     Raises:
         EditError: 이름이 파일 이름 꼴이 아니거나 그런 파일이 없을 때.
@@ -281,17 +289,50 @@ def set_favorite(name: str, on: bool) -> None:
     path = result_path(name)
     if (path.parent == favorite_dir()) == on:
         return
-    target = (favorite_dir() if on else save_dir() / name.split("-")[0]) / name
+    target = (favorite_dir() if on else save_dir()) / name
     info_path(target).parent.mkdir(parents=True, exist_ok=True)
     path.rename(target)
     if info_path(path).is_file():
         info_path(path).rename(info_path(target))
 
 
+def _source_refs(info: dict[str, Any]) -> set[str]:
+    """만든 정보가 쓰는 원본 파일 이름 — source·source2 와 merge 의 bg·target·cut."""
+    merge = info.get("merge") or {}
+    keys = [info.get("source"), info.get("source2")]
+    keys += [merge.get(k) for k in ("bg", "target", "cut")]
+    return {k for k in keys if k}
+
+
+def merge_info(
+    merge: dict[str, Any],
+    files: dict[str, tuple[bytes, str]],
+    formats: dict[str, str],
+) -> dict[str, Any]:
+    """사진 합성 화면의 상태에 원본 이름을 붙여 만든 정보의 merge 를 만든다 — 원본은 sources 에 둔다.
+
+    Args:
+        merge: 화면이 보낸 상태 객체(해석하지 않고 그대로 둔다).
+        files: 화면이 보낸 사진 {bg|target|cut: (파일 내용, 올린 파일 이름)} — 없는 것은 키도 없다.
+        formats: files 의 키마다 사진 형식 이름(png·jpeg 등) — save_source 의 확장자.
+
+    Returns:
+        merge 의 내용 + 있는 사진마다 bg·target·cut(sources 의 파일 이름)과 bg_name·target_name(올린 이름).
+        받은 객체에 같은 이름의 키가 있으면 서버 값이 이기고, 사진이 없는데 있는 키는 뺀다.
+    """
+    reserved = ("bg", "bg_name", "target", "target_name", "cut")
+    out = {k: v for k, v in merge.items() if k not in reserved}
+    for key, (data, filename) in files.items():
+        out[key] = save_source(data, formats[key])
+        if key != "cut":
+            out[f"{key}_name"] = filename
+    return out
+
+
 def delete_result(name: str) -> None:
     """저장 폴더의 결과 파일 하나를 지운다(되돌릴 수 없다).
 
-    만든 정보 파일도 함께 지우고, 그 결과의 원본을 쓰는 다른 결과가 없으면 원본도 지운다.
+    만든 정보 파일도 함께 지우고, 그 결과의 원본(둘째 사진·합성 원본 포함)을 쓰는 다른 결과가 없으면 원본도 지운다.
 
     Args:
         name: 지울 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
@@ -304,9 +345,10 @@ def delete_result(name: str) -> None:
     path.unlink()
     if not side.is_file():
         return
-    source = json.loads(side.read_text(encoding="utf-8")).get("source")
+    info = json.loads(side.read_text(encoding="utf-8"))
     side.unlink()
-    if source and all(r.get("source") != source for r in list_results()):
+    used = {s for r in list_results() for s in _source_refs(r)}
+    for source in _source_refs(info) - used:
         (source_dir() / source).unlink(missing_ok=True)
 
 
@@ -365,9 +407,10 @@ def lora_catalog() -> list[dict[str, Any]]:
     """붙일 수 있는 LoRA 파일과 설정(`photo.edit.loras`)에 적어 둔 설명 — 화면의 LoRA 칸이 쓴다.
 
     Returns:
-        [{name, tag, note, models, strength}] — name 은 lora_files() 의 이름, tag 는 기능을 한 단어로
+        [{name, tag, note, models, strength, prompt}] — name 은 lora_files() 의 이름, tag 는 기능을 한 단어로
         적은 이름(없으면 빈 문자열), note 는 용도(없으면 빈 문자열),
-        models 는 이 LoRA 를 쓸 수 있는 모델 이름 목록(None = 가리지 않음), strength 는 붙일 때의 세기.
+        models 는 이 LoRA 를 쓸 수 있는 모델 이름 목록(None = 가리지 않음), strength 는 붙일 때의 세기,
+        prompt 는 사진 합성 화면에서 이 LoRA 를 켜면 지시문 끝에 붙일 문장(없으면 빈 문자열).
         설정의 키는 폴더 구분을 / 로 적으므로 그렇게 바꿔 찾는다.
     """
     notes = edit_config().get("loras") or {}
@@ -381,6 +424,7 @@ def lora_catalog() -> list[dict[str, Any]]:
                 "note": info.get("note", ""),
                 "models": info.get("models"),
                 "strength": float(info.get("strength", 1.0)),
+                "prompt": info.get("prompt", ""),
             }
         )
     return out
@@ -398,21 +442,18 @@ def load_loras() -> dict[str, list[dict[str, Any]]]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def save_loras(model: str, loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """모델 하나에 붙일 LoRA 목록을 통째로 바꿔 쓴다(빈 목록이면 모두 뗀다).
+def check_loras(loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """LoRA 목록을 검사해 `{name, strength}` 만 남긴 목록으로 돌려준다.
 
     Args:
-        model: 모델 이름(photo.edit.models 의 키).
         loras: `{name, strength}` 목록 — 적용 순서대로. name 은 lora_files() 에 있는 것만 받는다.
 
     Returns:
-        저장한 목록.
+        검사를 통과한 목록(name 은 문자열, strength 는 실수).
 
     Raises:
-        EditError: 없는 모델·없는 파일이거나, 같은 파일이 두 번 있거나, 수·세기가 범위를 벗어났을 때.
+        EditError: 없는 파일이거나, 같은 파일이 두 번 있거나, 수·세기가 범위를 벗어났을 때.
     """
-    if model not in edit_config()["models"]:
-        raise EditError(f"그런 모델이 없습니다: {model}")
     if len(loras) > MAX_LORAS:
         raise EditError(f"LoRA 는 모델마다 {MAX_LORAS}개까지 붙일 수 있습니다")
     files, low, high = lora_files(), LORA_STRENGTH[0], LORA_STRENGTH[1]
@@ -426,6 +467,25 @@ def save_loras(model: str, loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not low <= strength <= high:
             raise EditError(f"LoRA 세기는 {low:g}~{high:g} 사이여야 합니다")
         cleaned.append({"name": name, "strength": strength})
+    return cleaned
+
+
+def save_loras(model: str, loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """모델 하나에 붙일 LoRA 목록을 통째로 바꿔 쓴다(빈 목록이면 모두 뗀다).
+
+    Args:
+        model: 모델 이름(photo.edit.models 의 키).
+        loras: `{name, strength}` 목록 — 적용 순서대로(check_loras 로 검사한다).
+
+    Returns:
+        저장한 목록.
+
+    Raises:
+        EditError: 없는 모델이거나 check_loras 의 검사를 통과하지 못했을 때.
+    """
+    if model not in edit_config()["models"]:
+        raise EditError(f"그런 모델이 없습니다: {model}")
+    cleaned = check_loras(loras)
     stored = load_loras()
     if cleaned:
         stored[model] = cleaned
@@ -494,8 +554,8 @@ def list_models() -> list[dict[str, Any]]:
     """고를 수 있는 편집 모델 목록.
 
     Returns:
-        [{name, label, note, ready, params, lora, loras}] — ready 는 그 모델의 파일이 ComfyUI 모델
-        폴더에 모두 있는지, params 는 요청마다 바꿀 수 있는 값 [{name, value(기본값), min, max, step}],
+        [{name, label, note, ready, multi, params, lora, loras}] — ready 는 그 모델의 파일이 ComfyUI 모델
+        폴더에 모두 있는지, multi 는 사진을 두 장 받을 수 있는지(사진 합성), params 는 요청마다 바꿀 수 있는 값 [{name, value(기본값), min, max, step}],
         lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열), loras 는 화면에서 붙인 LoRA
         [{name, strength}].
     """
@@ -510,6 +570,7 @@ def list_models() -> list[dict[str, Any]]:
             "ready": all(
                 (root / folder / m[key]).is_file() for key, folder in _FOLDERS.items() if key in m
             ),
+            "multi": m["family"] in _MULTI,
             "params": [
                 {"name": key, "value": value, "min": low, "max": high, "step": step}
                 for key, value in tunables(m).items()
@@ -523,7 +584,12 @@ def list_models() -> list[dict[str, Any]]:
 
 
 def build_graph(
-    model: dict[str, Any], image: str, prompt: str, seed: int, megapixels: float
+    model: dict[str, Any],
+    image: str,
+    prompt: str,
+    seed: int,
+    megapixels: float,
+    image2: str | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """편집 한 건을 돌릴 ComfyUI 노드 그래프를 만든다.
 
@@ -538,9 +604,14 @@ def build_graph(
         prompt: 지시문.
         seed: 잡음 시드 — 같은 시드면 같은 결과가 나온다.
         megapixels: 편집할 크기(백만 화소). 원본을 이 넓이로 맞춰 넣고 결과도 그 크기로 나온다.
+        image2: 함께 참고할 둘째 사진 파일 이름(사진 합성의 인물 사진). 없으면 한 장만 쓴다.
+            지시문에서는 원본을 첫째, 이 사진을 둘째 그림으로 가리킨다. 결과의 크기는 원본을 따른다.
 
     Returns:
         (그래프 {노드 id: {class_type, inputs}}, {노드 id: 진행 단계 이름}).
+
+    Raises:
+        EditError: 모르는 계열이거나, 사진을 한 장만 받는 계열에 둘째 사진을 주었을 때.
     """
     nodes: dict[str, dict[str, Any]] = {}
     stages: dict[str, str] = {}
@@ -555,6 +626,8 @@ def build_graph(
     family, steps, cfg = model["family"], int(model["steps"]), float(model.get("cfg", 1.0))
     if family not in ("flux2", "qwen", "longcat"):
         raise EditError(f"알 수 없는 모델 계열입니다: {family}")
+    if image2 and family not in _MULTI:
+        raise EditError("이 모델은 사진을 한 장만 받습니다 — 두 장을 합치려면 다른 모델을 고르세요")
 
     # 모델 적재 — GGUF(양자화 파일)는 전용 노드로 읽는다
     if model["unet"].endswith(".gguf"):
@@ -589,12 +662,26 @@ def build_graph(
             resolution_steps=16,
         )
     latent = add("VAEEncode", _READ, pixels=photo, vae=vae)
+    photo2 = add("LoadImage", _LOAD, image=image2) if image2 else None
 
     if family == "flux2":
         text = add("CLIPTextEncode", _READ, text=prompt, clip=clip)
         empty = add("ConditioningZeroOut", _READ, conditioning=text)
         positive = add("ReferenceLatent", _READ, conditioning=text, latent=latent)
         negative = add("ReferenceLatent", _READ, conditioning=empty, latent=latent)
+        if photo2:
+            # 둘째 사진도 같은 넓이로 맞춰 참고 그림으로 이어 붙인다(이 계열은 참고 그림을 차례로 잇는다)
+            photo2 = add(
+                "ImageScaleToTotalPixels",
+                _LOAD,
+                image=photo2,
+                upscale_method="lanczos",
+                megapixels=megapixels,
+                resolution_steps=16,
+            )
+            latent2 = add("VAEEncode", _READ, pixels=photo2, vae=vae)
+            positive = add("ReferenceLatent", _READ, conditioning=positive, latent=latent2)
+            negative = add("ReferenceLatent", _READ, conditioning=negative, latent=latent2)
         width = add("GetImageSize", _READ, image=photo)
         height = [width[0], 1]
         out = add(
@@ -624,6 +711,8 @@ def build_graph(
                     strength_model=1.0,
                 )
             method = "index_timestep_zero"
+            # 둘째 사진은 인코더가 스스로 크기를 맞춰 참고 그림으로 더한다(지시문에서는 Picture 2)
+            second = {"image2": photo2} if photo2 else {}
             positive, negative = (
                 add(
                     "FluxKontextMultiReferenceLatentMethod",
@@ -635,6 +724,7 @@ def build_graph(
                         vae=vae,
                         image1=photo,
                         prompt=p,
+                        **second,
                     ),
                     reference_latents_method=method,
                 )
@@ -731,8 +821,13 @@ async def edit(
     options: dict[str, float] | None = None,
     source_name: str = "photo",
     keep: str = "",
+    data2: bytes | None = None,
+    source2_name: str = "photo",
+    loras: list[dict[str, Any]] | None = None,
+    merge: dict[str, Any] | None = None,
+    merge_files: dict[str, tuple[bytes, str]] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """사진 한 장을 지시문대로 편집하며 진행 이벤트를 차례로 낸다.
+    """사진을 지시문대로 편집하며 진행 이벤트를 차례로 낸다 — 둘째 사진을 주면 두 장을 합쳐 그린다.
 
     ComfyUI 가 꺼져 있으면 띄우고 -> 그래프를 넘기고 -> 진행을 받아 전하고 -> 결과를 읽는다.
     끝까지 가면 ComfyUI 는 켜 둔다(다음 편집이 다시 쓴다). 실패하거나 이 제너레이터가 도중에
@@ -747,6 +842,16 @@ async def edit(
         source_name: 원본 사진 파일 이름 — 결과를 저장할 파일 이름의 앞부분이 된다.
         keep: 지시문 중 지킬 것(비워도 된다) — 바꿀 것 뒤에 붙여 모델에 넘긴다. 넘길 때는 줄마다 마침표로
             닫고(close_lines), 만든 정보에는 둘을 받은 그대로 따로 적는다.
+        data2: 함께 참고할 둘째 사진 파일 내용(사진 합성의 인물 사진). None 이면 한 장만 편집한다.
+            만든 정보에 source2·source2_name 으로 적는다.
+        source2_name: 둘째 사진 파일 이름.
+        loras: 이번 요청에만 붙일 LoRA `{name, strength}` 목록(check_loras 로 검사, 저장하지 않는다 —
+            사진 합성 화면이 쓴다). 빈 목록이면 붙이지 않는다. None 이면 이 모델에 붙여 둔 목록을 쓴다.
+            어느 쪽이든 실제로 쓴 목록을 만든 정보의 loras 에 적는다.
+        merge: 사진 합성 화면의 상태 객체 — 해석하지 않고 만든 정보의 merge 에 그대로 적는다. None 이면 적지 않는다.
+        merge_files: merge 와 함께 받은 사진 {bg(배경 원본)|target(대상 원본)|cut(오려 낸 대상 전체)}: (파일 내용,
+            올린 파일 이름). 편집 전에 그림으로 열리는지 확인하고, 편집이 성공하면 sources 에 두어 merge 에 이름을 적는다
+            (merge_info 참고). merge 가 None 이면 무시한다.
 
     Yields:
         {"type": "stage", "label": 단계 이름} — 단계가 바뀔 때
@@ -765,13 +870,17 @@ async def edit(
     if model is None:
         raise EditError(f"모델은 {'·'.join(cfg['models'])} 중 하나여야 합니다")
     model, megapixels = apply_options(model, options)
-    # 이 모델에 붙여 둔 LoRA — 붙인 뒤에 파일이 지워졌으면 ComfyUI 에 넘기기 전에 알린다
-    model["loras"] = load_loras().get(name, [])
-    gone = [lora["name"] for lora in model["loras"] if lora["name"] not in lora_files()]
-    if gone:
-        raise EditError(
-            f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
-        )
+    if loras is not None:
+        # 이번 요청에만 쓰는 LoRA — 붙여 둔 목록 대신 쓴다
+        model["loras"] = check_loras(loras)
+    else:
+        # 이 모델에 붙여 둔 LoRA — 붙인 뒤에 파일이 지워졌으면 ComfyUI 에 넘기기 전에 알린다
+        model["loras"] = load_loras().get(name, [])
+        gone = [lora["name"] for lora in model["loras"] if lora["name"] not in lora_files()]
+        if gone:
+            raise EditError(
+                f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
+            )
     # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
     change, keep = prompt.strip(), keep.strip()
     prompt = " ".join(close_lines(t) for t in (change, keep) if t)
@@ -783,6 +892,20 @@ async def edit(
         source = ImageOps.exif_transpose(opened).convert("RGB")
     except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
         raise EditError("사진을 읽지 못했습니다") from e
+    second, second_format = None, ""
+    if data2 is not None:
+        try:
+            opened = Image.open(io.BytesIO(data2))
+            second_format = (opened.format or "png").lower()
+            second = ImageOps.exif_transpose(opened).convert("RGB")
+        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+            raise EditError("둘째 사진을 읽지 못했습니다") from e
+    merge_formats: dict[str, str] = {}
+    for key, (raw, _) in (merge_files or {}).items() if merge is not None else ():
+        try:
+            merge_formats[key] = (Image.open(io.BytesIO(raw)).format or "png").lower()
+        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+            raise EditError(f"합성 원본 사진({key})을 읽지 못했습니다") from e
     if _running:
         raise EditError("다른 편집이 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
     seed = random.randrange(2**48) if seed is None else seed
@@ -791,7 +914,9 @@ async def edit(
     port = int(cfg["comfy_port"])
     base = f"http://127.0.0.1:{port}"
     work = repo_path(cfg["work_dir"])
-    graph, stages = build_graph(model, "source.png", prompt, seed, megapixels)
+    graph, stages = build_graph(
+        model, "source.png", prompt, seed, megapixels, "source2.png" if second else None
+    )
     # 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않는다 — 저장 이름을 매번 달리해, 똑같은 요청을
     # 되풀이해도 결과 파일이 새로 나오게 한다
     for node in graph.values():
@@ -821,6 +946,8 @@ async def edit(
             shutil.rmtree(work / sub, ignore_errors=True)
             (work / sub).mkdir(parents=True)
         source.save(work / "in" / "source.png")
+        if second:
+            second.save(work / "in" / "source2.png")
 
         # ComfyUI 기동 — 켜 둔 것이 있으면 그대로 쓴다
         starting = not engine_on()
@@ -937,7 +1064,12 @@ async def edit(
             "height": height,
             "seconds": round(time.perf_counter() - t0, 1),
         }
-        saved_as = save_result(png, source_name, name, info)
+        if data2 is not None:
+            info["source2"] = save_source(data2, second_format)
+            info["source2_name"] = source2_name
+        if merge is not None:
+            info["merge"] = merge_info(merge, merge_files or {}, merge_formats)
+        saved_as = save_result(png, source_name, seed, info)
         enter("")  # 마지막 단계를 닫는다
         kept = True
         yield {

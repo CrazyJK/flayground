@@ -16,17 +16,14 @@ YOLO11-seg(사람 검출)로 클릭이 놓인 사람을 먼저 찾아 그 상자
 클릭으로 고른 영역 위에 순서대로 더하거나 뺀다(모델을 거치지 않는 단순 덧칠). 경계 여유는 클릭으로
 고른 영역에만 적용하고 칠은 그 뒤에 입힌다 — 칠한 자리는 칠한 그대로가 경계다.
 
-화질 개선(`enhance`): 뽑아낸 결과를 Real-ESRGAN 으로 4배 키운 뒤 고른 배율(1·2·4)로 줄인다 — 1배는
-크기는 그대로 두고 또렷하게만 한다. 영상 화질 개선과 같은 외부
-프로그램·모델(`enhance.realesrgan_bin`, `enhance.esrgan_models.photo`)을 한 장짜리로 돌린다.
-얼굴 복원(`face`): 뽑아낸 결과 속 얼굴을 고른 복원 모델로 다시 그린다(`packages/photo/face.py`).
-밝게(`bright`): 어두운 곳을 끌어올린다(`packages/photo/tone.py`, 모델 없음) — 화질 개선·얼굴
-복원보다 먼저 한다.
-흰 모서리 채우기(`corners`): 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다
-(`packages/photo/corners.py`, 모델 없음) — 밝게보다 먼저 한다.
-
-모델 경로는 영상 안정화 인물 모드와 같은 설정(`stabilize.sam2_*`, `stabilize.segment_model`)을 쓴다.
-두 모델은 첫 호출 때 한 번 올려 프로세스에 남긴다(합쳐 VRAM 약 0.9GB, 이후 클릭당 0.3초 안팎).
+선택 범위(`part`): 클릭으로 고른 사람을 전체("") 대신 상반신("upper")이나 얼굴("face" — 머리카락을
+포함한 머리 부분)만 남긴다. 왜 얼굴 검출인가: 부위를 나누는 모델(포즈·인체 부위 분할)을 새로 들이지
+않고, 이미 쓰는 InsightFace 얼굴 검출기(얼굴 상자를 찾는 모델, 얼굴 검색과 같은 인스턴스)의 얼굴
+상자 하나로 인체 비례에 따라 가로 절단선을 정한다 — 고른 영역의 이어진 덩어리마다 그 안의 가장 큰
+얼굴을 기준으로 선 아래를 잘라 낸다(`cut_to_part`). 얼굴이 없는 덩어리(가방 등)는 그대로 둔다.
+얼굴만("oval")은 이마·턱·목·머리카락을 빼고 눈·코·입을 두르는 타원 안만 남긴다 — 얼굴 검출기가 함께
+주는 다섯 점(두 눈·코·입 양 끝)으로 타원의 자리·크기·기울기를 정한다.
+얼굴 검출은 원본 사진 전체에 한 번 돌리고, 경계 여유·브러시 칠보다 먼저 적용한다.
 """
 
 from __future__ import annotations
@@ -66,6 +63,19 @@ _UPSCALE_LOCK = threading.Lock()  # 화질 개선은 한 번에 하나만(VRAM)
 # 수 초 걸리는 일을 되풀이하지 않는다. 결과가 크므로(4K 사진 전체면 약 400MB) 하나만 둔다.
 _UPSCALE_LAST: tuple[bytes, np.ndarray] | None = None
 MAX_STROKE_POINTS = 5000  # 칠 하나의 점 개수 상한
+
+# 선택 범위의 가로 절단선 — 얼굴 상자 아래 끝(턱, y2)에서 얼굴 상자 높이(fh)의 이 배수만큼 아래까지
+# 남긴다. 얼굴 검출 상자는 이마~턱을 덮어 머리 높이 H(정수리~턱)의 약 3/4 이다(fh ≈ 0.75H).
+_FACE_CUT = 0.25  # 얼굴: 턱 아래 목 조금까지
+# 상반신: 허리(배꼽)까지 — 배꼽은 정수리에서 약 3H, 즉 턱에서 2H ≈ 2 / 0.75 fh ≈ 2.7fh 아래다
+_UPPER_CUT = 2.7
+PARTS = {"upper": _UPPER_CUT, "face": _FACE_CUT}  # 선택 범위 이름 -> 절단선 배수("" = 전체)
+# 얼굴만: 눈·코·입을 두르는 타원 안만 남긴다(이마·턱·목·머리카락 제외). 얼굴 검출기가 주는 다섯 점으로
+# 정한다 — 중심은 두 눈의 가운데와 입의 가운데 사이, 기울기는 두 눈을 잇는 선, 가로 반지름은 두 눈 사이
+# 거리의 _OVAL_W 배(눈꼬리까지), 세로 반지름은 눈~입 거리의 _OVAL_H 배(눈썹 아래~아랫입술 아래)
+OVAL = "oval"
+_OVAL_W = 1.0
+_OVAL_H = 0.85
 
 # 브러시 칠 하나 — (더하기 여부, 반지름(사진 긴 변 대비 비율), 지나간 점 (x, y) 목록(0~1 정규화))
 Stroke = tuple[bool, float, list[tuple[float, float]]]
@@ -148,6 +158,67 @@ def keep_clicked_piece(mask: np.ndarray, ix: int, iy: int) -> np.ndarray:
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     _, labels = cv2.connectedComponents(cv2.dilate(mask.astype(np.uint8), kernel))
     return mask & (labels == labels[iy, ix])
+
+
+def cut_to_part(mask: np.ndarray, faces: np.ndarray, part: str) -> np.ndarray:
+    """고른 영역을 덩어리마다 그 안의 가장 큰 얼굴을 기준으로 잘라 낸다 — 가로로 잘라 위쪽만 남기거나
+    (상반신·얼굴), 눈·코·입을 두르는 타원 안만 남긴다(얼굴만).
+
+    덩어리는 `keep_clicked_piece` 와 같이 가는 틈(긴 변의 1/400, 최소 2px)은 이어진 것으로 본다.
+    얼굴 상자 한가운데가 덩어리 안에 들면 그 덩어리의 얼굴이다. 절단선은 얼굴 상자의 아래 끝 y2 와
+    높이 fh 로 `y < y2 + 배수 * fh`(배수는 `PARTS`) 인 행만 남긴다. `OVAL` 이면 그 얼굴의 다섯 점(두 눈·코·
+    입 양 끝)으로 잡은 타원 안만 남긴다 — 얼굴을 옆으로 돌리거나 숙여 두 눈 사이나 눈~입 거리가 짧게 찍혀도
+    타원이 가늘어지지 않게 반지름은 다른 쪽 거리의 절반 남짓을 밑돌지 않는다. 얼굴이 없는 덩어리는 그대로 둔다.
+
+    Args:
+        mask: 고른 영역 [H, W] bool. 원본은 바꾸지 않는다.
+        faces: 얼굴 [N, 4] 이상 픽셀 (x1, y1, x2, y2, ...) — 사진 전체에서 찾은 것(없으면 0행). `OVAL` 은
+            상자 뒤에 다섯 점 (왼눈 x, y, 오른눈 x, y, 코 x, y, 입 왼끝 x, y, 입 오른끝 x, y)이 붙은 [N, 14].
+        part: 선택 범위 — `PARTS` 의 키("upper"·"face") 또는 `OVAL`("oval").
+
+    Returns:
+        잘라 낸 [H, W] bool 마스크.
+
+    Raises:
+        CutoutError: 어느 덩어리에서도 얼굴을 찾지 못했을 때.
+    """
+    import cv2
+
+    h, w = mask.shape
+    r = max(2, max(h, w) // 400)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    _, labels = cv2.connectedComponents(cv2.dilate(mask.astype(np.uint8), kernel))
+    labels[~mask] = 0  # 덩어리 번호는 고른 픽셀에만 남긴다
+    # 덩어리 번호 -> 그 안의 가장 큰 얼굴 (넓이, faces 의 그 행)
+    best: dict[int, tuple[float, np.ndarray]] = {}
+    for face in faces:
+        x1, y1, x2, y2 = face[:4]
+        cx, cy = int((x1 + x2) / 2), int((y1 + y2) / 2)
+        if not (0 <= cx < w and 0 <= cy < h) or not labels[cy, cx]:
+            continue
+        lab = int(labels[cy, cx])
+        area = float((x2 - x1) * (y2 - y1))
+        if lab not in best or area > best[lab][0]:
+            best[lab] = (area, face)
+    if not best:
+        raise CutoutError("고른 대상에서 얼굴을 찾지 못했습니다. 범위를 '인물 전체'로 골라 주세요.")
+    out = mask.copy()
+    rows = np.arange(h)[:, None]
+    for lab, (_, face) in best.items():
+        if part == OVAL:
+            left, right, _nose, mouth_l, mouth_r = face[4:14].reshape(5, 2).astype(float)
+            eyes, mouth = (left + right) / 2, (mouth_l + mouth_r) / 2
+            wide, tall = float(np.hypot(*(right - left))), float(np.hypot(*(mouth - eyes)))
+            center = (eyes + mouth) / 2
+            axes = (2 * max(_OVAL_W * wide, 0.6 * tall), 2 * max(_OVAL_H * tall, 0.5 * wide))
+            angle = float(np.degrees(np.arctan2(right[1] - left[1], right[0] - left[0])))
+            oval = np.zeros((h, w), np.uint8)
+            cv2.ellipse(oval, ((float(center[0]), float(center[1])), axes, angle), 1, -1)
+            out &= ~((labels == lab) & (oval == 0))
+        else:
+            y1, y2 = float(face[1]), float(face[3])
+            out &= ~((labels == lab) & (rows >= y2 + PARTS[part] * (y2 - y1)))
+    return out
 
 
 def apply_margin(mask: np.ndarray, margin: int) -> np.ndarray:
@@ -410,6 +481,7 @@ def cutout(
     stale: Callable[[], bool] | None = None,
     bright: int = 0,
     corners: bool = False,
+    part: str = "",
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 함께 뽑아낸다.
 
@@ -435,18 +507,28 @@ def cutout(
             어두운 곳이 뭉개지지 않는다).
         corners: 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채울지(`corners.fill_white_corners`).
             대상을 고르는 데는 원래 사진을 쓰고, 밝게·화질 개선·얼굴 복원은 채운 사진으로 한다.
+        part: 선택 범위 — ""(고른 대상 전체)·"upper"(상반신)·"face"(얼굴, 머리카락 포함)·
+            "oval"(얼굴만 — 눈·코·입 둘레, 이마·턱·목·머리카락 제외).
+            클릭으로 고른 영역에만, 경계 여유·브러시 칠보다 먼저 적용한다(`cut_to_part`).
+            points 가 없으면 무시한다.
 
     Returns:
         {"png": RGBA PNG 바이트, "box": 원본에서의 위치 (x, y, w, h) 픽셀,
          "width"·"height": 원본 크기,
-         "size": 대상 크기(픽셀) — 클릭으로 고른 영역 넓이의 제곱근(여유·칠 적용 전),
-         "faces": 복원한 얼굴 수, "corners": 채운 모서리 수}.
+         "size": 대상 크기(픽셀) — 클릭으로 고른 영역 넓이의 제곱근(범위 적용 뒤, 여유·칠 적용 전),
+         "faces": 복원한 얼굴 수, "corners": 채운 모서리 수,
+         "whole": 선택 범위로 자르기 전의 대상 전체 {"png", "box"} — part 를 주지 않았으면 None. 화면이
+            경계를 늘여 잘렸던 부분을 되살릴 때 다시 오려 내지 않고 쓴다(경계 여유·칠은 같게 입힌다)}.
 
     Raises:
-        CutoutError: 입력 검증 실패, 디코딩 실패, 선택 영역 없음.
+        CutoutError: 입력 검증 실패, 디코딩 실패, 선택 영역 없음, 상반신·얼굴인데 얼굴을 못 찾음.
     """
     if not data:
         raise CutoutError("빈 파일입니다")
+    if part and part not in PARTS and part != OVAL:
+        raise CutoutError(
+            "선택 범위는 전체·upper(상반신)·face(얼굴)·oval(얼굴만) 중 하나여야 합니다"
+        )
     if len(data) > MAX_BYTES:
         raise CutoutError(f"파일이 너무 큽니다(최대 {MAX_BYTES // (1024 * 1024)}MB)")
     strokes = strokes or []
@@ -475,20 +557,35 @@ def cutout(
     whole = not points and not any(add for add, _, _ in strokes)
     selected = np.ones((h, w), bool) if whole else np.zeros((h, w), bool)
     size = 0.0
+    uncut: np.ndarray | None = None  # 선택 범위로 자르기 전의 대상 전체 — part 를 줬을 때만
     if points:
         selected = _select_clicked(rgb, points)
+        if part:
+            uncut = selected
+            selected = cut_to_part(selected, _detect_faces(rgb), part)
         # 경계 여유는 모델이 고른 영역에만 — 칠은 그 뒤에 입혀 칠한 그대로 남긴다
         size = math.sqrt(int(selected.sum()))
-        selected = apply_margin(selected, math.floor(margin / 100 * size + 0.5))
+        grow = math.floor(margin / 100 * size + 0.5)
+        selected = apply_margin(selected, grow)
+        if uncut is not None:
+            uncut = apply_margin(uncut, grow)
     selected = apply_strokes(selected, strokes)
+    if uncut is not None:
+        uncut = apply_strokes(uncut, strokes)
     if opacity is not None and not whole:  # 투명한 곳에는 고를 것이 없다
         selected &= opacity > 0
+        if uncut is not None:
+            uncut &= opacity > 0
     filled = 0
     if corners:
         rgb, filled = fill_white_corners(rgb)
     if bright:
         rgb = brighten(rgb, bright)
     png, out_box, faces = compose_cutout(rgb, selected, enhance, face, stale, opacity)
+    entire = None
+    if uncut is not None:
+        entire_png, entire_box, _ = compose_cutout(rgb, uncut, enhance, face, stale, opacity)
+        entire = {"png": entire_png, "box": entire_box}
     return {
         "png": png,
         "box": out_box,
@@ -497,7 +594,33 @@ def cutout(
         "size": size,
         "faces": faces,
         "corners": filled,
+        "whole": entire,
     }
+
+
+def _detect_faces(rgb: np.ndarray) -> np.ndarray:
+    """사진 전체에서 얼굴 상자와 다섯 점(두 눈·코·입 양 끝)을 찾는다 — 선택 범위(`cut_to_part`)의 기준.
+
+    얼굴 검색·얼굴 복원과 같은 InsightFace 인스턴스(API 기동 때 미리 올려 프로세스에 남는다)의
+    검출기만 쓴다. 점수가 얼굴 복원과 같은 기준 미만인 검출은 버린다.
+
+    Args:
+        rgb: (H, W, 3) uint8 RGB.
+
+    Returns:
+        얼굴 [N, 14] float 픽셀 — 상자 (x1, y1, x2, y2) 뒤에 다섯 점 (왼눈, 오른눈, 코, 입 왼끝, 입 오른끝)의
+        x, y 가 차례로 붙는다. 없으면 [0, 14].
+    """
+    from packages.indexer.faces import _load_face_app
+    from packages.photo.face import _MIN_SCORE
+
+    boxes, points = _load_face_app().det_model.detect(
+        np.ascontiguousarray(rgb[..., ::-1]), max_num=0, metric="default"
+    )
+    if boxes is None or len(boxes) == 0:
+        return np.zeros((0, 14), np.float32)
+    keep = boxes[:, 4] >= _MIN_SCORE
+    return np.hstack([boxes[keep, :4], points[keep].reshape(-1, 10)])
 
 
 def _select_clicked(rgb: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:

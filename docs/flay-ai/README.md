@@ -38,12 +38,16 @@
   넓힘·음수 = 안쪽으로 깎음, 기본 0. 대상 크기 = 고른 영역 넓이의 제곱근이며 응답의 `size`) + 브러시 칠
   `strokes`(JSON `[{add, r, pts}, ...]` — `add` 더하기/빼기, `r` 붓 반지름(사진 긴 변 대비 비율), `pts` 붓이
   지나간 위치 `[[x, y], ...]`. 기본 `[]`) + 흰 모서리 채우기 `corners`(기본 false. 응답의 `corners` = 채운 모서리 수, 켜지 않았으면 null) + 밝게 `bright`(0 = 끔·1 = 조금·2 = 많이, 기본 0) + 화질 개선 `enhance`(0 = 끔·1·2·4 = 결과 배율, 기본 0. 응답의 `scale` 은 결과 배율이며 끄면 1) + 얼굴 복원 `face`(쓸 모델의 이름 `gfpgan`·`gpen`, 빈 값 = 끔(기본). 응답의 `faces` =
-  복원한 얼굴 수, 켜지 않았으면 null)). YOLO11-seg 로
+  복원한 얼굴 수, 켜지 않았으면 null) + 선택 범위 `part`(빈 값 = 누른 대상 전체(기본)·`upper` = 상반신·`face` = 얼굴(머리카락 포함)·`oval` = 얼굴만(이마·턱·목·머리카락을 뺀, 눈·코·입을 두르는 타원 안), 그 밖의 값은 400. 응답의 `whole` = 범위로 자르기 전의 대상 전체 `{image, box}`, 범위를 주지 않았으면 null)). YOLO11-seg 로
   클릭이 놓인 사람을 찾아 그 상자를 SAM2 에 주어 윤곽을 딴다(사람이 아니거나 사람 옆 물건이면 SAM2 점
   프롬프트만). 클릭 하나가 대상 하나(누른 자리와 이어진 덩어리만)이고 여러 곳을 누르면 합쳐서 뽑는다(사람 + 가방). 브러시 칠은
   그 위에 순서대로 더하거나 빼며(모델을 거치지 않는 덧칠), 더하는 칠이 있으면 `points` 는 비어도 된다. `points` 도
   더하는 칠도 없으면 사진 전체가 대상이다(모델을 쓰지 않으며, 화면은 이때 흰 모서리 채우기·밝게·화질 개선·얼굴 복원을 켰을 때만 요청한다). 경계 여유는
-  누른 선택에만 적용되고(기준인 대상 크기도 누른 선택의 넓이), 칠한 자리는 칠한 그대로가 경계다. 흰 모서리 채우기를 켜면
+  누른 선택에만 적용되고(기준인 대상 크기도 누른 선택의 넓이), 칠한 자리는 칠한 그대로가 경계다. 선택 범위를 상반신·얼굴로
+  주면 누른 선택(`points` 가 있을 때만, 경계 여유·칠보다 먼저)을 이어진 덩어리마다 그 안의 가장 큰 얼굴(얼굴 검색과 같은
+  InsightFace 검출기, 사진 전체에서 한 번 찾는다)을 기준으로 가로로 잘라 위쪽만 남긴다 — 얼굴 상자의 아래 끝(턱)에서 얼굴
+  높이의 0.25배(얼굴 — 목 조금까지)·2.7배(상반신 — 허리쯤) 아래가 절단선이다. 얼굴이 없는 덩어리(가방 등)는 그대로 두고,
+  어느 덩어리에서도 얼굴을 못 찾으면 400 이다. 흰 모서리 채우기를 켜면
   사진 네 모서리에서 이어진 흰 부분(기울여 놓은 사진의 흰 삼각형, 둥근 모서리의 흰 바탕)을 맞닿은 사진을 경계에서 거울처럼 뒤집어 이어 그려 채운다 —
   모델 없이 계산만 한다(한 장에 0.3초 안팎). 얼굴이나 물건이 한 번 더 나타나지 않게 경계 가까이(사진 긴 변의 3%)만 비추고 바깥으로 갈수록 늘여 그린다. 맞닿은 밝은 벽이나 옷으로 번지지 않게 모서리에서
   멀어질수록 좁아지는 모양만 고르고, 한 모서리가 사진의 20%를 넘으면 흰 배경 사진으로 보고 채우지 않는다. 대상을 고르는 데는
@@ -71,7 +75,7 @@
   `packages/photo/cutout.py`, 얼굴 복원 `packages/photo/face.py`, 밝게 `packages/photo/tone.py`, 흰 모서리 채우기 `packages/photo/corners.py`.
 - **지시 편집** `/studio/edit` — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다(배경 바꾸기·그늘 없애기·
   화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
-  고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
+  고친 것이 아니라 새로 그린 그림이다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, multi, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
   그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
   다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
   `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
@@ -84,32 +88,51 @@
   (화면의 "엔진 끄기", 상태는 `GET /api/photo/edit/engine` → `{on}`)으로 끄고, 다른 GPU 잡(사진 편집·영상 안정화·화질
   개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를
   붙일 수 있다 — `GET /api/photo/edit/models` 가 LoRA 를 넣는 폴더 `lora_dir` 와 거기 있는 파일 `lora_files`(ComfyUI `models/loras` 의 `.safetensors`,
-  하위 폴더 포함 — `[{name, tag, note, models, strength}]`: `photo.edit.loras` 에 파일 이름별로 적어 둔 한 단어 기능 이름 `tag`(화면의 LoRA 칸 제목 옆에 적용 중인 것을 이 이름으로 늘어놓는다)·용도 `note`, 쓸 수 있는
-  모델 이름 `models`(없으면 null = 가리지 않음, 빈 목록이면 어느 모델에도 나오지 않음), 붙일 때의 세기 `strength`(없으면 1). 내려받을 LoRA 목록은
+  하위 폴더 포함 — `[{name, tag, note, models, strength, prompt}]`: `photo.edit.loras` 에 파일 이름별로 적어 둔 한 단어 기능 이름 `tag`(화면의 LoRA 칸 제목 옆에 적용 중인 것을 이 이름으로 늘어놓는다)·용도 `note`, 쓸 수 있는
+  모델 이름 `models`(없으면 null = 가리지 않음, 빈 목록이면 어느 모델에도 나오지 않음), 붙일 때의 세기 `strength`(없으면 1), 사진 합성 화면에서 켜면 지시문 끝에 붙일 문장 `prompt`(없으면 빈 문자열). 내려받을 LoRA 목록은
   [`edit-loras.md`](edit-loras.md))와 세기 범위 `lora_strength`(`[최소, 최대, 간격]`), 모델별 `lora`(설정에 고정된 파일)·`loras`(붙인 것
   `[{name, strength}]`)를 함께 주고, `PUT /api/photo/edit/loras/{model}`(`{loras: [{name, strength}]}` — 목록 전체, 빈
   목록이면 모두 뗀다, 10개까지, 없는 모델·파일이나 범위 밖 세기는 400)로 바꾼다. 목록은 `photo.edit.loras_file`(JSON)에
-  모델 이름별로 두고, 그 모델로 편집할 때 본체 적재 바로 뒤에 순서대로 덧붙인다(붙여 둔 파일이 없어졌으면 `error`). 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
+  모델 이름별로 두고, 그 모델로 편집할 때 본체 적재 바로 뒤에 순서대로 덧붙인다(붙여 둔 파일이 없어졌으면 `error`).
+  `POST /api/photo/edit` 에 `loras`(선택 — JSON `[{name, strength}]`)를 주면 붙여 둔 목록 대신 이번 요청에만 그 목록을
+  쓴다(저장하지 않는다, 빈 목록이면 아무것도 붙이지 않는다 — 사진 합성이 쓴다). JSON 이 아니거나 모양이 틀리거나 10개를 넘으면 400, 없는
+  파일·같은 파일 두 번·범위 밖 세기는 `error`. 만든 정보의 `loras` 에는 실제로 쓴 목록을 적는다. 편집이 실패하거나 연결이 끊기면(화면의 중지) ComfyUI 를 꺼서
   그만둔다. 고를 수 있는 모델은 `photo.edit.models` 에 이름별로 적는다 — 계열
   `family`(flux2 · qwen · longcat)가 노드 그래프를 정하고, 파일은 ComfyUI `models/` 아래
   `diffusion_models`(본체 `unet`)·`text_encoders`(`clip`)·`vae`·`loras`(`lora`)에 둔다. GGUF(양자화) 본체는
   ComfyUI-GGUF 커스텀 노드로 읽는다. 편집 크기는 약 100만 화소(`photo.edit.megapixels`)이고 결과도 그 크기다. 결과는
-  `photo.edit.save_dir` 아래 모델 이름 폴더에 `모델이름-원본이름-날짜_시간.png` 로 자동 저장한다(날짜_시간은 만든 때 `YYYYMMDD_HHMMSS`, 같은 초에
-  또 저장하면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 모델 폴더 아래 `info/` 의 같은 이름 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
+  `photo.edit.save_dir` 에 `원본이름_s시드.png` 로 자동 저장한다(앞서 만든 결과를 원본으로 쓰면 이름은 그대로 두고 시드만 바꾸며, 같은 원본을
+  같은 시드로 또 만들면 끝에 `-2`, `-3` … 을 붙인다). 결과마다 저장 폴더 아래 `info/` 의 같은 이름 `.json` 에 만든 정보(`model`·`label`·`change`·`keep`·`seed`·
   `options`(쓴 값)·`lora`·`loras`·`source`·`source_name`·`width`·`height`·`seconds`)를 적고, 원본 사진은 `photo.edit.save_dir` 아래
-  `sources/` 에 내용 해시 이름(`SHA-256 앞 16자리.형식`)으로 둔다 — 내용이 같은 사진은 한 벌만 둔다.
-  `GET /api/photo/edit/results` → `{results: [{file, created, favorite, …만든 정보}]}` 는 모든 모델 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
+  `sources/` 에 내용 해시 이름(`SHA-256 앞 16자리.형식`)으로 둔다 — 내용이 같은 사진은 한 벌만 둔다. `file2` 를 받았으면 `source2`·`source2_name` 도 적는다.
+  `POST /api/photo/edit` 에 `merge`(선택 — 사진 합성 화면의 상태, JSON 객체, 2,000,000자까지, 아니면 400)와 `merge_bg`(배경 원본)·`merge_target`(대상 원본)·`merge_cut`(오려 낸 대상 전체, 투명 PNG) 사진(선택, `merge` 가 있을 때만 받는다)을
+  주면 만든 정보의 `merge` 에 상태를 해석 없이 그대로 적고, 사진은 `sources/` 에 두어 `bg`·`target`·`cut`(파일 이름)과 `bg_name`·`target_name`(올린 파일 이름)을
+  함께 적는다(받은 상태에 같은 이름의 키가 있으면 서버 값이 이기고, 사진이 없는 키는 뺀다). 사진이 그림이 아니면 편집을 시작하지 않고 `error` 다.
+  갤러리에서 합성 결과를 합성 화면으로 되살리는 데 쓴다.
+  `GET /api/photo/edit/results` → `{results: [{file, created, favorite, …만든 정보}]}` 는 저장 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
   없는 PNG 는 `file`·`created`·`favorite` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
   원본 사진을 준다. `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
-  `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 모델 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본을
-  쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주고, 고른 결과의 원본 사진·모델·
-  값·시드·LoRA·지시문을 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있으면 바꿀지 묻는다). 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
+  `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 저장 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본(`source`·`source2`·`merge` 의 `bg`·`target`·`cut`)을
+  쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·
+  값·시드·LoRA·지시문을 갤러리를 연 화면을 거쳐 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있으면 바꿀지 묻는다). 결과의 생성·지우기·favorite 이동은 열려 있는 창 모두에 바로 반영된다. 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
   다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨
   이어서 편집할 수 있다. 자주 쓰는 지시문은 제목을 붙여 `photo.edit.prompts_file`(JSON)에 저장한다 —
   `GET /api/photo/edit/prompts` → `{prompts: [{title, change, keep}]}`, `PUT /api/photo/edit/prompts`(같은 모양의 목록 전체)
   로 통째로 바꿔 쓴다(제목 100자, 200개까지). `POST /api/photo/edit/translate`(`{change, keep}` 한글 메모) →
   `{change, keep}` 는 번역 모델(`models.translator_llm`, Ollama)에 작성 규칙과 예시를 함께 줘 영문 편집 지시문으로
   옮긴다(편집이 도는 중이면 409, 모델을 부르지 못하면 502 — `packages/photo/edit_translate.py`). 본체 `packages/photo/edit.py`.
+- **사진 합성** `/studio/merge` — 배경 사진(1번)과 대상 사진(2번, 보통 인물)을 한 장으로 합친다. 지시 편집과 같은 편집
+  엔진·모델·저장 폴더를 쓰고(결과는 같은 갤러리 창에 함께 나온다), 결과는 배경의 비율을 따라 새로 그린 그림이다.
+  위치를 정하는 방식은 세 가지다: **지시문**(두 사진을 `POST /api/photo/edit` 의 `file`·`file2` 로 그대로 보내고 위치·포즈를
+  글로 적는다), **상자**(화면이 배경 위에 빨간 테두리 상자를 그린 사진을 `file` 로 보내고 그 안에 넣으라고 지시한다) —
+  이 두 방식은 대상 사진 위에 상자를 그리면 화면이 그 안만 잘라 `file2` 로 보낸다,
+  **오려 붙이기**(`POST /api/photo/cutout` 으로 대상을 오려 배경 위에 놓은 한 장만 `file` 로 보내고, 모델은 경계·조명·그림자만
+  다듬는다 — 위치·크기·포즈는 놓은 그대로. 오려 낼 범위는 인물 전체·상반신·얼굴·얼굴만 중에서 골라 `part` 로 보낸다). 어느 방식에서나 배경 사진 위를 지우개로 지우면 화면이 그 자리를 흰색으로 칠한 사진을 `file` 로 보내고 빈 자리를 채우라는 지시를 덧붙인다. `file2` 를 받는 모델은 참고 그림을 여러 장 받는 계열(flux2 · qwen)이고
+  `GET /api/photo/edit/models` 의 `multi` 로 알린다 — 한 장만 받는 계열은 오려 붙이기에서만 고를 수 있다. LoRA 는 이
+  화면에서 모델마다 따로 고르고(설정에 고정된 것은 늘 쓴다) 실행할 때마다 고른 목록을 `loras` 로 보내, 지시 편집에서 붙여 둔
+  목록은 합성에 쓰이지 않는다. 둘째 사진은
+  만든 정보에 `source2`·`source2_name` 으로 적고 원본 폴더에 함께 둔다. 지시문은 화면이 입력 칸(넣을 대상·위치·포즈·추가
+  지시)으로 영어 문장을 조립해 보내고(첫째 사진은 image 1, 둘째는 image 2 로 가리킨다), 조립한 문장은 화면에서 직접 고칠 수 있다.
 - **ICO 변환** `/studio/ico` — 이미지 → 멀티 해상도 아이콘(동기 처리).
 
 ## 한 줄 요약

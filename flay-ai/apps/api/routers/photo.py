@@ -8,17 +8,20 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
 알리고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.edit(ComfyUI 를 띄워 돌린다).
 
 엔드포인트(prefix=/api/photo):
-  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright + corners)
+  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright + corners + part)
                  -> {image, box, width, height, size, scale, faces, corners, elapsed_ms}
-  GET  /edit/models  -> {models: [{name, label, note, ready, params, lora, loras}], save_dir, lora_dir,
-                 lora_files: [{name, tag, note, models, strength}], lora_strength}
+  GET  /edit/models  -> {models: [{name, label, note, ready, multi, params, lora, loras}], save_dir, lora_dir,
+                 lora_files: [{name, tag, note, models, strength, prompt}], lora_strength}
   PUT  /edit/loras/{model}  (json: {loras: [{name, strength}]}) -> {loras} — 그 모델에 붙일 LoRA 목록 바꾸기
-  POST /edit     (multipart: file + prompt + keep? + model + seed? + steps? + cfg? + guidance? + megapixels?) -> SSE
+  POST /edit     (multipart: file + file2? + prompt + keep? + model + seed? + steps? + cfg? + guidance? + megapixels?
+                 + loras?(JSON [{name, strength}] — 주면 붙여 둔 목록 대신 이번 요청에만 쓴다)
+                 + merge?(사진 합성 화면 상태 JSON 객체) + merge_bg? + merge_target? + merge_cut?(그 원본 사진들)) -> SSE
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, image, file, width, height, seed, seconds, stages}
                  | {type: error, message}
   GET  /edit/results  -> {results: [{file, created, favorite, model?, label?, change?, keep?, seed?, options?, lora?,
-                 loras?, source?, source_name?, width?, height?, seconds?}]} — 저장한 결과 전부(최근 것부터)
+                 loras?, source?, source_name?, source2?, source2_name?, merge?, width?, height?, seconds?}]}
+                 — 저장한 결과 전부(최근 것부터)
   GET  /edit/results/{name}  -> 결과 PNG 파일
   GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
   PUT  /edit/results/{name}/favorite  (json: {on}) -> {favorite} — favorite 폴더로 옮기기·되돌리기
@@ -79,6 +82,8 @@ from packages.photo.edit_translate import to_instruction
 router = APIRouter(prefix="/api/photo", tags=["photo"])
 log = logging.getLogger(__name__)
 
+MAX_MERGE = 2_000_000  # 사진 합성 화면 상태(merge)의 글자 수 상한
+
 # 가장 최근 요청의 번호 — 화면은 늘 마지막 요청의 결과만 쓰므로, 새 요청이 오면 앞선 요청이 하던
 # 화질 개선(수 초)은 그만둔다. 한 사람이 쓰는 도구라 요청을 구분하지 않고 번호 하나로 본다.
 _latest = 0
@@ -107,8 +112,14 @@ async def cutout_photo(
     bright: int = Form(0),
     # 흰 모서리 채우기 — 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다
     corners: bool = Form(False),
+    # 선택 범위 — "" = 고른 대상 전체, upper = 상반신, face = 얼굴(머리카락 포함). 얼굴을 기준으로
+    # 그 아래를 잘라 낸다(누른 점이 있을 때만, 경계 여유·칠보다 먼저)
+    part: str = Form(""),
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 뽑아 배경이 투명한 PNG 로 돌려준다.
+
+    part 가 upper·face 면 고른 사람을 얼굴 위치로 정한 가로선 아래에서 잘라 내고, oval 이면 눈·코·입을 두르는
+    타원 안(이마·턱·목·머리카락 제외)만 남긴다 — 얼굴을 못 찾으면 400.
 
     Returns:
         image: PNG data URL(대상 경계로 잘린 RGBA), box: 원본에서의 위치 [x, y, w, h] 픽셀,
@@ -116,6 +127,7 @@ async def cutout_photo(
         scale: image 의 배율(image 의 크기는 box 의 w·h 에 이 값을 곱한 것 — enhance 가 0 이면 1),
         faces: 복원한 얼굴 수(face 가 비었으면 null),
         corners: 채운 흰 모서리 수(corners 를 켜지 않았으면 null),
+        whole: part 로 자르기 전의 대상 전체 {image, box}(image·box 와 같은 꼴) — part 가 비었으면 null,
         elapsed_ms: 처리 시간.
     """
     _localhost_only(request)
@@ -152,6 +164,7 @@ async def cutout_photo(
             lambda: mine != _latest,
             bright,
             corners,
+            part,
         )
     except CutoutError as e:
         raise HTTPException(400, str(e)) from e
@@ -161,9 +174,15 @@ async def cutout_photo(
             500, "처리하지 못했습니다. GPU 를 쓰는 다른 작업을 줄이고 다시 해 보세요."
         ) from e
 
+    entire = res["whole"]
     return {
         "image": "data:image/png;base64," + base64.b64encode(res["png"]).decode("ascii"),
         "box": list(res["box"]),
+        "whole": entire
+        and {
+            "image": "data:image/png;base64," + base64.b64encode(entire["png"]).decode("ascii"),
+            "box": list(entire["box"]),
+        },
         "width": res["width"],
         "height": res["height"],
         "size": res["size"],
@@ -243,7 +262,7 @@ def edit_source_file(name: str) -> FileResponse:
 
 
 class FavoriteMark(BaseModel):
-    """결과를 favorite 폴더에 둘지 — true 면 옮기고 false 면 모델 폴더로 되돌린다."""
+    """결과를 favorite 폴더에 둘지 — true 면 옮기고 false 면 저장 폴더로 되돌린다."""
 
     on: bool
 
@@ -360,11 +379,35 @@ async def _edit_events(
     options: dict[str, float],
     source_name: str,
     keep: str,
+    data2: bytes | None,
+    source2_name: str,
+    loras: list[dict[str, Any]] | None,
+    merge: dict[str, Any] | None,
+    merge_files: dict[str, tuple[bytes, str]],
 ) -> AsyncGenerator[bytes, None]:
-    """편집을 돌리며 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 편집도 그만둔다."""
+    """편집을 돌리며 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 편집도 그만둔다.
+
+    loras 는 이번 요청에만 쓸 LoRA 목록(None 이면 그 모델에 붙여 둔 목록) — edit() 에 그대로 넘긴다.
+    merge·merge_files 는 사진 합성 화면의 상태와 원본 사진 {bg|target|cut: (내용, 파일 이름)} — 그대로 넘긴다.
+    """
     try:
         # aclosing — 이 제너레이터가 닫힐 때 편집 쪽 정리(도중이면 ComfyUI 종료)가 바로 돌게 한다
-        async with aclosing(edit(data, prompt, model, seed, options, source_name, keep)) as events:
+        async with aclosing(
+            edit(
+                data,
+                prompt,
+                model,
+                seed,
+                options,
+                source_name,
+                keep,
+                data2,
+                source2_name,
+                loras,
+                merge,
+                merge_files,
+            )
+        ) as events:
             freed = False
             async for ev in events:
                 if (
@@ -394,6 +437,8 @@ async def _edit_events(
 async def edit_photo(
     request: Request,
     file: UploadFile = File(...),
+    # 함께 참고할 둘째 사진(사진 합성의 인물 사진) — 두 장을 받는 모델(GET /edit/models 의 multi)만
+    file2: UploadFile | None = File(None),
     prompt: str = Form(...),  # 지시문 중 바꿀 것
     keep: str = Form(""),  # 지시문 중 지킬 것 — 바꿀 것 뒤에 붙여 모델에 넘긴다
     model: str = Form(...),  # 모델 이름(photo.edit.models 의 키)
@@ -403,13 +448,26 @@ async def edit_photo(
     cfg: float | None = Form(None),  # 지시문 쪽으로 끌어당기는 세기
     guidance: float | None = Form(None),  # 지시문을 따르는 강도
     megapixels: float | None = Form(None),  # 편집 크기(백만 화소)
+    # 이번 요청에만 붙일 LoRA — JSON [{"name": ..., "strength": ...}]. 없으면 그 모델에 붙여 둔 목록
+    loras: str | None = Form(None),
+    # 사진 합성 화면의 상태(JSON 객체 — 해석하지 않고 만든 정보에 보관)와 그 원본 사진. merge 가 있을 때만 파일을 본다
+    merge: str | None = Form(None),
+    merge_bg: UploadFile | None = File(None),  # 배경 원본
+    merge_target: UploadFile | None = File(None),  # 대상 원본
+    merge_cut: UploadFile | None = File(None),  # 오려 낸 대상 전체(투명 PNG)
 ) -> StreamingResponse:
     """사진을 지시문대로 편집하고 진행 상황과 결과를 SSE 로 돌려준다.
 
-    결과는 저장 폴더(photo.edit.save_dir) 아래 모델 이름 폴더에 자동 저장된다 — 파일 이름은
-    모델이름-원본이름-날짜_시간.png.
-    모델 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은
+    file2 를 함께 주면 두 장을 합쳐 그린다 — file 이 첫째 그림(배경, 결과의 크기), file2 가 둘째 그림(넣을 인물)이다.
+    loras 를 주면(빈 목록 포함) 그 모델에 붙여 둔 LoRA 대신 이번 요청에만 그 목록을 쓴다(저장하지 않는다 —
+    사진 합성 화면이 쓴다). JSON 이 아니거나 모양이 틀리면 400.
+    결과는 저장 폴더(photo.edit.save_dir)에 자동 저장된다 — 파일 이름은 원본이름_s시드.png
+    (앞서 만든 결과를 원본으로 쓰면 시드만 바뀌고, 이름이 겹치면 끝에 -2, -3 …).
+    저장 폴더 아래 info 의 같은 이름 .json 에 만든 정보(모델·쓴 값·시드·지시문·LoRA·원본)를 적고, 원본 사진은
     저장 폴더 아래 sources 에 내용이 같은 것은 한 벌만 둔다.
+    merge(사진 합성 화면의 상태, JSON 객체 — 2,000,000자까지)를 주면 만든 정보의 merge 에 그대로 적고, 함께 준
+    merge_bg·merge_target·merge_cut 사진도 sources 에 두어 그 이름을 적는다(없는 것은 적지 않는다).
+    merge 가 JSON 객체가 아니거나 너무 길면 400. merge 가 없으면 세 파일은 무시한다.
     이벤트: stage(단계 이름) · progress(그리는 단계 수) · done(image = PNG data URL, file = 저장한 파일 이름, width·height,
     seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
     """
@@ -417,12 +475,48 @@ async def edit_photo(
     busy = gpu_busy(keep_edit_engine=True)
     if busy:
         raise HTTPException(409, busy)
+    picked = None
+    if loras is not None:
+        try:
+            picked = [
+                i.model_dump() for i in Loras.model_validate({"loras": json.loads(loras)}).loras
+            ]
+        except ValueError as e:  # JSON 오류·pydantic ValidationError 모두 ValueError
+            raise HTTPException(
+                400, 'loras 는 [{"name", "strength"}, ...] 형식의 JSON 이어야 합니다'
+            ) from e
+    state: dict[str, Any] | None = None
+    if merge is not None:
+        try:
+            state = json.loads(merge) if len(merge) <= MAX_MERGE else None
+        except ValueError:
+            state = None
+        if not isinstance(state, dict):
+            raise HTTPException(400, f"merge 는 {MAX_MERGE:,}자 이하의 JSON 객체여야 합니다")
+    merge_files: dict[str, tuple[bytes, str]] = {}
+    for key, upload in (("bg", merge_bg), ("target", merge_target), ("cut", merge_cut)):
+        if state is not None and upload:
+            merge_files[key] = (await upload.read(), upload.filename or "photo")
     data = await file.read()
     await file.close()
+    data2 = await file2.read() if file2 else None
     given = {"steps": steps, "cfg": cfg, "guidance": guidance, "megapixels": megapixels}
     options = {key: value for key, value in given.items() if value is not None}
     return StreamingResponse(
-        _edit_events(data, prompt, model, seed, options, file.filename or "photo", keep),
+        _edit_events(
+            data,
+            prompt,
+            model,
+            seed,
+            options,
+            file.filename or "photo",
+            keep,
+            data2,
+            (file2.filename if file2 else "") or "photo",
+            picked,
+            state,
+            merge_files,
+        ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )

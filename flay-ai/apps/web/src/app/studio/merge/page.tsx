@@ -1711,7 +1711,8 @@ export default function PhotoMergePage() {
                 disabled={running}
                 rows={7}
                 maxLength={2000}
-                className="block w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-xs outline-none focus:border-primary disabled:opacity-40"
+                // 내용만큼 커져 스크롤 없이 다 보인다(field-sizing 을 모르는 브라우저는 rows 높이에 스크롤)
+                className="block field-sizing-content min-h-20 w-full resize-none rounded-[18px] border border-border bg-card px-4 py-3 text-xs outline-none focus:border-primary disabled:opacity-40"
               />
               <p className="text-xs text-muted-foreground">
                 {edited

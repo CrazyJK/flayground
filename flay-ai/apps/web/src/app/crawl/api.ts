@@ -25,6 +25,8 @@ export type CrawlActress = CrawlLink & { eng: string; jap: string; favorite: boo
 /** 수집된 포스트 한 건 */
 export type CrawlPost = {
   opus: string;
+  /** 수집된 포스트 전체를 최신순으로 세운 번호 — 가장 최근 포스트가 1 */
+  no: number;
   opusHref: string;
   cover: string;
   release: string;
@@ -40,8 +42,16 @@ export type CrawlPost = {
   video: { rank: number; play: number; lastModified: number | null } | null;
 };
 
-/** GET /api/crawl/posts 응답 — context 는 `context` 쿼리를 줬을 때만(가장 오래된 안 본 포스트보다 과거인 포스트, 가까운 것부터) */
-export type CrawlPostPage = { total: number; items: CrawlPost[]; context?: CrawlPost[] };
+/**
+ * GET /api/crawl/posts 응답 — total 은 조건(안 본 것)에 맞는 건수, all 은 수집된 포스트 전체 건수.
+ * context 는 `context` 쿼리를 줬을 때만(가장 오래된 안 본 포스트보다 과거인 포스트, 가까운 것부터)
+ */
+export type CrawlPostPage = {
+  total: number;
+  all: number;
+  items: CrawlPost[];
+  context?: CrawlPost[];
+};
 
 /**
  * JSON API 호출. 응답이 실패면 서버 `detail`(없으면 HTTP 코드)을 담은 Error 를 던진다.

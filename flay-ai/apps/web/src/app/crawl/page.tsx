@@ -357,7 +357,8 @@ function PostView({
  * 화면에 띄운 포스트는 본 것으로 기록한다.
  *
  * 이동 방향: (최근 · 1페이지 첫 포스트) … (가장 오래된 안 본 포스트 = 시작 위치) … (과거 · 본 것 몇 건).
- * ← · 휠 위 = 최근 쪽, → · 휠 아래 = 과거 쪽.
+ * ← · 휠 위 = 최근 쪽, → · 휠 아래 = 과거 쪽. 수집이 끝나 안 본 포스트가 있으면 보던 자리와 상관없이 시작 위치로
+ * 다시 간다 — 거기서 최근 쪽으로만 가면 안 본 것을 모두 본다. 보는 포스트의 번호(가장 최근 = 1)를 전체 건수와 함께 보인다.
  */
 export default function CrawlPage() {
   // flay-web 수집 잡 상태 — undefined 는 확인 중, null 은 flay-web 서버가 꺼져 있음
@@ -370,6 +371,8 @@ export default function CrawlPage() {
   // 현재 위치: 0 이상이면 queue[pos](클수록 최근), 음수면 older[-pos - 1](작을수록 과거)
   const [pos, setPos] = useState(0);
   const [remaining, setRemaining] = useState(0);
+  // 수집된 포스트 전체 건수 — 보는 포스트의 번호(no) 옆에 보인다
+  const [all, setAll] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [listError, setListError] = useState("");
   // 목록 조회와 '봤음' 기록을 한 줄로 세워 보낸다 — 둘이 겹치면 조회 응답이 방금 본 것을 반영했는지 알 수 없어
@@ -411,21 +414,31 @@ export default function CrawlPage() {
     [enqueue],
   );
 
-  /** 남은 건수를 새로 고치고, 불러온 포스트가 없으면 첫 묶음과 과거 쪽 본 포스트로 채운다. */
-  const syncList = useCallback(async () => {
-    try {
-      const res = await fetchBatch();
-      setListError("");
-      setRemaining(res.total);
-      setQueue((prev) => (prev.length === 0 ? res.items : prev));
-      // 과거 쪽은 처음 한 번만 채운다(이후 응답에는 이 화면에서 방금 본 것이 섞인다)
-      setOlder((prev) => (prev.length === 0 ? (res.context ?? []) : prev));
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoaded(true);
-    }
-  }, [fetchBatch]);
+  /**
+   * 남은 건수를 새로 고치고, 불러온 포스트가 없으면 첫 묶음과 과거 쪽 본 포스트로 채운다.
+   * @param restart true 면(수집이 끝났을 때) 안 본 포스트가 있는 한 불러온 것을 버리고 가장 오래된 안 본 포스트부터
+   *   다시 시작한다 — 과거 쪽 본 포스트를 보던 중이거나 수집 도중에 연 화면이어도 시작 위치가 맞게
+   */
+  const syncList = useCallback(
+    async (restart = false) => {
+      try {
+        const res = await fetchBatch();
+        const reset = restart && res.items.length > 0;
+        setListError("");
+        setRemaining(res.total);
+        setAll(res.all);
+        setQueue((prev) => (reset || prev.length === 0 ? res.items : prev));
+        // 과거 쪽은 시작할 때만 채운다(그 밖의 응답에는 이 화면에서 방금 본 것이 섞인다)
+        setOlder((prev) => (reset || prev.length === 0 ? (res.context ?? []) : prev));
+        if (reset) setPos(0);
+      } catch (e) {
+        setListError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoaded(true);
+      }
+    },
+    [fetchBatch]
+  );
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -471,6 +484,7 @@ export default function CrawlPage() {
       const fresh = res.items.filter((x) => !have.has(x.opus));
       setListError("");
       setRemaining(res.total);
+      setAll(res.all);
       if (fresh.length > 0) {
         setQueue([...queue, ...fresh]);
         setPos(queue.length);
@@ -544,7 +558,7 @@ export default function CrawlPage() {
     const timer = setTimeout(async () => {
       const next = await collectStatus();
       setCollect(next);
-      if (next?.status === "done") void syncList();
+      if (next?.status === "done") void syncList(true);
     }, COLLECT_POLL_MS);
     return () => clearTimeout(timer);
   }, [collect, syncList]);
@@ -586,6 +600,14 @@ export default function CrawlPage() {
               {remaining.toLocaleString("ko-KR")}건 남음
             </span>
             <div className="ml-auto flex items-center gap-2">
+              {current && (
+                <span
+                  title="보는 포스트의 번호 / 수집된 포스트 전체 — 가장 최근 포스트가 1번"
+                  className="mr-1 text-xs font-mono text-muted-foreground tabular-nums"
+                >
+                  {current.no.toLocaleString("ko-KR")} / {all.toLocaleString("ko-KR")}
+                </span>
+              )}
               <button
                 type="button"
                 disabled={!canRecent}

@@ -47,8 +47,10 @@ def crawl_db(tmp_path, monkeypatch):
 
 def test_list_posts_unseen_orders_and_flags(crawl_db):
     res = store.list_posts(unseen=True)
-    assert res["total"] == 2
+    assert res["total"] == 2 and res["all"] == 3
     assert [p["opus"] for p in res["items"]] == ["AAA-001", "CCC-003"]  # 수집 최신순
+    # 번호는 본 것까지 모두 세운 최신순(가장 최근 = 1) — 사이의 BBB-002(봄)가 2번
+    assert [p["no"] for p in res["items"]] == [1, 3]
     first = res["items"][0]
     assert first["video"] == {"rank": 4, "play": 5, "lastModified": 1700000000000}
     assert first["seenAt"] is None
@@ -72,6 +74,7 @@ def test_list_posts_oldest_first(crawl_db):
     res = store.list_posts(unseen=False, oldest=True)
     # 오래된 실행 먼저, 같은 실행에서는 뒤쪽 페이지 먼저
     assert [p["opus"] for p in res["items"]] == ["CCC-003", "BBB-002", "AAA-001"]
+    assert [p["no"] for p in res["items"]] == [3, 2, 1]
 
 
 def test_context_is_posts_older_than_oldest_unseen(crawl_db):
@@ -81,6 +84,7 @@ def test_context_is_posts_older_than_oldest_unseen(crawl_db):
     res = store.list_posts(oldest=True, context=10)
     assert [p["opus"] for p in res["items"]] == ["AAA-001"]
     assert [p["opus"] for p in res["context"]] == ["BBB-002", "CCC-003"]  # 가까운 것부터
+    assert [p["no"] for p in res["context"]] == [2, 3]
     assert [p["opus"] for p in store.list_posts(oldest=True, context=1)["context"]] == ["BBB-002"]
     # 안 본 포스트가 없으면 가장 최근 포스트들
     store.mark_seen("AAA-001", date=901)
@@ -96,7 +100,7 @@ def test_mark_seen_upserts(crawl_db):
 
 def test_missing_db_is_empty_and_mark_seen_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "crawl_db_path", lambda: tmp_path / "none.db")
-    assert store.list_posts() == {"total": 0, "items": []}
-    assert store.list_posts(context=5) == {"total": 0, "items": [], "context": []}
+    assert store.list_posts() == {"total": 0, "all": 0, "items": []}
+    assert store.list_posts(context=5) == {"total": 0, "all": 0, "items": [], "context": []}
     with pytest.raises(FileNotFoundError):
         store.mark_seen("AAA-001")

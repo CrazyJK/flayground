@@ -225,7 +225,7 @@ SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}`
 
 | 메서드·경로 | 본문 | 응답 |
 | --- | --- | --- |
-| `GET /api/crawl/posts?unseen=true&oldest=false&limit=60&offset=0&context=0` | — | `{total, items: [{opus, opusHref, cover, release, posted, postedHref, title, actressList, downloadList, tagList, collectedAt, seenAt, video}], context?}` (기본 최신순, `oldest=true` 면 오래된 것부터. `context=N` 을 주면 가장 오래된 안 본 포스트보다 과거인 포스트 N건을 가까운 것부터 `context` 에 담는다 — 안 본 포스트가 없으면 가장 최근 N건. `video` 는 품번이 `videos` 에 있으면 `{rank, play, lastModified}`, 없으면 `null`. `actressList` 항목은 `{text, href, eng, jap, favorite}` — `eng` 는 일본어명이 `actresses.local_name` 과 같으면 컬렉션 표시명, 아니면 사이트 표기에서 뽑은 영문명) |
+| `GET /api/crawl/posts?unseen=true&oldest=false&limit=60&offset=0&context=0` | — | `{total, all, items: [{opus, no, opusHref, cover, release, posted, postedHref, title, actressList, downloadList, tagList, collectedAt, seenAt, video}], context?}` (기본 최신순, `oldest=true` 면 오래된 것부터. `total` 은 조건에 맞는 건수, `all` 은 수집된 포스트 전체 건수, `no` 는 전체를 최신순으로 세운 번호 — 가장 최근이 1. `context=N` 을 주면 가장 오래된 안 본 포스트보다 과거인 포스트 N건을 가까운 것부터 `context` 에 담는다 — 안 본 포스트가 없으면 가장 최근 N건. `video` 는 품번이 `videos` 에 있으면 `{rank, play, lastModified}`, 없으면 `null`. `actressList` 항목은 `{text, href, eng, jap, favorite}` — `eng` 는 일본어명이 `actresses.local_name` 과 같으면 컬렉션 표시명, 아니면 사이트 표기에서 뽑은 영문명) |
 | `PUT /api/crawl/seen/{opus}` | — | `{opus, date}` (localhost 전용. 저장소 파일이 없으면 503) |
 
 ## 에이전트

@@ -39,6 +39,29 @@ function setStoredTheme(t: Theme) {
   listeners.forEach((l) => l());
 }
 
+/**
+ * 다른 창에서 바꾼 테마를 이 창에 바로 적용한다 — 루트 레이아웃에 두어 테마 버튼이 없는 화면(팝업)까지 모두 따른다.
+ * 테마가 "시스템"이면 OS 의 다크/라이트 변경도 따른다.
+ * @returns 그리는 것 없음
+ */
+export function ThemeSync() {
+  useEffect(() => {
+    const apply = () => applyTheme(getSnapshot());
+    // storage 이벤트는 같은 사이트의 다른 창이 localStorage 를 바꿨을 때만 온다
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY || e.key === null) apply();
+    };
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    window.addEventListener("storage", onStorage);
+    mq.addEventListener("change", apply);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      mq.removeEventListener("change", apply);
+    };
+  }, []);
+  return null;
+}
+
 const LABEL: Record<Theme, string> = { system: "시스템", light: "라이트", dark: "다크" };
 
 function ThemeIcon({ theme }: { theme: Theme }) {
@@ -80,16 +103,8 @@ function ThemeIcon({ theme }: { theme: Theme }) {
 
 /** 헤더용 테마 순회 버튼 — 시스템/라이트/다크를 한 번 클릭마다 순환 선택. */
 export default function ThemeToggle() {
+  // 다른 창의 변경·OS 의 다크/라이트 변경을 색에 반영하는 일은 루트 레이아웃의 ThemeSync 가 한다
   const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-
-  // 시스템 모드일 때만 OS 다크/라이트 변경을 실시간 추종 (state 변경 없이 클래스만 재적용)
-  useEffect(() => {
-    if (theme !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyTheme("system");
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [theme]);
 
   const cycle = () => {
     setStoredTheme(ORDER[(ORDER.indexOf(theme) + 1) % ORDER.length]);

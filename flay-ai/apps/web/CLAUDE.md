@@ -36,7 +36,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 - **카드 = `rounded-[18px]`, 그림자 없음.** 깊이는 표면색 변화로. **그림자는 제품/포스터 이미지에만 1개**: `shadow-[3px_5px_30px_rgba(0,0,0,0.22)]`.
 - **타입**: 헤드라인 `font-semibold`(600) + `tracking-tight`, 본문 `font-normal`. **weight 500(`font-medium`) 금지** — 300/400/600/700만.
 - **그라데이션 배경·텍스처 금지.** (VideoCard 포스터 위 가독용 스크림 그라데이션만 예외.)
-- **라이트/다크 둘 다 유지**(헤더 토글). 한국어 UI 유지.
+- **라이트/다크 둘 다 유지**(헤더 토글). 다른 창에서 바꾼 테마와 OS 의 다크/라이트 변경은 모든 화면이 새로고침 없이 따른다(루트 레이아웃의 `ThemeSync` — `_components/ThemeToggle.tsx`). 한국어 UI 유지.
 - **예외**: `/admin` 은 정보 밀도가 높아 여백·radius 를 절제해 적용. `/diary`·`/talk` 는 별도 무드(`.diary-mood` 손글씨체·슬레이트 색조, 강조색 `--diary-accent`) 유지 — Apple 토큰으로 덮지 말 것.
 
 ## ESLint 규칙

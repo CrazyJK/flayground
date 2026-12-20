@@ -601,22 +601,16 @@ export default function PhotoEditPage() {
 
   /**
    * 갤러리에서 고른 결과를 만들 때의 설정을 이 화면에 채운다 — 원본 사진, 모델, 바꿀 수 있는 값, 시드, 지시문,
-   * 그 모델에 붙일 LoRA. 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
+   * 그 모델에 붙일 LoRA. 올려 둔 사진이 있어도 묻지 않고 바꾼다(갤러리 창이 앞에 있는 동안에는 브라우저가 이 창의
+   * 확인 창을 띄우지 않고 거절로 처리한다).
    * 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면을 건드리지 않고 그 항목을 sessionStorage 에 담아
-   * 사진 합성 화면으로 옮겨 간다 — 그 화면이 넘겨받아 되살린다. 올려 둔 사진이 있으면 옮겨 갈지 먼저 묻는다.
+   * 사진 합성 화면으로 옮겨 간다 — 그 화면이 넘겨받아 되살린다.
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
    * @param list 모델 목록 — 화면이 뜨자마자 부를 때는 방금 받은 목록을 준다
    */
   async function redo(item: StoredResult, list: Model[] | null = models) {
     if (item.merge || item.source2) {
       if (running) return;
-      if (
-        file &&
-        !window.confirm(
-          "사진 합성 화면으로 옮겨 갑니다. 이 화면에 올려 둔 사진과 만든 결과 목록은 사라집니다. 옮겨 갈까요?"
-        )
-      )
-        return;
       window.sessionStorage.setItem(MERGE_REDO_KEY, JSON.stringify(item));
       router.push("/studio/merge");
       return;
@@ -626,11 +620,6 @@ export default function PhotoEditPage() {
       if (!m) setError(`이 결과를 만든 모델이 지금 설정에 없습니다: ${item.model}`);
       return;
     }
-    if (
-      file &&
-      !window.confirm("지금 올려 둔 사진과 지시문·설정을 이 결과를 만들 때의 것으로 바꿀까요?")
-    )
-      return;
     try {
       const url = `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(item.source)}`;
       const res = await fetch(url);
@@ -652,7 +641,7 @@ export default function PhotoEditPage() {
     await storeLoras(m.name, item.loras ?? []);
   }
 
-  // 갤러리 창의 다시 만들기 — 먼저 받았다고 답하고(확인 창이 뜨면 그동안 답이 늦어진다) 이 창을 앞으로 가져와 채운다
+  // 갤러리 창의 다시 만들기 — 받았다고 답하고 이 창을 앞으로 가져와 채운다
   const onRedoMessage = useEffectEvent((e: MessageEvent<RedoMessage>) => {
     const reply: RedoReply = {
       type: REDO_REPLY,
@@ -661,7 +650,7 @@ export default function PhotoEditPage() {
     (e.source as Window | null)?.postMessage(reply, e.origin);
     if (running) return;
     window.focus();
-    window.setTimeout(() => void redo(e.data.item), 0);
+    void redo(e.data.item);
   });
 
   // 다른 창의 알림(GALLERY_CHANNEL)과 갤러리 창의 다시 만들기(postMessage)를 받는다

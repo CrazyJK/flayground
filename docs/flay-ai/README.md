@@ -114,7 +114,7 @@
   원본 사진을 준다. `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
   `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 저장 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본(`source`·`source2`·`merge` 의 `bg`·`target`·`cut`)을
   쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·
-  값·시드·LoRA·지시문을 갤러리를 연 화면을 거쳐 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있으면 바꿀지 묻는다). 결과의 생성·지우기·favorite 이동은 열려 있는 창 모두에 바로 반영된다. 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
+  값·시드·LoRA·지시문을 갤러리를 연 화면을 거쳐 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있어도 묻지 않고 바꾼다). 결과의 생성·지우기·favorite 이동은 열려 있는 창 모두에 바로 반영된다. 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
   다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨
   이어서 편집할 수 있다. 자주 쓰는 지시문은 제목을 붙여 `photo.edit.prompts_file`(JSON)에 저장한다 —
   `GET /api/photo/edit/prompts` → `{prompts: [{title, change, keep}]}`, `PUT /api/photo/edit/prompts`(같은 모양의 목록 전체)

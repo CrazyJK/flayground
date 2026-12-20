@@ -28,13 +28,16 @@ const MARK_COLOR = "#ff0000";
 const SOFT_UNIT = 0.0001;
 // 배경에 겹쳐 보이는 오려 낸 그림이 처음에 비치는 정도(%) — 배경이 비쳐 어울림을 보기 쉽게 화면에서만 옅게
 // 보인다(보내는 그림은 불투명 그대로)
-const SEE_THROUGH = 50;
+const SEE_THROUGH = 20;
 // "글자 제거" 를 켜면 지시문에 붙이는 문장
 const REMOVE_TEXT =
   "Remove all text, captions, logos and watermarks from the image, and fill those areas naturally with the surrounding background.";
 // "끊긴 곳 이어 그리기" 를 켜면 오려 붙이기 지시문에 넣는 문장
 const EXTEND_CUT =
   "Where the subject is cut off or fades out, extend the hair and body naturally so they continue and blend into the scene, leaving no straight cut edge.";
+// "머리 모양 맞추기" 를 켜면 지시문에 넣는 문장 — 대상의 머리카락과 배경에 있던 머리카락이 만나는 곳을 한 머리로 잇게 한다
+const MATCH_HAIR =
+  "Where the subject's hair meets hair already in the scene, blend them into one natural hairstyle with matching color, length and flow, leaving no visible seam.";
 // 배경 사진을 지운 것이 있으면 지시문에 붙이는 문장
 const FILL_ERASED = "Fill the blank white areas naturally so they match the surrounding scene.";
 // 지운 자리를 칠하는 색 — 화면의 칠과 모델에 보내는 그림을 같게 하려고 토큰 색 대신 쓴다(지시문의 "blank white")
@@ -140,6 +143,7 @@ type Saved = {
   part: Part;
   noText: boolean;
   extend: boolean;
+  hair: boolean;
 };
 
 /** 경계 사각형의 변 */
@@ -164,6 +168,7 @@ type MergeState = {
   custom: string | null;
   noText: boolean;
   extend: boolean;
+  hair: boolean;
   flip: boolean;
   box: Rect | null;
   boxTilt: number;
@@ -289,12 +294,15 @@ const EMPTY_SLOT =
  */
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
+// 오려 붙인 그림의 가장 작은 크기(배경 높이 대비 높이) — 멀리 있는 작은 대상도 넣을 수 있게 2%
+const SIZE_MIN = 0.02;
+
 /**
  * 오려 붙인 그림의 크기(배경 높이 대비 높이)를 크기 슬라이더와 같은 범위로 자른다.
  * @param v 크기
- * @returns 0.1~1 의 크기
+ * @returns SIZE_MIN~1 의 크기
  */
-const clampSize = (v: number) => Math.min(1, Math.max(0.1, v));
+const clampSize = (v: number) => Math.min(1, Math.max(SIZE_MIN, v));
 
 /**
  * 확대한 배경을 옮긴 거리를 사진이 보이는 칸을 벗어나지 않는 범위로 맞춘다.
@@ -410,32 +418,44 @@ const boxHandles = (mirrored: boolean) => (
  * @param tilted 상자 방식에서 배경의 상자를 기울였는지 — 기울였으면 그 각도에 맞추라고 덧붙인다
  * @param extend 오려 붙이기에서 대상의 끊긴 곳(잘린 머리카락·몸)을 이어 그리게 할지 — 켜면 머리 모양과 배경을
  *   그대로 두라는 말을 누그러뜨리고 `EXTEND_CUT` 을 넣는다
+ * @param hair 대상과 배경의 머리 모양을 자연스럽게 잇게 할지 — 켜면 머리 모양을 그대로 두라는 말을 빼고
+ *   `MATCH_HAIR` 를 넣는다
  * @returns 지시문
  */
-function buildPrompt(mode: Mode, f: Fields, tilted: boolean, extend: boolean): string {
+function buildPrompt(
+  mode: Mode,
+  f: Fields,
+  tilted: boolean,
+  extend: boolean,
+  hair: boolean
+): string {
   const subject = f.subject.trim();
   const where = f.where.trim();
   const pose = f.pose.trim();
   const extra = f.extra.trim() ? ` ${f.extra.trim()}` : "";
-  if (mode === "paste")
+  if (mode === "paste") {
+    // 켠 것이 있으면 머리 모양·배경을 그대로 두라는 말을 누그러뜨리고 그 문장을 넣는다
+    const loose = [extend ? EXTEND_CUT : "", hair ? MATCH_HAIR : ""].filter(Boolean).join(" ");
     return (
       "The subject in this photo was pasted in from another photo. Blend it naturally into the scene: " +
       "match the lighting direction, color tone, sharpness and grain of the background and add realistic " +
       "contact shadows. " +
-      (extend
-        ? `Keep the subject's position, size, pose, face and clothing the same. ${EXTEND_CUT} Keep the rest of the background unchanged.`
+      (loose
+        ? `Keep the subject's position, size, pose, face and clothing the same. ${loose} Keep the rest of the background unchanged.`
         : "Keep the subject's position, size, pose, face, hairstyle and clothing exactly the same. Keep the background unchanged.") +
       extra
     );
+  }
   const who = subject || "the person";
   const posed = pose ? ` Pose: ${pose}.` : "";
   // 넣을 대상을 적지 않으면 인물로 보고 얼굴·옷을 지키게 한다
   const keep = subject
     ? " Keep its shape, colors and details the same as in image 2."
-    : " Keep the person's face, hairstyle, body shape and clothing the same as in image 2.";
+    : ` Keep the person's face, ${hair ? "" : "hairstyle, "}body shape and clothing the same as in image 2.`;
   const scene =
     " Keep the scene of image 1 unchanged. Match the lighting, color tone and perspective of the scene" +
-    " and add natural shadows so it looks photographed there.";
+    " and add natural shadows so it looks photographed there." +
+    (hair ? ` ${MATCH_HAIR}` : "");
   if (mode === "box")
     return (
       `Place ${who} from image 2 into image 1, inside the red rectangle, scaled to fit it${
@@ -491,6 +511,7 @@ function readSaved(): Saved | null {
     part: PARTS.find((x) => x.key === s.part)?.key ?? "",
     noText: s.noText === true,
     extend: s.extend === true,
+    hair: s.hair === true,
   };
 }
 
@@ -716,6 +737,7 @@ export default function PhotoMergePage() {
   const [part, setPart] = useState<Part>(""); // 오려 낼 범위(인물 전체·상반신·얼굴)
   const [noText, setNoText] = useState(false); // 글자 제거 문장을 지시문에 붙일지
   const [extend, setExtend] = useState(false); // 오려 붙이기에서 끊긴 곳을 이어 그리게 할지
+  const [hair, setHair] = useState(false); // 대상과 배경의 머리 모양을 자연스럽게 잇게 할지
   const [place, setPlace] = useState({ x: 0.5, y: 0.6 }); // 오려 낸 그림의 중심(배경 대비 비율)
   const [size, setSize] = useState(0.6); // 오려 낸 그림의 높이(배경 높이 대비)
   const [fields, setFields] = useState<Fields>({ subject: "", where: "", pose: "", extra: "" });
@@ -768,7 +790,7 @@ export default function PhotoMergePage() {
     .join("");
   const prompt =
     custom[mode] ??
-    buildPrompt(mode, fields, boxTilt !== 0, extend) +
+    buildPrompt(mode, fields, boxTilt !== 0, extend, hair) +
       (noText ? ` ${REMOVE_TEXT}` : "") +
       (erased.length > 0 ? ` ${FILL_ERASED}` : "") +
       loraPrompt;
@@ -816,6 +838,7 @@ export default function PhotoMergePage() {
       setPart(saved.part);
       setNoText(saved.noText);
       setExtend(saved.extend);
+      setHair(saved.hair);
     }
     setRestored(true);
     fetch(`${API_BASE}/api/photo/edit/models`)
@@ -831,9 +854,19 @@ export default function PhotoMergePage() {
   // 선택이 바뀔 때마다 기억해 둔다 — 되살리기 전(첫 렌더의 기본값)은 저장하지 않는다
   useEffect(() => {
     if (!restored) return;
-    const saved: Saved = { mode, model, fields, custom, loras: loraPicks, part, noText, extend };
+    const saved: Saved = {
+      mode,
+      model,
+      fields,
+      custom,
+      loras: loraPicks,
+      part,
+      noText,
+      extend,
+      hair,
+    };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-  }, [restored, mode, model, fields, custom, loraPicks, part, noText, extend]);
+  }, [restored, mode, model, fields, custom, loraPicks, part, noText, extend, hair]);
 
   // 도는 동안 지난 시간을 1초마다 센다
   useEffect(() => {
@@ -1122,6 +1155,7 @@ export default function PhotoMergePage() {
       setCustom((c) => ({ ...c, [mode]: m.custom ?? undefined }));
       setNoText(m.noText);
       setExtend(m.extend);
+      setHair(m.hair === true); // 이 항목이 생기기 전에 만든 결과에는 없다
       setFlip(m.flip);
       setBox(m.box);
       setBoxTilt(m.boxTilt);
@@ -1189,7 +1223,7 @@ export default function PhotoMergePage() {
     if (shown?.file === msg.file) setShownId(rest[rest.length - 1]?.id ?? null);
   });
 
-  // 갤러리 창의 다시 만들기 — 먼저 받았다고 답하고(확인 창이 뜨면 그동안 답이 늦어진다) 이 창을 앞으로 가져와 채운다
+  // 갤러리 창의 다시 만들기 — 받았다고 답하고 이 창을 앞으로 가져와 채운다
   const onRedoMessage = useEffectEvent((e: MessageEvent<RedoMessage>) => {
     const reply: RedoReply = {
       type: REDO_REPLY,
@@ -1198,7 +1232,7 @@ export default function PhotoMergePage() {
     (e.source as Window | null)?.postMessage(reply, e.origin);
     if (running) return;
     window.focus();
-    window.setTimeout(() => redo(e.data.item), 0);
+    redo(e.data.item);
   });
 
   useEffect(() => {
@@ -1216,17 +1250,13 @@ export default function PhotoMergePage() {
 
   /**
    * 갤러리에서 고른 결과를 다시 만든다 — 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면에 되살리고,
-   * 지시 편집으로 만든 결과는 그 항목을 sessionStorage 에 담아 지시 편집 화면으로 옮겨 간다. 올려 둔 사진이 있으면
-   * 먼저 묻는다.
+   * 지시 편집으로 만든 결과는 그 항목을 sessionStorage 에 담아 지시 편집 화면으로 옮겨 간다. 올려 둔 사진이 있어도
+   * 묻지 않는다(갤러리 창이 앞에 있는 동안에는 브라우저가 이 창의 확인 창을 띄우지 않고 거절로 처리한다).
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
    */
   function redo(item: StoredResult) {
-    const here = Boolean(item.merge || item.source2);
-    const ask = here
-      ? "지금 올려 둔 사진과 설정을 이 결과를 만들 때의 것으로 바꿀까요?"
-      : "지시 편집 화면으로 옮겨 갑니다. 이 화면에 올려 둔 사진과 만든 결과 목록은 사라집니다. 옮겨 갈까요?";
-    if (running || ((bgFile || tgFile) && !window.confirm(ask))) return;
-    if (here) restore(item as Redo, models ?? [], loraFiles);
+    if (running) return;
+    if (item.merge || item.source2) restore(item as Redo, models ?? [], loraFiles);
     else {
       window.sessionStorage.setItem(EDIT_REDO_KEY, JSON.stringify(item));
       router.push("/studio/edit");
@@ -1466,6 +1496,7 @@ export default function PhotoMergePage() {
         custom: custom[mode] ?? null,
         noText,
         extend,
+        hair,
         flip,
         box,
         boxTilt,
@@ -1689,6 +1720,16 @@ export default function PhotoMergePage() {
                 끊긴 곳 이어 그리기
               </label>
             )}
+            <label title={MATCH_HAIR} className="flex cursor-pointer items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={hair}
+                onChange={(e) => setHair(e.target.checked)}
+                disabled={running}
+                className="accent-primary"
+              />
+              머리 모양 맞추기
+            </label>
             <p className="text-xs text-muted-foreground">
               모두 비워도 됩니다. 영어로 적으면 가장 잘 따릅니다.
             </p>
@@ -1843,12 +1884,13 @@ export default function PhotoMergePage() {
                         {!erasing && boxHandles(false)}
                       </div>
                     )}
-                    {mode === "paste" && cut && cutRect && (
+                    {mode === "paste" && cut && cutRect && !erasing && (
                       // 오려 낸 그림 — 안쪽을 끌어 옮기고, 모서리 손잡이를 끌거나 휠을 굴려 크기를 바꾸고,
-                      // 위쪽 손잡이를 끌어 기울인다
+                      // 위쪽 손잡이를 끌어 기울인다. 지우개를 켠 동안에는 그리지 않는다(그림 밑의 배경을 지울 수 있게 —
+                      // 자리·크기·기울기는 그대로라 끄면 제자리에 다시 보인다)
                       <div
                         data-cut
-                        className={`absolute cursor-move outline-1 outline-dashed outline-primary ${erasing ? "pointer-events-none" : ""}`}
+                        className="absolute cursor-move outline-1 outline-dashed outline-primary"
                         style={{
                           left: `${cutRect.left * 100}%`,
                           top: `${cutRect.top * 100}%`,
@@ -1873,17 +1915,14 @@ export default function PhotoMergePage() {
                               : undefined,
                           }}
                         />
-                        {!erasing &&
-                          HANDLES.map((h) => (
-                            <span
-                              key={h.corner}
-                              data-handle
-                              className={`${HANDLE} ${h.at} ${CURSORS[h.diag]}`}
-                            />
-                          ))}
-                        {!erasing && (
-                          <span data-rotate title="끌어서 기울입니다" className={TURN_HANDLE} />
-                        )}
+                        {HANDLES.map((h) => (
+                          <span
+                            key={h.corner}
+                            data-handle
+                            className={`${HANDLE} ${h.at} ${CURSORS[h.diag]}`}
+                          />
+                        ))}
+                        <span data-rotate title="끌어서 기울입니다" className={TURN_HANDLE} />
                       </div>
                     )}
                     {erasing && hover && (
@@ -1990,7 +2029,7 @@ export default function PhotoMergePage() {
                     <span className="shrink-0">크기</span>
                     <input
                       type="range"
-                      min={0.1}
+                      min={SIZE_MIN}
                       max={1}
                       step={0.01}
                       value={size}

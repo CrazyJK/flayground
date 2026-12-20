@@ -22,6 +22,7 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
   GET  /edit/results  -> {results: [{file, created, favorite, model?, label?, change?, keep?, seed?, options?, lora?,
                  loras?, source?, source_name?, source2?, source2_name?, merge?, width?, height?, seconds?}]}
                  — 저장한 결과 전부(최근 것부터)
+  GET  /edit/similar  -> {groups: [[file, ...], ...]} — 거의 같은 그림끼리 묶은 결과(두 장 이상인 묶음만)
   GET  /edit/results/{name}  -> 결과 PNG 파일
   GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
   PUT  /edit/results/{name}/favorite  (json: {on}) -> {favorite} — favorite 폴더로 옮기기·되돌리기
@@ -71,6 +72,7 @@ from packages.photo.edit import (
     save_loras,
     save_prompts,
     set_favorite,
+    similar_groups,
     source_path,
     stop_engine,
 )
@@ -241,6 +243,12 @@ def put_edit_loras(request: Request, model: str, body: Loras) -> dict[str, Any]:
 def edit_results() -> dict[str, Any]:
     """저장 폴더의 편집 결과 전부(최근 것부터) — 결과마다 파일 이름·만든 때·favorite 여부와, 있으면 만든 정보."""
     return {"results": list_results()}
+
+
+@router.get("/edit/similar")
+def edit_similar() -> dict[str, list[list[str]]]:
+    """거의 같은 그림끼리 묶은 편집 결과 파일 이름 목록 — 지각 해시(dHash)로 비교한다. 두 장 이상인 묶음만."""
+    return {"groups": similar_groups()}
 
 
 @router.get("/edit/results/{name}")

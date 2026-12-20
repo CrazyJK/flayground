@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from packages.photo.edit import (
     save_result,
     save_source,
     set_favorite,
+    similar_groups,
     source_path,
     stop_engine,
     tunables,
@@ -325,6 +327,43 @@ def save_folder(tmp_path, monkeypatch):
     return tmp_path
 
 
+def _pattern(path: Path, shift: int = 0, flip: bool = False) -> None:
+    """가로 줄무늬 그림을 저장한다 — shift 는 밝기만 조금 올리고, flip 은 무늬를 뒤집는다."""
+    im = Image.new("L", (64, 64))
+    for y in range(64):
+        for x in range(64):
+            v = (x * 4 + y * 2) % 256
+            im.putpixel((x, y), (255 - v if flip else v) // 2 + shift)
+    im.save(path)
+
+
+def test_similar_groups_and_hash_cache(save_folder, monkeypatch) -> None:
+    """거의 같은 그림만 묶고(favorite 포함, 깨진 파일은 건너뜀), 해시는 캐시해 다시 계산하지 않는다."""
+    (save_folder / "favorite").mkdir()
+    _pattern(save_folder / "a.png")
+    _pattern(save_folder / "b.png", shift=3)
+    _pattern(save_folder / "other.png", flip=True)
+    _pattern(save_folder / "favorite" / "c.png", shift=5)
+    (save_folder / "broken.png").write_bytes(b"x")
+
+    assert similar_groups() == [["a.png", "b.png", "c.png"]]
+    cache = json.loads((save_folder / "hashes.json").read_text(encoding="utf-8"))
+    assert sorted(cache) == ["a.png", "b.png", "c.png", "other.png"]
+
+    def fail(path):
+        if path.name == "broken.png":  # 캐시에 없는 깨진 파일은 매번 다시 열어 본다
+            raise OSError
+        raise AssertionError("캐시가 있는데 다시 계산했다")
+
+    monkeypatch.setattr("packages.photo.edit._dhash", fail)
+    assert similar_groups() == [["a.png", "b.png", "c.png"]]
+
+    (save_folder / "b.png").unlink()
+    assert similar_groups() == [["a.png", "c.png"]]
+    cache = json.loads((save_folder / "hashes.json").read_text(encoding="utf-8"))
+    assert "b.png" not in cache
+
+
 def test_save_result_names_by_source_and_seed(save_folder) -> None:
     """저장 폴더에 원본이름_s시드.png 로 저장하고, 이름이 겹쳐도 덮어쓰지 않는다."""
     first = save_result(b"one", "trip/photo 1.webp", 42, {})
@@ -427,11 +466,16 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
     info = save_folder / "info" / f"{Path(first).stem}.json"
     assert info.is_file() and [p.name for p in save_folder.glob("*.*")] == [first]
     second = save_result(b"2", "b.jpg", 2, {"model": "qwen", "source": source})
-    (save_folder / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과
+    (save_folder / "plain.png").write_bytes(b"3")  # 만든 정보가 없는 결과(그림으로 읽히지 않는다)
+    Image.new("RGB", (3, 2)).save(save_folder / "real.png")  # 만든 정보가 없는 그림
     listed = {r["file"]: r for r in list_results()}
-    assert set(listed) == {first, second, "plain.png"}
+    assert set(listed) == {first, second, "plain.png", "real.png"}
     assert listed[first]["model"] == "klein9" and listed[first]["source"] == source
-    assert set(listed["plain.png"]) == {"file", "created", "favorite"}
+    assert listed["plain.png"]["bytes"] == 1
+    assert set(listed["plain.png"]) == {"file", "created", "favorite", "bytes"}
+    # 만든 정보가 없어도 크기는 그림에서 읽는다
+    assert (listed["real.png"]["width"], listed["real.png"]["height"]) == (3, 2)
+    (save_folder / "real.png").unlink()
 
     # 둘째 사진으로만 쓰인 원본도 그 결과를 지울 때 함께 지운다
     person = save_source(b"person", "png")

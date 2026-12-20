@@ -109,8 +109,8 @@
   주면 만든 정보의 `merge` 에 상태를 해석 없이 그대로 적고, 사진은 `sources/` 에 두어 `bg`·`target`·`cut`(파일 이름)과 `bg_name`·`target_name`(올린 파일 이름)을
   함께 적는다(받은 상태에 같은 이름의 키가 있으면 서버 값이 이기고, 사진이 없는 키는 뺀다). 사진이 그림이 아니면 편집을 시작하지 않고 `error` 다.
   갤러리에서 합성 결과를 합성 화면으로 되살리는 데 쓴다.
-  `GET /api/photo/edit/results` → `{results: [{file, created, favorite, …만든 정보}]}` 는 저장 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
-  없는 PNG 는 `file`·`created`·`favorite` 만), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
+  `GET /api/photo/edit/results` → `{results: [{file, created, favorite, bytes, …만든 정보}]}` 는 저장 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
+  없는 PNG 는 `file`·`created`·`favorite`·`bytes` 와 그림에서 읽은 `width`·`height` 만), `GET /api/photo/edit/similar` → `{groups: [[file, …], …]}` 는 지각 해시(dHash 256비트, AI 모델 없음)의 해밍 거리가 51(20%) 이하인 결과끼리 묶은 두 장 이상의 묶음만 준다(해시는 `save_dir` 의 `hashes.json` 에 캐시), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
   원본 사진을 준다. `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
   `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 저장 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본(`source`·`source2`·`merge` 의 `bg`·`target`·`cut`)을
   쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·

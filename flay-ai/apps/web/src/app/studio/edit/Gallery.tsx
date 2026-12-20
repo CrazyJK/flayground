@@ -1,6 +1,6 @@
 "use client";
 
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type GalleryMessage,
   GALLERY_CHANNEL,
@@ -31,11 +31,13 @@ const ICON = {
   strokeLinejoin: "round",
   "aria-hidden": true,
 } as const;
+// 도구 막대의 입력 칸·select — 동그란 버튼(ROUND_BUTTON)·보기 방식 칸과 높이(h-9)·모양을 맞춘다
 const FIELD =
-  "rounded-full border border-border bg-card px-3 py-1.5 text-sm outline-none focus:border-primary";
+  "h-9 rounded-full border border-border bg-card px-3 text-sm outline-none focus:border-primary";
+const STAR = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"; // 별 아이콘의 경로(24 viewBox)
 export const WHEEL_GAP_MS = 200; // 휠로 그림을 넘긴 뒤 다음 넘김까지 기다리는 시간 — 한 번 굴림에 여러 장 넘어가지 않게
 const REPLY_WAIT_MS = 500; // 다시 만들기를 보낸 뒤 연 화면의 답을 기다리는 시간 — 넘으면 연 화면이 없다고 본다
-const VIEW_KEY = "flayai-gallery-view"; // 보기 설정(정렬·보기 방식·그림 크기)을 기억하는 localStorage 키
+const VIEW_KEY = "flayai-gallery-view"; // 보기 설정(정렬·보기 방식·그림 크기·묶기)을 기억하는 localStorage 키
 const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
 const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
 const SIZE_MIN = 120; // 격자 칸의 최소 너비(px) 슬라이더 범위
@@ -48,20 +50,31 @@ const ORIGIN_TEXT: Record<Origin, string> = { edit: "지시 편집", merge: "사
 type SortKey = "created" | "name" | "model";
 /** 결과를 만든 화면 */
 type Origin = "edit" | "merge";
-/** 기억하는 보기 설정 — sort·desc 는 정렬 열과 방향(true = 내림), view 는 격자/목록, size 는 격자 칸의 최소 너비(px) */
-type ViewPrefs = { sort: SortKey; desc: boolean; view: "grid" | "list"; size: number };
+/**
+ * 기억하는 보기 설정 — sort·desc 는 정렬 열과 방향(true = 내림), view 는 격자/목록, size 는 격자 칸의 최소 너비(px),
+ * group 은 격자에서 묶는 방식(빈 값 = 묶지 않음, source = 같은 원본끼리, similar = 비슷한 그림끼리)
+ */
+type ViewPrefs = {
+  sort: SortKey;
+  desc: boolean;
+  view: "grid" | "list";
+  size: number;
+  group: "" | "source" | "similar";
+};
 
-const DEFAULT_PREFS: ViewPrefs = { sort: "created", desc: true, view: "grid", size: 150 };
+const DEFAULT_PREFS: ViewPrefs = { sort: "created", desc: true, view: "grid", size: 150, group: "" };
 
 /**
  * 서버 저장 폴더의 결과 하나 — file·created·favorite(favorite 폴더에 있는지)는 늘 있고, 나머지(만든 정보)는 정보 파일이 있는 결과에만 있다.
  * options 는 만들 때 쓴 값(값 이름 -> 값), source 는 서버가 보관한 원본 사진의 이름, source_name 은 올린 파일 이름.
- * source2·source2_name 은 둘째 그림, merge 는 사진 합성 화면의 상태와 원본 이름 — 둘 중 하나라도 있으면 사진 합성으로 만든 결과다
+ * source2·source2_name 은 둘째 그림, merge 는 사진 합성 화면의 상태와 원본 이름 — 둘 중 하나라도 있으면 사진 합성으로 만든 결과다.
+ * bytes 는 결과 파일의 크기, width·height 는 만든 정보가 없어도 서버가 그림에서 읽어 준다
  */
 export type StoredResult = {
   file: string;
   created: string;
   favorite: boolean;
+  bytes: number;
   model?: string;
   label?: string;
   change?: string;
@@ -108,15 +121,232 @@ const clampPan = (v: number, z: number, size: number) => {
   return Math.max(-lim, Math.min(lim, v));
 };
 
+/** 자세히 보기가 받는 것 — order 는 보이는 목록에서의 순번("4/20", 필터에서 빠진 결과는 빈 값), notice 는 오류·진행 표시 */
+type DetailProps = {
+  item: StoredResult;
+  order: string;
+  notice: string;
+  failed: boolean;
+  infoOpen: boolean;
+  onInfo: () => void;
+  onRedo: () => void;
+  onFavorite: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+};
+
+/**
+ * 자세히 보기 — 목록 위를 덮는 층으로 결과 한 장이 창을 가득 쓴다. 그림 위의 휠은 포인터 자리를 기준으로 확대·축소하고
+ * 확대한 뒤에는 끌어서 옮긴다. 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다
+ * (겹친 것들은 그림 위에서도 읽히게 bg-card). 확대 상태를 여기에 두어, 확대하거나 끄는 동안 밑의 목록은 다시 그리지 않는다.
+ * @param props 보는 결과·순번·알림과 버튼이 부를 동작(DetailProps)
+ * @returns 창을 덮는 바탕과 그림 칸
+ */
+function Detail({
+  item,
+  order,
+  notice,
+  failed,
+  infoOpen,
+  onInfo,
+  onRedo,
+  onFavorite,
+  onRemove,
+  onClose,
+}: DetailProps) {
+  // 확대 — z 는 배율, x·y 는 옮긴 거리(px). 어느 결과에 한 확대인지 함께 두어 다른 결과로 넘기면 풀린다
+  const [zoomed, setZoomed] = useState({ file: "", z: 1, x: 0, y: 0 });
+  const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null); // 확대한 그림을 끄는 중
+  const zoom = zoomed.file === item.file ? zoomed : { z: 1, x: 0, y: 0 };
+  // 아이콘 버튼 이름 — 툴팁과 aria-label 이 함께 쓴다
+  const redoText =
+    item.merge || item.source2 ? "사진 합성에서 다시 만들기" : "이 설정으로 다시 만들기";
+  const favoriteText = item.favorite ? "favorite 에서 빼기" : "favorite 로 이동";
+
+  return (
+    <>
+      <div className="absolute inset-0 z-20 bg-background" />
+      <div
+        onWheel={(e) => {
+          // 포인터 아래의 그림 자리가 확대한 뒤에도 포인터 아래에 오게 옮긴 거리를 다시 잡는다(칸 가운데가 원점)
+          const r = e.currentTarget.getBoundingClientRect();
+          const [mx, my] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
+          const z = Math.min(ZOOM_MAX, Math.max(1, zoom.z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
+          const k = z / zoom.z;
+          setZoomed({
+            file: item.file,
+            z,
+            x: clampPan(mx - (mx - zoom.x) * k, z, r.width),
+            y: clampPan(my - (my - zoom.y) * k, z, r.height),
+          });
+        }}
+        onPointerDown={(e) => {
+          // 확대한 그림만 끈다 — 겹친 버튼·정보 위에서는 시작하지 않는다
+          if (zoom.z === 1 || e.button !== 0 || !(e.target instanceof HTMLImageElement)) return;
+          panFrom.current = { px: e.clientX, py: e.clientY, x: zoom.x, y: zoom.y };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const from = panFrom.current;
+          if (!from) return;
+          const r = e.currentTarget.getBoundingClientRect();
+          setZoomed({
+            ...zoom,
+            file: item.file,
+            x: clampPan(from.x + e.clientX - from.px, zoom.z, r.width),
+            y: clampPan(from.y + e.clientY - from.py, zoom.z, r.height),
+          });
+        }}
+        onPointerUp={() => (panFrom.current = null)}
+        onPointerCancel={() => (panFrom.current = null)}
+        className="group absolute inset-2 z-20 flex touch-none select-none items-center justify-center overflow-hidden rounded-[18px] border border-border bg-muted"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={resultUrl(item.file)}
+          alt="편집 결과"
+          draggable={false}
+          style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
+          className={`max-h-full max-w-full rounded-[18px] object-contain ${zoom.z > 1 ? "cursor-grab" : ""}`}
+        />
+        {order && (
+          <p className="absolute right-3 top-3 rounded-lg border border-border bg-card px-2 py-1 text-xs tabular-nums text-muted-foreground">
+            {order}
+          </p>
+        )}
+        {notice && (
+          <p
+            className={`absolute left-3 top-3 max-w-[60%] rounded-lg border border-border bg-card px-3 py-1.5 text-xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
+          >
+            {notice}
+          </p>
+        )}
+        {infoOpen && (
+          <div
+            onWheel={(e) => e.stopPropagation()}
+            className="absolute bottom-14 right-3 max-h-[60%] w-[min(40rem,calc(100%-1.5rem))] space-y-1 overflow-y-auto rounded-[18px] border border-border bg-card p-4 text-xs text-muted-foreground"
+          >
+            <p className="break-all tabular-nums">
+              {/* 필터에서 빠진 결과(보는 중에 favorite 에서 뺀 것)는 순번 없이 보인다 */}
+              {order && `${order} · `}
+              {item.file} ·{" "}
+              {item.created.replace("T", " ")}
+              {item.model &&
+                ` · ${item.label} · ${item.width}×${item.height}px · ${item.seconds}초`}
+            </p>
+            {item.model ? (
+              <>
+                <p className="break-all tabular-nums">
+                  {[
+                    ...Object.entries(item.options ?? {}).map(
+                      ([name, value]) => `${PARAM_TEXT[name]?.label ?? name} ${value}`
+                    ),
+                    `시드 ${item.seed}`,
+                    ...(item.lora ? [`기본 LoRA ${item.lora.replace(/\.safetensors$/, "")}`] : []),
+                    ...(item.loras ?? []).map(
+                      (l) => `LoRA ${l.name.replace(/\.safetensors$/, "")} ${l.strength}`
+                    ),
+                  ].join(" · ")}
+                </p>
+                <p className="whitespace-pre-wrap break-words">
+                  <span className="text-foreground">바꿀 것</span> {item.change}
+                </p>
+                {item.keep && (
+                  <p className="whitespace-pre-wrap break-words">
+                    <span className="text-foreground">지킬 것</span> {item.keep}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p>만든 정보가 없는 결과입니다. 이 결과의 설정으로는 다시 만들 수 없습니다.</p>
+            )}
+          </div>
+        )}
+        <div className="absolute bottom-3 right-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2">
+          <button
+            onClick={() => onRedo()}
+            disabled={!item.model || !item.source}
+            aria-label={redoText}
+            title={`${redoText} — ${
+              item.merge || item.source2
+                ? "배경·대상 사진과 합성 화면의 설정·모델·LoRA 를 사진 합성 화면에 채웁니다"
+                : "원본 사진·모델·값·시드·LoRA·지시문을 지시 편집 화면에 채웁니다"
+            }`}
+            className={`${ROUND_BUTTON} border-border text-primary disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-40`}
+          >
+            <svg {...ICON} strokeWidth={2.75}>
+              <path d="M23 4v6h-6" />
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+          </button>
+          <button
+            onClick={() => onFavorite()}
+            aria-label={favoriteText}
+            title={`${favoriteText} — ${
+              item.favorite
+                ? "파일을 저장 폴더로 되돌립니다"
+                : "파일을 저장 폴더 아래 favorite 폴더로 옮깁니다"
+            }`}
+            className={`${ROUND_BUTTON} border-border text-warning`}
+          >
+            <svg {...ICON} fill={item.favorite ? "currentColor" : "none"}>
+              <path d={STAR} />
+            </svg>
+          </button>
+          <button
+            onClick={() => onRemove()}
+            aria-label="지우기"
+            title="지우기 — 저장된 파일도 지웁니다"
+            className={`${ROUND_BUTTON} border-border text-destructive`}
+          >
+            <svg {...ICON}>
+              <path d="M3 6h18" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+              <path d="M10 11v6M14 11v6" />
+            </svg>
+          </button>
+          <button
+            onClick={() => onClose()}
+            aria-label="목록으로"
+            title="목록으로 (Esc)"
+            className={`${ROUND_BUTTON} border-border`}
+          >
+            <svg {...ICON}>
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+            </svg>
+          </button>
+          <button
+            onClick={() => onInfo()}
+            aria-pressed={infoOpen}
+            aria-label="만든 정보"
+            title="만든 정보를 보이거나 가립니다"
+            className={`${ROUND_BUTTON} ${infoOpen ? "border-primary text-primary" : "border-border"}`}
+          >
+            <svg {...ICON}>
+              <path d="M12 5v9M12 18.5v.01" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 /**
  * 갤러리 — 서버 저장 폴더에 있는 편집 결과를 전부 보여 준다(팝업 창 /studio/gallery 를 가득 채운다).
  * 위의 도구 막대에서 이름 검색·모델·만든 화면·favorite 필터(모두 겹쳐 적용), 정렬(만든 때·이름·모델, 오름/내림),
- * 보기 방식(격자·목록 표), 격자 그림 크기를 고른다. 정렬·보기 방식·그림 크기는 브라우저가 기억한다.
+ * 보기 방식(격자·목록 표), 격자 그림 크기, 격자의 묶기(같은 원본끼리 · 비슷한 그림끼리)를 고른다. 정렬·보기 방식·그림 크기·
+ * 묶기는 브라우저가 기억한다.
+ * 묶으면 격자에서 두 장 이상인 묶음은 대표 한 장 + 장수의 칸 하나로 보이고(선택 대상이 아니다), 누르면 그 묶음의 그림만
+ * 펼쳐 보며 도구 막대 맨 앞의 ← 버튼(또는 Esc)으로 펼치기 전의 스크롤 자리로 돌아간다. 비슷한 그림 묶음은 서버(GET /similar)가 정한다.
  * 여러 건 선택 — Ctrl(⌘)+클릭 = 토글, Shift+클릭 = 마지막으로 토글한 건부터 범위, 체크박스, Ctrl(⌘)+A = 보이는 것 전체,
  * Delete = 선택한 것 지우기 — 하면 선택 막대에서 한꺼번에 지우거나 favorite 로 옮긴다(한 건씩 차례로 요청). 선택은 보이는
  * 목록 기준이라 필터로 가려지거나 지워진 건은 빠진다.
  * 다른 창(지시 편집·사진 합성·다른 갤러리)이 GALLERY_CHANNEL 로 알린 결과의 생성·지우기·favorite 이동을 바로 반영한다.
- * 그림을 누르면 그 결과만 창 가득 크게 보이고(제목·필터 줄은 가린다), 오른쪽 아래에 동그란 SVG 아이콘 버튼(다시 만들기(강조색
+ * 그림을 누르면 그 결과만 목록 위를 덮어 창 가득 크게 보이고(Detail), 오른쪽 아래에 동그란 SVG 아이콘 버튼(다시 만들기(강조색
  * 화살표) · favorite 로 이동(주황색 별 — 옮긴 것은 채운 별) · 지우기(붉은색 휴지통) · 목록으로 · 만든 정보(!) — 이름은
  * 툴팁, 원 테두리는 모두 같은 색)이 늘 떠 있으며, ! 를 누르면 만든 정보(모델·쓴
  * 값·시드·LoRA·지시문)가 그림 위에 겹쳐 보이며(원본 사진은 보이지 않는다),
@@ -128,7 +358,7 @@ const clampPan = (v: number, z: number, size: number) => {
  * 화면에(사진 합성으로 만든 결과는 사진 합성 화면에) 채운다. 답이 없으면 연 화면이 없다고 알린다.
  * "지우기"는 저장된 파일을 지운다.
  * 만든 정보가 없는 결과(정보를 적기 전에 만든 파일)는 그림만 보고 지울 수 있다.
- * Esc 는 자세히 보기에서 목록으로, 목록에서는 선택 해제(창은 닫지 않는다).
+ * Esc 는 자세히 보기에서 목록으로, 목록에서는 선택 해제, 선택이 없으면 펼친 묶음 닫기(창은 닫지 않는다).
  */
 export default function Gallery() {
   const [items, setItems] = useState<StoredResult[] | null>(null);
@@ -143,19 +373,21 @@ export default function Gallery() {
   const [busy, setBusy] = useState(""); // 한꺼번에 처리하는 중의 진행 표시(빈 값 = 쉬는 중)
   const [error, setError] = useState("");
   const [infoOpen, setInfoOpen] = useState(false); // 자세히 보기에서 만든 정보를 펴 두었는지
-  // 자세히 보기의 확대 — z 는 배율, x·y 는 옮긴 거리(px). 어느 결과에 한 확대인지 함께 두어 다른 결과로 넘기면 풀린다
-  const [zoomed, setZoomed] = useState({ file: "", z: 1, x: 0, y: 0 });
+  // 펼쳐 보는 묶음 — 펼칠 때 든 그림들의 파일 이름. 비슷한 그림 묶음의 키(순번)는 다시 받으면 바뀌므로 그림으로 기억한다
+  const [openGroup, setOpenGroup] = useState<string[] | null>(null);
+  const [similar, setSimilar] = useState<string[][] | null>(null); // 서버가 준 비슷한 그림 묶음(파일 이름)
 
-  const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null); // 확대한 그림을 끄는 중
   const replied = useRef(false); // 마지막으로 보낸 다시 만들기에 연 화면이 답했는지
   const anchor = useRef<string | null>(null); // Shift 범위 선택의 시작 — 마지막으로 토글한 결과의 파일 이름
+  const listRef = useRef<HTMLDivElement>(null); // 목록 스크롤 칸
+  const savedTop = useRef(0); // 묶음을 펼칠 때의 목록 스크롤 자리 — 닫으면 되돌린다
 
-  // 보이는 목록 — 필터(favorite·이름·모델·만든 화면)를 모두 거친 뒤 정렬한다. 같은 값끼리는 만든 때 순서
+  // 조건에 맞는 목록 — 필터(favorite·이름·모델·만든 화면)를 모두 거친 뒤 정렬한다. 같은 값끼리는 만든 때 순서
   const needle = query.trim().toLowerCase();
   const dir = prefs.desc ? -1 : 1;
   const sortValue = (r: StoredResult) =>
     prefs.sort === "name" ? r.file : prefs.sort === "model" ? (r.model ?? "") : r.created;
-  const shown = (items ?? [])
+  const matched = (items ?? [])
     .filter(
       (r) =>
         (!onlyFavorite || r.favorite) &&
@@ -169,19 +401,46 @@ export default function Gallery() {
         (sortValue(a).localeCompare(sortValue(b), undefined, { numeric: true }) ||
           a.created.localeCompare(b.created))
     );
+
+  // 묶음 — 격자에서 묶는 방식을 골랐을 때만. 묶음 키별로 matched 순서를 지켜 모은다(Map 순서 = 첫 결과가 나온 순서)
+  const grouping = prefs.view === "grid" && prefs.group !== "";
+  const simKey = new Map((similar ?? []).flatMap((g, i) => g.map((f) => [f, `sim:${i}`] as const)));
+  /**
+   * 결과가 속한 묶음의 키 — 어느 묶음에도 없으면 자기 파일 이름(한 장짜리).
+   * @param r 결과
+   * @returns 원본 방식은 사진 합성의 배경 원본 · 원본 사진 이름, 비슷한 그림 방식은 서버 묶음의 순번(sim:i)
+   */
+  const keyOf = (r: StoredResult) => {
+    if (prefs.group === "similar") return simKey.get(r.file) ?? r.file;
+    const bg = r.merge?.bg;
+    return typeof bg === "string" ? bg : (r.source ?? r.file);
+  };
+  const groups = new Map<string, StoredResult[]>();
+  if (grouping)
+    for (const r of matched) {
+      const g = groups.get(keyOf(r));
+      if (g) g.push(r);
+      else groups.set(keyOf(r), [r]);
+    }
+  const collapsed = grouping && openGroup === null; // 묶음 목록(접힌 상태)을 보는 중
+  // 펼친 묶음의 지금 그림들 — 펼칠 때 든 그림 중 아직 조건에 맞는 첫 그림이 속한 묶음(없으면 빈 목록)
+  const openAt = openGroup ? matched.find((r) => openGroup.includes(r.file)) : undefined;
+  const openMembers = (openAt && groups.get(keyOf(openAt))) ?? [];
+  // 보이는 목록 — 낱장으로 보이는 칸(선택·자세히 보기·순번의 기준). 접힌 묶음 목록에서는 한 장짜리 묶음만
+  const shown = !grouping
+    ? matched
+    : openGroup !== null
+      ? openMembers
+      : matched.filter((r) => groups.get(keyOf(r))?.length === 1);
+  const openFirst = openMembers[0] as StoredResult | undefined; // 펼친 묶음의 대표
   const models = [...new Set((items ?? []).map((r) => r.model ?? NO_MODEL))].sort(); // 모델 필터의 항목
   const open = items?.find((r) => r.file === openFile) ?? null;
-  const picked = shown.filter((r) => selected.has(r.file)); // 선택한 결과(보이는 순서)
+  // 고를 수 있는 결과 — 접힌 묶음 목록에서는 묶음 칸의 체크박스가 그 묶음의 그림 전체를 고르므로 조건에 맞는 것 전부
+  const selectable = collapsed ? matched : shown;
+  const picked = selectable.filter((r) => selected.has(r.file)); // 선택한 결과(보이는 순서)
 
   // 선택은 보이는 목록 기준 — 필터로 가려지거나 지워진 건은 선택에서 뺀다(렌더 중 조정, 맞춰지면 멈춘다)
   if (items && picked.length !== selected.size) setSelected(new Set(picked.map((r) => r.file)));
-
-  // 자세히 보기의 아이콘 버튼 이름 — 툴팁과 aria-label 이 함께 쓴다
-  const redoText =
-    open?.merge || open?.source2 ? "사진 합성에서 다시 만들기" : "이 설정으로 다시 만들기";
-  const favoriteText = open?.favorite ? "favorite 에서 빼기" : "favorite 로 이동";
-  // 지금 보는 결과의 확대 — 다른 결과에 한 확대는 풀린 것으로 본다
-  const zoom = zoomed.file === openFile ? zoomed : { z: 1, x: 0, y: 0 };
 
   /**
    * 자세히 보는 결과를 보이는 목록에서 앞뒤로 옮긴다 — 끝에서는 그대로 둔다.
@@ -193,11 +452,23 @@ export default function Gallery() {
   }
 
   /**
-   * 보기 설정을 바꾸고 브라우저에 기억한다.
+   * 자세히 보기를 닫고 목록으로 돌아간다 — 마지막으로 본 결과가 목록에서 보이게 스크롤한다(이미 보이면 그대로 둔다).
+   */
+  function closeDetail() {
+    if (!openFile) return;
+    document
+      .querySelector(`[data-file="${CSS.escape(openFile)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+    setOpenFile(null);
+  }
+
+  /**
+   * 보기 설정을 바꾸고 브라우저에 기억한다 — 보기 방식이나 묶는 방식을 바꾸면 펼친 묶음을 닫는다.
    * @param patch 바꿀 설정
    */
   function changePrefs(patch: Partial<ViewPrefs>) {
     const next = { ...prefs, ...patch };
+    if ("view" in patch || "group" in patch) setOpenGroup(null);
     setPrefs(next);
     window.localStorage.setItem(VIEW_KEY, JSON.stringify(next));
   }
@@ -289,6 +560,33 @@ export default function Gallery() {
     };
   }, []);
 
+  // 비슷한 그림 묶음 — 그 방식을 골랐을 때 받고, 결과 장수가 바뀌면(새 결과·지우기) 다시 받는다. 받기 전·실패는 모두 한 장짜리
+  const similarOn = prefs.group === "similar";
+  const count = items?.length ?? 0;
+  useEffect(() => {
+    if (!similarOn) return;
+    let alive = true;
+    fetch(`${API_BASE}/api/photo/edit/similar`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .then((j: { groups: string[][] }) => alive && setSimilar(j.groups))
+      .catch(() => {
+        if (!alive) return;
+        setSimilar(null);
+        setError("비슷한 그림 묶음을 가져오지 못했습니다(API 서버 확인)");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [similarOn, count]);
+
+  // 묶음을 펼치면 맨 위에서 시작하고, 닫으면 펼칠 때의 스크롤 자리로 되돌린다(그리기 전에 — 맨 위로 튀지 않게)
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = openGroup === null ? savedTop.current : 0;
+  }, [openGroup]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // 글을 적는 칸(검색 칸·select)에서는 Ctrl+A·Delete 를 브라우저에 맡긴다
@@ -299,11 +597,12 @@ export default function Gallery() {
         (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "range");
       if (e.key === "Escape") {
         if (typing && t instanceof HTMLInputElement && t.value) return; // 검색 칸의 글은 브라우저가 지운다
-        if (openFile) setOpenFile(null);
+        if (openFile) closeDetail();
         else if (picked.length > 0) setSelected(new Set());
+        else if (openGroup !== null) setOpenGroup(null);
       } else if (!openFile && !typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
-        setSelected(new Set(shown.map((r) => r.file)));
+        setSelected(new Set(selectable.map((r) => r.file)));
       } else if (!openFile && !typing && e.key === "Delete" && picked.length > 0) {
         e.preventDefault();
         void removeMany();
@@ -321,13 +620,13 @@ export default function Gallery() {
 
   /**
    * 결과 하나를 지운다 — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다). 자세히 보던 결과면 목록으로 돌아가지 않고
-   * 보이는 목록의 다음 결과(마지막이었으면 이전 결과, 남은 것이 없으면 목록)를 보여 준다.
+   * 보이는 목록의 이전 결과(처음이었으면 다음 결과, 남은 것이 없으면 목록)를 보여 준다.
    * @param r 지울 결과
    */
   async function remove(r: StoredResult) {
     if (!window.confirm(`${r.file} 을(를) 지울까요? 저장된 파일도 지웁니다.`)) return;
     const at = shown.findIndex((x) => x.file === r.file);
-    const next = shown[at + 1] ?? shown[at - 1];
+    const next = shown[at - 1] ?? shown[at + 1];
     try {
       await deleteResult(r.file);
     } catch (e) {
@@ -457,114 +756,171 @@ export default function Gallery() {
   return (
     <main
       aria-label="갤러리"
-      className={`flex min-h-0 flex-1 flex-col gap-4 ${open ? "p-2" : "p-5"}`}
+      className="relative flex min-h-0 flex-1 flex-col gap-4 p-5"
     >
-      {/* 도구 막대 — 목록만 스크롤되므로 늘 위에 붙어 있다. 자세히 보기에서는 그림이 창을 다 쓰게 가린다 */}
-      <div className={`flex flex-wrap items-center gap-3 ${open ? "hidden" : ""}`}>
+      {/* 도구 막대 — 목록만 스크롤되므로 늘 위에 붙어 있다 */}
+      <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold tracking-tight">갤러리</h1>
         <p className="min-w-0 flex-1 break-all text-xs text-muted-foreground tabular-nums">
-          {items ? `${shown.length}/${items.length}장` : "불러오는 중"} · 저장 폴더: {saveDir}
+          {items
+            ? `${matched.length}/${items.length}장${collapsed ? ` · ${groups.size}묶음` : ""}`
+            : "불러오는 중"}
+          {/* 펼친 묶음 — 그 묶음의 장수는 전체 장수 옆에, 이름은 저장 폴더 옆에 */}
+          {openGroup !== null && ` · 묶음 ${shown.length}장`} · 저장 폴더: {saveDir}
+          {openFirst && (
+            <span className="text-foreground">
+              {" › "}
+              {prefs.group === "source" ? (openFirst.source_name ?? openFirst.file) : openFirst.file}
+            </span>
+          )}
         </p>
         {busy && <p className="text-xs text-muted-foreground tabular-nums">{busy}</p>}
         {error && <p className="text-xs text-destructive">{error}</p>}
       </div>
-      {open ? null : (
-        <div className="-mt-1 flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="이름 검색"
-            aria-label="파일 이름 검색"
-            spellCheck={false}
-            className={`${FIELD} w-48`}
-          />
-          <select
-            value={modelFilter}
-            onChange={(e) => setModelFilter(e.target.value)}
-            aria-label="모델 필터"
-            className={`${FIELD} ${modelFilter ? "border-primary text-primary" : ""}`}
-          >
-            <option value="">모든 모델</option>
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m === NO_MODEL ? "정보 없음" : m}
-              </option>
-            ))}
-          </select>
-          <select
-            value={originFilter}
-            onChange={(e) => setOriginFilter(e.target.value as Origin | "")}
-            aria-label="만든 화면 필터"
-            className={`${FIELD} ${originFilter ? "border-primary text-primary" : ""}`}
-          >
-            <option value="">모든 화면</option>
-            <option value="edit">{ORIGIN_TEXT.edit}</option>
-            <option value="merge">{ORIGIN_TEXT.merge}</option>
-          </select>
+      <div inert={!!open} className="-mt-1 flex flex-wrap items-center gap-2">
+        {/* 펼친 묶음에서 묶음 목록으로 돌아가기 — 스크롤 칸 밖이라 늘 보인다 */}
+        {openGroup !== null && (
           <button
-            onClick={() => setOnlyFavorite(!onlyFavorite)}
-            aria-pressed={onlyFavorite}
-            title="favorite 폴더로 옮긴 결과만 봅니다"
-            className={`${SMALL_BUTTON} ${onlyFavorite ? "border-primary text-primary" : ""}`}
+            onClick={() => setOpenGroup(null)}
+            aria-label="묶음 목록으로"
+            title="묶음 목록으로 (Esc)"
+            className={`${ROUND_BUTTON} border-primary text-primary`}
           >
-            ★ favorite 만
+            <svg {...ICON}>
+              <path d="M19 12H5M12 19l-7-7 7-7" />
+            </svg>
           </button>
-          <select
-            value={prefs.sort}
-            onChange={(e) => sortBy(e.target.value as SortKey)}
-            aria-label="정렬 기준"
-            className={FIELD}
-          >
-            {(Object.keys(SORT_TEXT) as SortKey[]).map((k) => (
-              <option key={k} value={k}>
-                {SORT_TEXT[k]} 순
+        )}
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="이름 검색"
+          aria-label="파일 이름 검색"
+          spellCheck={false}
+          className={`${FIELD} w-44`}
+        />
+        <select
+          value={modelFilter}
+          onChange={(e) => setModelFilter(e.target.value)}
+          aria-label="모델 필터"
+          className={`${FIELD} ${modelFilter ? "border-primary text-primary" : ""}`}
+        >
+          <option value="">모든 모델</option>
+          {models.map((m) => (
+            <option key={m} value={m}>
+              {m === NO_MODEL ? "정보 없음" : m}
+            </option>
+          ))}
+        </select>
+        <select
+          value={originFilter}
+          onChange={(e) => setOriginFilter(e.target.value as Origin | "")}
+          aria-label="만든 화면 필터"
+          className={`${FIELD} ${originFilter ? "border-primary text-primary" : ""}`}
+        >
+          <option value="">모든 화면</option>
+          <option value="edit">{ORIGIN_TEXT.edit}</option>
+          <option value="merge">{ORIGIN_TEXT.merge}</option>
+        </select>
+        {/* 정렬 — 열과 방향을 한 목록에서 고른다. 열마다 처음 방향(만든 때는 내림, 그 밖은 오름)을 먼저 둔다 */}
+        <select
+          value={`${prefs.sort}:${prefs.desc}`}
+          onChange={(e) => {
+            const [sort, desc] = e.target.value.split(":");
+            changePrefs({ sort: sort as SortKey, desc: desc === "true" });
+          }}
+          aria-label="정렬"
+          className={FIELD}
+        >
+          {(Object.keys(SORT_TEXT) as SortKey[]).flatMap((k) =>
+            [k === "created", k !== "created"].map((desc) => (
+              <option key={`${k}:${desc}`} value={`${k}:${desc}`}>
+                {SORT_TEXT[k]} {desc ? "↓ 내림" : "↑ 오름"}
               </option>
-            ))}
-          </select>
-          <button
-            onClick={() => changePrefs({ desc: !prefs.desc })}
-            title="정렬 방향을 뒤집습니다"
-            className={SMALL_BUTTON}
-          >
-            {prefs.desc ? "↓ 내림" : "↑ 오름"}
-          </button>
-          <div role="group" aria-label="보기 방식" className="flex gap-1">
-            {(["grid", "list"] as const).map((v) => (
-              <button
-                key={v}
-                onClick={() => changePrefs({ view: v })}
-                aria-pressed={prefs.view === v}
-                className={`${SMALL_BUTTON} ${prefs.view === v ? "border-primary text-primary" : ""}`}
-              >
-                {v === "grid" ? "격자" : "목록"}
-              </button>
-            ))}
-          </div>
-          {prefs.view === "grid" && (
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              크기
-              <input
-                type="range"
-                min={SIZE_MIN}
-                max={SIZE_MAX}
-                step={10}
-                value={prefs.size}
-                onChange={(e) => changePrefs({ size: Number(e.target.value) })}
-                className="w-28 accent-primary"
-              />
-            </label>
+            ))
           )}
+        </select>
+        {prefs.view === "grid" && (
+          <select
+            value={prefs.group}
+            onChange={(e) => changePrefs({ group: e.target.value as ViewPrefs["group"] })}
+            aria-label="묶기"
+            className={`${FIELD} ${prefs.group ? "border-primary text-primary" : ""}`}
+          >
+            <option value="">묶지 않음</option>
+            <option value="source">같은 원본</option>
+            <option value="similar">비슷한 그림</option>
+          </select>
+        )}
+        {/* favorite 만 보기 — 켜면 채운 별 */}
+        <button
+          onClick={() => setOnlyFavorite(!onlyFavorite)}
+          aria-pressed={onlyFavorite}
+          aria-label="favorite 만 보기"
+          title="favorite 폴더로 옮긴 결과만 봅니다"
+          className={`${ROUND_BUTTON} text-warning ${onlyFavorite ? "border-primary" : "border-border"}`}
+        >
+          <svg {...ICON} fill={onlyFavorite ? "currentColor" : "none"}>
+            <path d={STAR} />
+          </svg>
+        </button>
+        {/* 보기 방식 — 한 알약 안의 두 칸(격자 · 목록), 고른 쪽만 바탕이 깔린다 */}
+        <div
+          role="group"
+          aria-label="보기 방식"
+          className="flex h-9 items-center rounded-full border border-border bg-card p-0.5"
+        >
+          {(["grid", "list"] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => changePrefs({ view: v })}
+              aria-pressed={prefs.view === v}
+              aria-label={v === "grid" ? "격자 보기" : "목록 보기"}
+              title={v === "grid" ? "격자 보기" : "목록 보기"}
+              className={`flex h-full cursor-pointer items-center rounded-full px-2.5 ${prefs.view === v ? "bg-muted text-primary" : "text-muted-foreground"}`}
+            >
+              <svg {...ICON}>
+                {v === "grid" ? (
+                  <>
+                    <rect x="3" y="3" width="7" height="7" />
+                    <rect x="14" y="3" width="7" height="7" />
+                    <rect x="3" y="14" width="7" height="7" />
+                    <rect x="14" y="14" width="7" height="7" />
+                  </>
+                ) : (
+                  <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+                )}
+              </svg>
+            </button>
+          ))}
         </div>
-      )}
+        {prefs.view === "grid" && (
+          <input
+            type="range"
+            min={SIZE_MIN}
+            max={SIZE_MAX}
+            step={10}
+            value={prefs.size}
+            onChange={(e) => changePrefs({ size: Number(e.target.value) })}
+            aria-label="격자 그림 크기"
+            title="격자 그림 크기"
+            className="w-24 accent-primary"
+          />
+        )}
+      </div>
 
-      {/* 선택 막대 — 하나 이상 선택했을 때 */}
-      {!open && picked.length > 0 && (
-        <div className="-mt-1 flex flex-wrap items-center gap-2 rounded-[18px] bg-muted px-4 py-2 text-sm">
+      {/* 선택 막대 — 하나 이상 선택했을 때. 창 아래쪽에 떠 있어 목록을 밀지 않는다(체크박스를 누른 자리가 그대로 남는다).
+          그림 위에서도 읽히게 bg-card */}
+      {picked.length > 0 && (
+        <div
+          inert={!!open}
+          className="absolute bottom-5 left-1/2 z-10 flex w-max max-w-[calc(100%-2.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-[18px] border border-border bg-card px-4 py-2 text-sm"
+        >
           <span className="tabular-nums">{picked.length}개 선택</span>
           <button
-            onClick={() => setSelected(new Set(shown.map((r) => r.file)))}
-            disabled={!!busy || picked.length === shown.length}
+            onClick={() => setSelected(new Set(selectable.map((r) => r.file)))}
+            disabled={!!busy || picked.length === selectable.length}
             className={SMALL_BUTTON}
           >
             전체 선택
@@ -592,181 +948,31 @@ export default function Gallery() {
         </div>
       )}
 
-      {/* 자세히 보기 — 그림이 창을 가득 쓴다. 그림 위의 휠은 포인터 자리를 기준으로 확대·축소하고 확대한 뒤에는 끌어서
-          옮긴다. 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다(겹친 것들은
-          그림 위에서도 읽히게 bg-card) */}
+      {/* 자세히 보기 — 목록은 그대로 두고(스크롤 자리가 남는다) 그 위를 덮는다. 덮인 도구 막대·목록은 inert 로
+          초점과 키가 가지 않는다 */}
       {open && (
-        <div
-          onWheel={(e) => {
-            // 포인터 아래의 그림 자리가 확대한 뒤에도 포인터 아래에 오게 옮긴 거리를 다시 잡는다(칸 가운데가 원점)
-            const r = e.currentTarget.getBoundingClientRect();
-            const [mx, my] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
-            const z = Math.min(ZOOM_MAX, Math.max(1, zoom.z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
-            const k = z / zoom.z;
-            setZoomed({
-              file: open.file,
-              z,
-              x: clampPan(mx - (mx - zoom.x) * k, z, r.width),
-              y: clampPan(my - (my - zoom.y) * k, z, r.height),
-            });
-          }}
-          onPointerDown={(e) => {
-            // 확대한 그림만 끈다 — 겹친 버튼·정보 위에서는 시작하지 않는다
-            if (zoom.z === 1 || e.button !== 0 || !(e.target instanceof HTMLImageElement)) return;
-            panFrom.current = { px: e.clientX, py: e.clientY, x: zoom.x, y: zoom.y };
-            e.currentTarget.setPointerCapture(e.pointerId);
-          }}
-          onPointerMove={(e) => {
-            const from = panFrom.current;
-            if (!from) return;
-            const r = e.currentTarget.getBoundingClientRect();
-            setZoomed({
-              ...zoom,
-              file: open.file,
-              x: clampPan(from.x + e.clientX - from.px, zoom.z, r.width),
-              y: clampPan(from.y + e.clientY - from.py, zoom.z, r.height),
-            });
-          }}
-          onPointerUp={() => (panFrom.current = null)}
-          onPointerCancel={() => (panFrom.current = null)}
-          className="group relative flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden rounded-[18px] border border-border bg-muted"
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={resultUrl(open.file)}
-            alt="편집 결과"
-            draggable={false}
-            style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
-            className={`max-h-full max-w-full rounded-[18px] object-contain ${zoom.z > 1 ? "cursor-grab" : ""}`}
-          />
-          {shown.includes(open) && (
-            <p className="absolute right-3 top-3 rounded-lg border border-border bg-card px-2 py-1 text-xs tabular-nums text-muted-foreground">
-              {shown.indexOf(open) + 1}/{shown.length}
-            </p>
-          )}
-          {(busy || error) && (
-            <p
-              className={`absolute left-3 top-3 max-w-[60%] rounded-lg border border-border bg-card px-3 py-1.5 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
-            >
-              {error || busy}
-            </p>
-          )}
-          {infoOpen && (
-            <div
-              onWheel={(e) => e.stopPropagation()}
-              className="absolute bottom-14 right-3 max-h-[60%] w-[min(40rem,calc(100%-1.5rem))] space-y-1 overflow-y-auto rounded-[18px] border border-border bg-card p-4 text-xs text-muted-foreground"
-            >
-            <p className="break-all tabular-nums">
-              {/* 필터에서 빠진 결과(보는 중에 favorite 에서 뺀 것)는 순번 없이 보인다 */}
-              {shown.includes(open) && `${shown.indexOf(open) + 1}/${shown.length} · `}
-              {open.file} ·{" "}
-              {open.created.replace("T", " ")}
-              {open.model &&
-                ` · ${open.label} · ${open.width}×${open.height}px · ${open.seconds}초`}
-            </p>
-            {open.model ? (
-              <>
-                <p className="break-all tabular-nums">
-                  {[
-                    ...Object.entries(open.options ?? {}).map(
-                      ([name, value]) => `${PARAM_TEXT[name]?.label ?? name} ${value}`
-                    ),
-                    `시드 ${open.seed}`,
-                    ...(open.lora ? [`기본 LoRA ${open.lora.replace(/\.safetensors$/, "")}`] : []),
-                    ...(open.loras ?? []).map(
-                      (l) => `LoRA ${l.name.replace(/\.safetensors$/, "")} ${l.strength}`
-                    ),
-                  ].join(" · ")}
-                </p>
-                <p className="whitespace-pre-wrap break-words">
-                  <span className="text-foreground">바꿀 것</span> {open.change}
-                </p>
-                {open.keep && (
-                  <p className="whitespace-pre-wrap break-words">
-                    <span className="text-foreground">지킬 것</span> {open.keep}
-                  </p>
-                )}
-              </>
-            ) : (
-              <p>만든 정보가 없는 결과입니다. 이 결과의 설정으로는 다시 만들 수 없습니다.</p>
-            )}
-            </div>
-          )}
-          <div className="absolute bottom-3 right-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2">
-            <button
-              onClick={() => redo(open)}
-              disabled={!open.model || !open.source}
-              aria-label={redoText}
-              title={`${redoText} — ${
-                open.merge || open.source2
-                  ? "배경·대상 사진과 합성 화면의 설정·모델·LoRA 를 사진 합성 화면에 채웁니다"
-                  : "원본 사진·모델·값·시드·LoRA·지시문을 지시 편집 화면에 채웁니다"
-              }`}
-              className={`${ROUND_BUTTON} border-border text-primary disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-40`}
-            >
-              <svg {...ICON} strokeWidth={2.75}>
-                <path d="M23 4v6h-6" />
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-              </svg>
-            </button>
-            <button
-              onClick={() => void toggleFavorite(open)}
-              aria-label={favoriteText}
-              title={`${favoriteText} — ${
-                open.favorite
-                  ? "파일을 저장 폴더로 되돌립니다"
-                  : "파일을 저장 폴더 아래 favorite 폴더로 옮깁니다"
-              }`}
-              className={`${ROUND_BUTTON} border-border text-warning`}
-            >
-              <svg {...ICON} fill={open.favorite ? "currentColor" : "none"}>
-                <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-              </svg>
-            </button>
-            <button
-              onClick={() => void remove(open)}
-              aria-label="지우기"
-              title="지우기 — 저장된 파일도 지웁니다"
-              className={`${ROUND_BUTTON} border-border text-destructive`}
-            >
-              <svg {...ICON}>
-                <path d="M3 6h18" />
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                <path d="M10 11v6M14 11v6" />
-              </svg>
-            </button>
-            <button
-              onClick={() => setOpenFile(null)}
-              aria-label="목록으로"
-              title="목록으로 (Esc)"
-              className={`${ROUND_BUTTON} border-border`}
-            >
-              <svg {...ICON}>
-                <rect x="3" y="3" width="7" height="7" />
-                <rect x="14" y="3" width="7" height="7" />
-                <rect x="3" y="14" width="7" height="7" />
-                <rect x="14" y="14" width="7" height="7" />
-              </svg>
-            </button>
-            <button
-              onClick={() => setInfoOpen(!infoOpen)}
-              aria-pressed={infoOpen}
-              aria-label="만든 정보"
-              title="만든 정보를 보이거나 가립니다"
-              className={`${ROUND_BUTTON} ${infoOpen ? "border-primary text-primary" : "border-border"}`}
-            >
-              <svg {...ICON}>
-                <path d="M12 5v9M12 18.5v.01" />
-              </svg>
-            </button>
-          </div>
-        </div>
+        <Detail
+          item={open}
+          order={shown.includes(open) ? `${shown.indexOf(open) + 1}/${shown.length}` : ""}
+          notice={error || busy}
+          failed={!!error}
+          infoOpen={infoOpen}
+          onInfo={() => setInfoOpen(!infoOpen)}
+          onRedo={() => redo(open)}
+          onFavorite={() => void toggleFavorite(open)}
+          onRemove={() => void remove(open)}
+          onClose={closeDetail}
+        />
       )}
 
       {/* 목록 — 보이는 것만 그림을 불러온다. Shift 클릭이 글자를 긁지 않게 select-none */}
-      {!open && items && (
-        <div className="min-h-0 flex-1 select-none overflow-y-auto">
-          {shown.length === 0 && (
+      {items && (
+        <div
+          ref={listRef}
+          inert={!!open}
+          className={`min-h-0 flex-1 select-none overflow-y-auto ${picked.length > 0 ? "pb-16" : ""}`}
+        >
+          {(collapsed ? matched : shown).length === 0 && (
             <p className="text-sm text-muted-foreground">
               {items.length === 0 ? "저장된 결과가 없습니다." : "조건에 맞는 결과가 없습니다."}
             </p>
@@ -776,17 +982,79 @@ export default function Gallery() {
               className="grid gap-3"
               style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${prefs.size}px, 1fr))` }}
             >
-              {shown.map((r) => {
+              {/* 접힌 묶음 목록은 묶음마다 한 칸(한 장짜리는 낱장 칸), 그 밖에는 보이는 목록 그대로 */}
+              {(collapsed
+                ? [...groups.values()].map((g) => (g.length === 1 ? g[0] : g))
+                : shown
+              ).map((r) => {
+                if (Array.isArray(r)) {
+                  // 두 장 이상인 묶음 — 대표 그림 + 장수(그림 오른쪽 아래), 누르면 펼친다. 체크박스는 그 묶음의 그림
+                  // 전체를 고르거나 푼다(일부만 골라져 있으면 가운데 줄 표시)
+                  const n = r.filter((m) => selected.has(m.file)).length;
+                  return (
+                    <div
+                      key={`group:${keyOf(r[0])}`}
+                      className={`group relative rounded-lg border p-1 ${n > 0 ? "border-primary ring-2 ring-primary" : "border-border"}`}
+                    >
+                      <button
+                        onClick={() => {
+                          savedTop.current = listRef.current?.scrollTop ?? 0;
+                          setOpenGroup(r.map((m) => m.file));
+                        }}
+                        className="block w-full cursor-pointer space-y-1 text-left active:scale-95 transition-transform"
+                      >
+                        <span className="relative block">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={resultUrl(r[0].file)}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
+                          />
+                          <span className="absolute bottom-1.5 right-1.5 rounded-lg border border-border bg-card px-1.5 text-xs tabular-nums">
+                            {r.length}
+                          </span>
+                        </span>
+                        <span className="block truncate text-xs">
+                          {prefs.group === "source" ? (r[0].source_name ?? r[0].file) : r[0].file}
+                        </span>
+                        <span className="block text-xs text-muted-foreground tabular-nums">
+                          {r.length}장
+                        </span>
+                      </button>
+                      <input
+                        type="checkbox"
+                        checked={n === r.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = n > 0 && n < r.length;
+                        }}
+                        readOnly
+                        onClick={() => {
+                          const next = new Set(selected);
+                          for (const m of r) {
+                            if (n === r.length) next.delete(m.file);
+                            else next.add(m.file);
+                          }
+                          setSelected(next);
+                        }}
+                        aria-label={`묶음 ${r.length}장 선택`}
+                        className={`absolute left-2.5 top-2.5 size-4 cursor-pointer accent-primary ${picked.length > 0 ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
+                      />
+                    </div>
+                  );
+                }
                 const on = selected.has(r.file);
                 return (
                   <div
                     key={r.file}
-                    className={`group relative rounded-lg border p-1 active:scale-95 transition-transform ${on ? "border-primary ring-2 ring-primary" : "border-border"}`}
+                    data-file={r.file}
+                    className={`group relative rounded-lg border p-1 ${on ? "border-primary ring-2 ring-primary" : "border-border"}`}
                   >
+                    {/* 누르는 동안 줄어드는 것은 이 버튼만 — 칸 전체가 줄면 체크박스가 포인터 밑에서 벗어나 눌리지 않는다 */}
                     <button
                       onClick={(e) => pick(e, r)}
-                      title={r.change ?? r.file}
-                      className="block w-full space-y-1 text-left cursor-pointer"
+                      className="block w-full space-y-1 text-left cursor-pointer active:scale-95 transition-transform"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
@@ -796,14 +1064,34 @@ export default function Gallery() {
                         decoding="async"
                         className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
                       />
-                      <span className="block truncate text-xs">
-                        {r.favorite && <span className="text-warning">★ </span>}
-                        {r.file}
-                      </span>
-                      <span className="block text-xs text-muted-foreground tabular-nums">
-                        {r.created.replace("T", " ")}
+                      <span className="block truncate text-xs">{r.file}</span>
+                      {/* 만든 때 · 가로×세로 · 파일 크기 — 칸이 좁으면 줄을 바꾼다 */}
+                      <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums">
+                        <span>{r.created.replace("T", " ")}</span>
+                        {r.width && r.height && (
+                          <span>
+                            {r.width}×{r.height}
+                          </span>
+                        )}
+                        <span>
+                          {r.bytes >= 1048576
+                            ? `${(r.bytes / 1048576).toFixed(1)}MB`
+                            : `${Math.max(1, Math.round(r.bytes / 1024))}KB`}
+                        </span>
                       </span>
                     </button>
+                    {/* favorite 표시 — 그림 오른쪽 위의 채운 별 */}
+                    {r.favorite && (
+                      <svg
+                        {...ICON}
+                        width={18}
+                        height={18}
+                        fill="currentColor"
+                        className="pointer-events-none absolute right-2.5 top-2.5 text-warning"
+                      >
+                        <path d={STAR} />
+                      </svg>
+                    )}
                     {/* 선택 체크박스 — 마우스를 올렸거나 선택이 하나라도 있을 때 보인다 */}
                     <input
                       type="checkbox"
@@ -819,7 +1107,7 @@ export default function Gallery() {
             </div>
           ) : (
             <table className="w-full text-sm">
-              <thead className="sticky top-0 z-10 bg-background text-left text-xs text-muted-foreground">
+              <thead className="sticky top-0 z-10 whitespace-nowrap bg-background text-left text-xs text-muted-foreground">
                 <tr className="border-b border-border">
                   <th className="w-8 p-2">
                     <input
@@ -855,9 +1143,10 @@ export default function Gallery() {
                   return (
                     <tr
                       key={r.file}
+                      data-file={r.file}
                       onClick={(e) => pick(e, r)}
                       title={r.change ?? r.file}
-                      className={`cursor-pointer border-b border-border hover:bg-muted ${on ? "bg-muted ring-2 ring-inset ring-primary" : ""}`}
+                      className={`scroll-mt-10 cursor-pointer border-b border-border hover:bg-muted ${on ? "bg-muted ring-2 ring-inset ring-primary" : ""}`}
                     >
                       <td className="p-2" onClick={(e) => e.stopPropagation()}>
                         <input
@@ -879,9 +1168,10 @@ export default function Gallery() {
                           className="h-12 w-8 rounded bg-muted object-cover object-top"
                         />
                       </td>
-                      <td className="max-w-0 truncate p-2">{r.file}</td>
-                      <td className="p-2 text-muted-foreground">{r.model ?? "—"}</td>
-                      <td className="p-2 text-muted-foreground">
+                      {/* 이름 열이 남는 너비를 다 쓴다(w-full) — 넘치는 이름만 줄인다 */}
+                      <td className="w-full max-w-0 truncate p-2">{r.file}</td>
+                      <td className="whitespace-nowrap p-2 text-muted-foreground">{r.model ?? "—"}</td>
+                      <td className="whitespace-nowrap p-2 text-muted-foreground">
                         {origin ? ORIGIN_TEXT[origin] : "—"}
                       </td>
                       <td className="whitespace-nowrap p-2 text-muted-foreground tabular-nums">

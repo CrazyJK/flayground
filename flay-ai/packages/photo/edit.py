@@ -91,6 +91,10 @@ _GUIDANCE = {"longcat": 4.5}
 _MULTI = ("flux2", "qwen")  # 참고 그림을 여러 장 받는 계열 — 사진 두 장을 합칠 수 있다
 MAX_LORAS = 10  # 모델 하나에 붙일 수 있는 LoRA 수
 LORA_STRENGTH = (0.0, 2.0, 0.05)  # LoRA 세기 — (최솟값, 최댓값, 화면 입력 간격). 1 이 만든 그대로
+_HASH_SIDE = 16  # 지각 해시(dHash) 한 변 — 16x16 = 256비트
+# 같은 묶음으로 보는 해밍 거리 문턱 — 256비트의 20%. 실제 결과 459장으로 재 보니 0.20 에서는 같은 그림의
+# 다시 만들기·미세한 변형만 묶이고, 0.25 부터는 서로 다른 원본이 사슬처럼 이어져 한 덩어리가 된다
+_SIMILAR_DISTANCE = 51
 
 _running = False  # 편집은 한 번에 하나만(GPU 메모리)
 _engine: subprocess.Popen | None = (
@@ -260,20 +264,116 @@ def list_results() -> list[dict[str, Any]]:
     """저장 폴더의 결과 전부(favorite 로 옮겨 둔 것 포함) — 갤러리 화면이 쓴다.
 
     Returns:
-        최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
+        최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), bytes(파일 크기), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
         (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds, 사진 두 장이면
         source2·source2_name, 사진 합성 화면이 보냈으면 merge — 화면 상태와 bg·bg_name·target·target_name·cut)이고,
-        정보 파일이 없는 결과는 file·created·favorite 만 든다.
+        정보 파일이 없는 결과는 file·created·favorite·bytes 와 그림에서 읽은 width·height 만 든다(그림으로 읽히지 않으면 크기 없이).
     """
     paths = [*save_dir().glob("*.png"), *favorite_dir().glob("*.png")]
     out: list[dict[str, Any]] = []
     for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True):
         side = info_path(path)
         info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
-        made = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+        if "width" not in info:
+            # 만든 정보가 없으면 그림 머리만 읽어 크기를 채운다 — 깨진 파일 하나가 목록 전체를 막지 않게 한다
+            try:
+                with Image.open(path) as im:
+                    info["width"], info["height"] = im.size
+            except OSError:
+                pass
+        stat = path.stat()
+        made = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds")
         favorite = path.parent == favorite_dir()
-        out.append({**info, "file": path.name, "created": made, "favorite": favorite})
+        out.append(
+            {
+                **info,
+                "file": path.name,
+                "created": made,
+                "favorite": favorite,
+                "bytes": stat.st_size,
+            }
+        )
     return out
+
+
+def _dhash(path: Path) -> int:
+    """그림 하나의 지각 해시(dHash) — 비슷한 그림은 비트가 비슷하다.
+
+    그림을 흑백 17x16 으로 줄여, 각 행에서 오른쪽 화소가 왼쪽보다 밝으면 1 인 256비트를 만든다.
+
+    Args:
+        path: 그림 파일 경로.
+
+    Returns:
+        256비트 정수.
+
+    Raises:
+        OSError: 그림으로 열리지 않을 때.
+    """
+    with Image.open(path) as im:
+        small = im.convert("L").resize((_HASH_SIDE + 1, _HASH_SIDE), Image.BILINEAR)
+    px = small.tobytes()  # 흑백이라 화소 하나가 한 바이트
+    bits = 0
+    for y in range(_HASH_SIDE):
+        row = y * (_HASH_SIDE + 1)
+        for x in range(_HASH_SIDE):
+            bits = (bits << 1) | (px[row + x + 1] > px[row + x])
+    return bits
+
+
+def similar_groups() -> list[list[str]]:
+    """저장 폴더·favorite 의 결과 중 거의 같은 그림끼리 묶는다 — 갤러리의 "비슷한 그림 묶어 보기"가 쓴다.
+
+    AI 모델 없이 지각 해시(dHash 256비트)의 해밍 거리가 문턱(`_SIMILAR_DISTANCE`) 이하인 쌍을 union-find 로
+    이어 묶는다(단일 연결). 해시 계산은 PNG 한 장에 약 20ms 라 `save_dir()/hashes.json`
+    (`{파일이름: {bytes, hash(16진수)}}`)에 캐시하고, 파일 크기가 달라졌거나 캐시에 없는 것만 다시 계산한다.
+    지금 폴더에 없는 이름은 캐시에서 뺀다. 그림으로 열리지 않는 파일은 묶음에도 캐시에도 넣지 않는다.
+
+    Returns:
+        두 장 이상인 묶음의 파일 이름 목록 — 묶음 안은 사전순, 묶음끼리는 첫 이름의 사전순.
+    """
+    cache_file = save_dir() / "hashes.json"
+    try:
+        old: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+
+    # 해시 확보 — 캐시에서 쓰거나 새로 계산
+    cache: dict[str, Any] = {}
+    hashes: dict[str, int] = {}
+    for path in [*save_dir().glob("*.png"), *favorite_dir().glob("*.png")]:
+        size = path.stat().st_size
+        hit = old.get(path.name)
+        if isinstance(hit, dict) and hit.get("bytes") == size and isinstance(hit.get("hash"), str):
+            value = int(hit["hash"], 16)
+        else:
+            try:
+                value = _dhash(path)
+            except OSError:
+                continue
+        hashes[path.name] = value
+        cache[path.name] = {"bytes": size, "hash": f"{value:x}"}
+    if cache != old:
+        cache_file.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+    # 묶기 — 문턱 이하인 쌍을 union-find 로 잇는다
+    names = sorted(hashes)
+    parent = {n: n for n in names}
+
+    def find(n: str) -> str:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if (hashes[a] ^ hashes[b]).bit_count() <= _SIMILAR_DISTANCE:
+                parent[find(b)] = find(a)
+    groups: dict[str, list[str]] = {}
+    for n in names:
+        groups.setdefault(find(n), []).append(n)
+    return sorted((g for g in groups.values() if len(g) > 1), key=lambda g: g[0])
 
 
 def set_favorite(name: str, on: bool) -> None:

@@ -12,6 +12,14 @@ _CFG = {
 _SRC = "今年も帰ってきた義姉さん"
 
 
+def test_release_drops_nllb(monkeypatch):
+    """올려 둔 NLLB 를 내려놓는다 — 다음 폴백 번역 때 다시 올리게 비워 둔다."""
+    monkeypatch.setattr(translate, "_MODEL", object())
+    monkeypatch.setattr(translate, "_TOKENIZER", object())
+    translate.release()
+    assert translate._MODEL is None and translate._TOKENIZER is None
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = connect(path=tmp_path / "translate_test.db")

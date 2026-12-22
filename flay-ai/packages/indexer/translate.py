@@ -17,6 +17,7 @@ import hashlib
 import logging
 import re
 import sqlite3
+import threading
 from collections.abc import Iterable
 
 import httpx
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 _MODEL = None
 _TOKENIZER = None
 _DEVICE = None
+_LOCK = threading.Lock()  # NLLB 를 쓰는 동안 release 가 모델을 빼 가지 않게 한다
 
 # 일/한 문장 분할 - 끝나는 문장부호 뒤 분리. lookbehind 로 부호 보존.
 _SENT_SPLIT = re.compile(r"(?<=[。．\.！\!？\?])\s+|\n+")
@@ -113,30 +115,50 @@ def _load_model() -> None:
         _MODEL.generation_config.max_length = None
 
 
+def release() -> None:
+    """GPU 에 올려 둔 NLLB 모델(약 2.5GB)을 내려놓는다 — GPU 메모리를 다른 작업(사진 편집 모델)에 내줄 때.
+
+    NLLB 는 한 번 올리면 프로세스에 남으므로, 내리지 않으면 폴백 번역이 한 번 돈 뒤로 계속 GPU 를 쥔다.
+    다음 폴백 번역 때 다시 올린다.
+    """
+    global _MODEL, _TOKENIZER
+    with _LOCK:
+        loaded = _MODEL is not None
+        _MODEL = _TOKENIZER = None
+    if loaded:
+        import gc
+
+        import torch
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
 def _translate_batch(texts: list[str], target: str = "ko") -> list[str]:
     """NLLB-200 배치 번역 (jpn_Jpan -> {target})."""
     if not texts:
         return []
-    _load_model()
     import torch
 
     tgt_token = {"ko": "kor_Hang", "en": "eng_Latn"}.get(target, "kor_Hang")
-    forced_bos = _TOKENIZER.convert_tokens_to_ids(tgt_token)
-    batch = _TOKENIZER(
-        texts, return_tensors="pt", padding=True, truncation=True, max_length=512
-    ).to(_DEVICE)
-    with torch.no_grad():
-        # greedy + 반복 억제. no_repeat_ngram_size=3 으로 "어 어 어" 같은 토큰
-        # collapse 차단, repetition_penalty 로 logit-level 추가 억제.
-        out = _MODEL.generate(
-            **batch,
-            forced_bos_token_id=forced_bos,
-            max_new_tokens=256,
-            num_beams=1,
-            no_repeat_ngram_size=3,
-            repetition_penalty=1.3,
-        )
-    return [_TOKENIZER.decode(t, skip_special_tokens=True) for t in out]
+    with _LOCK:
+        _load_model()
+        forced_bos = _TOKENIZER.convert_tokens_to_ids(tgt_token)
+        batch = _TOKENIZER(
+            texts, return_tensors="pt", padding=True, truncation=True, max_length=512
+        ).to(_DEVICE)
+        with torch.no_grad():
+            # greedy + 반복 억제. no_repeat_ngram_size=3 으로 "어 어 어" 같은 토큰
+            # collapse 차단, repetition_penalty 로 logit-level 추가 억제.
+            out = _MODEL.generate(
+                **batch,
+                forced_bos_token_id=forced_bos,
+                max_new_tokens=256,
+                num_beams=1,
+                no_repeat_ngram_size=3,
+                repetition_penalty=1.3,
+            )
+        return [_TOKENIZER.decode(t, skip_special_tokens=True) for t in out]
 
 
 # --- LLM 번역 -----------------------------------------------------

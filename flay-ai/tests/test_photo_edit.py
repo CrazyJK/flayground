@@ -594,7 +594,7 @@ def test_merge_request_validation(monkeypatch) -> None:
     from apps.api.main import app
     from apps.api.routers import photo
 
-    monkeypatch.setattr(photo, "gpu_busy", lambda **_: "")
+    monkeypatch.setattr(photo, "gpu_busy", lambda *_: "")
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
     form = {"prompt": "x", "model": "klein9"}
     files = {"file": ("a.png", _png("red"), "image/png")}

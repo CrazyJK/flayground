@@ -17,6 +17,7 @@ done(message, user_message, tokens) / error(message).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -29,12 +30,15 @@ from fastapi import APIRouter, Body, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.routers._gpu import keep_only
 from packages.settings import load_config
 from packages.talk import prompts, store
 from packages.talk.chat import route_talk, summarize_now
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+# 대화가 쓰는 모델(LLM·임베딩) — 답을 만들기 전에 이것만 GPU 에 남긴다
+_KEEP = ("ollama", "embed")
 
 # 한 메시지당 첨부 상한
 MAX_ATTACHMENTS = 8
@@ -198,18 +202,21 @@ async def talk_message(session_id: int, req: MessageRequest):
     if not req.content.strip() and not attachments:
         raise HTTPException(422, "content is empty")
     _require_session(session_id)
+    await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, req.content.strip(), attachments=attachments)
 
 
 @router.post("/api/talk/sessions/{session_id}/regenerate")
 async def talk_regenerate(session_id: int):
     _require_session(session_id)
+    await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, None)
 
 
 @router.post("/api/talk/sessions/{session_id}/continue")
 async def talk_continue(session_id: int):
     _require_session(session_id)
+    await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, None, cont=True)
 
 

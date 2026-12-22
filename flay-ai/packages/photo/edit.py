@@ -101,6 +101,7 @@ _engine: subprocess.Popen | None = (
     None  # 켜 둔 ComfyUI — 편집이 끝나도 끄지 않고 다음 편집에 다시 쓴다
 )
 _engine_log: Any = None  # 그 ComfyUI 의 실행 기록 파일(comfy.log)
+_engine_model: str | None = None  # 켜 둔 ComfyUI 가 마지막으로 돌린 모델 — 그 모델이 GPU 에 올라가 있다
 
 
 class EditError(Exception):
@@ -122,9 +123,27 @@ def engine_on() -> bool:
     return _engine is not None and _engine.poll() is None
 
 
+def engine_info() -> dict[str, Any]:
+    """편집 엔진의 지금 상태 — 관리자 화면의 "GPU 모델" 칸이 보여 준다.
+
+    Returns:
+        on: 엔진이 켜져 있는지, running: 편집이 도는 중인지,
+        model: 마지막으로 돌린 모델 이름(GPU 에 올라가 있는 모델 — 꺼져 있으면 None),
+        pid: 엔진 프로세스 번호(꺼져 있으면 None).
+    """
+    on = engine_on()
+    return {
+        "on": on,
+        "running": _running,
+        "model": _engine_model if on else None,
+        "pid": _engine.pid if on and _engine else None,
+    }
+
+
 def _kill_engine() -> None:
     """켜 둔 편집 엔진을 끄고, 편집 포트에 남은 프로그램(서버가 도중에 죽어 남은 엔진)도 정리한다."""
-    global _engine, _engine_log
+    global _engine, _engine_log, _engine_model
+    _engine_model = None
     if _engine is not None and _engine.poll() is None:
         _engine.kill()
         _engine.wait()
@@ -964,7 +983,7 @@ async def edit(
     Raises:
         EditError: 입력이 잘못됐거나, 이미 편집 중이거나, ComfyUI 가 뜨지 않았거나 실행에 실패했을 때.
     """
-    global _running, _engine, _engine_log
+    global _running, _engine, _engine_log, _engine_model
     cfg = edit_config()
     model = cfg["models"].get(name)
     if model is None:
@@ -1070,6 +1089,7 @@ async def edit(
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         proc = _engine
+        _engine_model = name
         async with httpx.AsyncClient(base_url=base, timeout=10.0) as http:
             deadline = time.perf_counter() + float(cfg["start_timeout_sec"])
             while starting:

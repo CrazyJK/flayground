@@ -83,8 +83,8 @@
   `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·
   `error`(`message`). localhost 전용이고, 다른 GPU 잡이 돌고 있으면 409 로 거절하며, 편집이 도는 동안에는 사진 편집 요청이
   409 를 받는다. 편집 모델은 ComfyUI(`photo.edit.comfy_dir`)가 돌린다 — 첫 편집 때 전용 포트(`photo.edit.comfy_port`)로 띄우고
-  편집이 끝나도 켜 두어, 이어지는 편집은 기동을(같은 모델이면 적재도) 건너뛴다. 편집 전에 API 가 올려 둔 분할·얼굴 복원
-  모델과 Ollama 모델을 내려 GPU 메모리를 비운다. 켜 둔 엔진은 GPU 메모리를 쥐고 있어, `DELETE /api/photo/edit/engine`
+  편집이 끝나도 켜 두어, 이어지는 편집은 기동을(같은 모델이면 적재도) 건너뛴다. 편집 전에 API 가 올려 둔 다른 모델과 Ollama 모델을
+  내려 GPU 메모리를 비운다(사진 합성은 다음 오려 내기에 쓸 얼굴 인식 모델만 남긴다). 켜 둔 엔진은 GPU 메모리를 쥐고 있어, `DELETE /api/photo/edit/engine`
   (화면의 "엔진 끄기", 상태는 `GET /api/photo/edit/engine` → `{on}`)으로 끄고, 다른 GPU 잡(사진 편집·영상 안정화·화질
   개선·연출)이 시작될 때와 API 가 뜨고 내려갈 때도 꺼진다. 모델마다 LoRA(본체에 덧붙이는 작은 보정 가중치 파일)를
   붙일 수 있다 — `GET /api/photo/edit/models` 가 LoRA 를 넣는 폴더 `lora_dir` 와 거기 있는 파일 `lora_files`(ComfyUI `models/loras` 의 `.safetensors`,

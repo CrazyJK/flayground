@@ -16,6 +16,7 @@ AI_PLAN.md §8.1, §9.1.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -30,6 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.routers._gpu import keep_only
 from packages.indexer.db import connect
 from packages.indexer.translate import translate_text
 from packages.rag.router import route_search
@@ -208,6 +210,8 @@ def create_app() -> FastAPI:
     # ---- search (SSE) ----
     @app.post("/api/search")
     async def search(req: SearchRequest):
+        await asyncio.to_thread(keep_only, "embed", "ollama")  # 검색이 쓰는 임베딩·LLM 만 남긴다
+
         async def sse() -> AsyncGenerator[bytes, None]:
             t0 = time.monotonic()
             calls: list[dict] = []  # query_log 용: [{name, args, n}] — 0건 완화면 두 번째 호출이 남는다
@@ -257,6 +261,7 @@ def create_app() -> FastAPI:
     # ---- translate ----
     @app.post("/api/translate")
     def translate_route(req: TranslateRequest):
+        keep_only("ollama", "nllb")  # 번역 LLM 과 폴백(NLLB)만 남긴다
         conn = connect()
         try:
             with conn:

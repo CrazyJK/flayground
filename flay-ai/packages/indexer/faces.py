@@ -38,6 +38,20 @@ _FA = None
 # --- 모델 로더 ----------------------------------------------------
 
 
+def release() -> None:
+    """GPU 에 올려 둔 InsightFace 모델을 내려놓는다 — GPU 메모리를 다른 작업(사진 편집 모델)에 내줄 때.
+
+    다음에 얼굴을 찾을 때 `_load_face_app` 이 다시 올린다(그 첫 호출은 10~30초 걸린다).
+    """
+    global _FA
+    if _FA is None:
+        return
+    _FA = None
+    import gc
+
+    gc.collect()  # onnxruntime 세션이 지워져야 GPU 메모리가 돌아온다
+
+
 def _load_face_app():
     global _FA
     if _FA is not None:

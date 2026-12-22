@@ -20,6 +20,7 @@ from PIL import Image
 from pydantic import BaseModel
 from qdrant_client.http import models as qm
 
+from apps.api.routers._gpu import keep_only
 from packages.indexer.caption_posters import COLLECTION as POSTER_CAPTION
 from packages.indexer.db import connect
 from packages.indexer.embed_clip import COLLECTION as POSTERS_CLIP
@@ -146,6 +147,8 @@ def image_search_text(req: ImageTextSearchRequest) -> dict[str, Any]:
     import open_clip
     import torch
 
+    keep_only("clip", "embed")  # CLIP 과 캡션 검색의 텍스트 임베딩만 남긴다
+
     from packages.settings import load_config
 
     pool = max(req.limit * 2, 20)  # RRF 결합 여유분
@@ -188,6 +191,7 @@ def image_search(
 ) -> dict[str, Any]:
     import torch
 
+    keep_only("clip")
     im = _read_image(file)
     model, preprocess, device = _load_clip()
     batch = preprocess(im).unsqueeze(0).to(device)
@@ -266,6 +270,7 @@ def face_search(
         50, ge=10, le=200, description="배우 순위 계산에 쓸 가까운 얼굴 수"
     ),
 ) -> dict[str, Any]:
+    keep_only("faces")
     t0 = time.time()
     im = _read_image(file)
     arr = np.array(im)[:, :, ::-1]  # BGR

@@ -68,16 +68,17 @@ async def _monitor_sampler(bc: Broadcaster) -> None:
 
 
 async def _services_sampler(bc: Broadcaster) -> None:
-    """Qdrant·Ollama·인덱서·작업 상태를 5초(작업중 2초) 주기로 수집·발행한다.
+    """Qdrant·Ollama·GPU 모델·인덱서·작업 상태를 5초(작업중 2초) 주기로 수집·발행한다.
 
     kick(_services_kick) 이 오면 대기를 끊고 즉시 재샘플 — 작업 제어 직후
     지연 없이 상태가 반영된다(기존 600ms 지연 재폴링 대체).
     """
     while True:
         try:
-            qdrant_data, ollama_data, indexer_data = await asyncio.gather(
+            qdrant_data, ollama_data, gpu_data, indexer_data = await asyncio.gather(
                 asyncio.to_thread(admin._qdrant_stats),
                 admin._ollama_stats(),
+                asyncio.to_thread(admin._gpu_stats),
                 asyncio.to_thread(admin._indexer_stats),
             )
             bc.publish(
@@ -86,6 +87,7 @@ async def _services_sampler(bc: Broadcaster) -> None:
                     "ts": time.time(),
                     "qdrant": qdrant_data,
                     "ollama": ollama_data,
+                    "gpu": gpu_data,
                     "indexer": indexer_data,
                     "jobs": dict(admin._running_jobs),
                 },

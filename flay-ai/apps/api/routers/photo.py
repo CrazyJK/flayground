@@ -49,10 +49,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from apps.api.routers._gpu import gpu_busy
+from apps.api.routers._gpu import MODELS, gpu_busy, keep_only
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
-from packages.photo import cutout as cutout_mod
-from packages.photo import face as face_mod
 from packages.photo.cutout import CutoutError, cutout
 from packages.photo.edit import (
     LORA_STRENGTH,
@@ -133,7 +131,8 @@ async def cutout_photo(
         elapsed_ms: 처리 시간.
     """
     _localhost_only(request)
-    busy = gpu_busy()
+    # 오려 내기(SAM2·YOLO)·얼굴 복원·얼굴 인식(범위 지정과 복원의 얼굴 찾기)만 남긴다
+    busy = gpu_busy("cutout", "restore", "faces")
     if busy:
         raise HTTPException(409, busy)
     try:
@@ -370,15 +369,6 @@ def translate_edit_prompt(request: Request, body: PromptNotes) -> dict[str, str]
         raise HTTPException(502, str(e)) from e
 
 
-def _free_gpu() -> None:
-    """편집 모델이 GPU 메모리를 통째로 쓰도록, 이 서버와 Ollama 가 올려 둔 모델을 내려놓는다."""
-    from packages.indexer.ollama_vram import unload_all_models
-
-    cutout_mod.release()
-    face_mod.release()
-    unload_all_models()
-
-
 async def _edit_events(
     data: bytes,
     prompt: str,
@@ -422,7 +412,9 @@ async def _edit_events(
                     not freed
                 ):  # 첫 이벤트 = 입력 확인이 끝난 뒤(ComfyUI 를 띄우기 직전이거나 첫 단계)
                     freed = True
-                    await asyncio.to_thread(_free_gpu)
+                    # 편집 모델이 GPU 메모리를 통째로 쓰도록 엔진만 남긴다 — 사진 합성(merge)은 다음 오려 내기에서
+                    # 얼굴 인식을 곧 다시 쓰므로(다시 올리는 데 10~30초) 그것만 더 남긴다
+                    await asyncio.to_thread(keep_only, "engine", *(("faces",) if merge else ()))
                 if ev["type"] == "ping":
                     yield HEARTBEAT_FRAME
                 elif ev["type"] == "done":
@@ -480,7 +472,7 @@ async def edit_photo(
     seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
     """
     _localhost_only(request)
-    busy = gpu_busy(keep_edit_engine=True)
+    busy = gpu_busy(*MODELS)  # 여기서는 내리지 않는다 — 입력 확인이 끝난 뒤 _edit_events 가 내린다
     if busy:
         raise HTTPException(409, busy)
     picked = None

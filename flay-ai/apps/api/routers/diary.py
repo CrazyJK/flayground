@@ -35,6 +35,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.routers._gpu import keep_only
 from packages.diary import store
 from packages.diary import tags as diary_tags
 from packages.diary.chat import _looks_like_recall, route_diary_chat, summarize_session
@@ -126,6 +127,7 @@ async def _prepare_media(
 
 @router.post("/api/diary/chat")
 async def diary_chat(req: DiaryChatRequest):
+    await asyncio.to_thread(keep_only, "ollama", "embed")  # 일기가 쓰는 LLM·임베딩만 남긴다
     cfg = load_config()
     conn = connect()
     text = (req.query or "").strip()
@@ -212,6 +214,7 @@ async def diary_session_react(session_id: int, req: DiaryReactRequest | None = N
     이벤트: token / done(정리된 최종본) / error.
     """
     avoid = [p.strip()[:1000] for p in (req.previous if req else []) if p.strip()][-3:]
+    await asyncio.to_thread(keep_only, "ollama", "embed")
     conn = connect()
     entry = store.session_entry(conn, session_id)
     if not entry or not (entry.get("content") or "").strip():

@@ -9,9 +9,9 @@ flayAI 시스템 상태를 한눈에 확인하고 인덱서 배치 작업을 시
 
 ## 화면 구성
 
-4개 섹션이 1열(세로)로 배치됩니다. 데이터 갱신은 **SSE push** 방식입니다:
+5개 섹션이 1열(세로)로 배치됩니다. 데이터 갱신은 **SSE push** 방식입니다:
 
-- 페이지가 `GET /api/admin/events` 스트림 하나를 구독하면, 서버가 `monitor`(시스템 지표, 1초 격자)와 `services`(Qdrant·Ollama·인덱서·작업, 평소 5초/작업중 2초/작업 제어 직후 즉시) 이벤트를 push 합니다. 브라우저 주기 폴링은 없습니다.
+- 페이지가 `GET /api/admin/events` 스트림 하나를 구독하면, 서버가 `monitor`(시스템 지표, 1초 격자)와 `services`(Qdrant·Ollama·GPU 모델·인덱서·작업, 평소 5초/작업중 2초/작업 제어 직후 즉시) 이벤트를 push 합니다. 브라우저 주기 폴링은 없습니다.
 - 서버 샘플러는 **구독자(탭)가 있을 때만** 동작하고, 탭이 여러 개여도 수집은 1회만 하여 팬아웃합니다. 탭이 숨겨지면(`document.hidden`) 클라이언트가 연결을 닫아 수집이 완전히 멈춥니다.
 - 무거운 SQLite 전체 집계는 `GET /api/admin/dashboard`(초기 1회 + 수동 새로고침 버튼) 전용으로 유지됩니다.
 
@@ -52,7 +52,21 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
 
 ---
 
-### 3. SQLite DB
+### 3. GPU 모델
+
+GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ollama 칸).
+
+| 칸              | 내용                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------- |
+| 사진 편집 엔진  | 지시 편집·사진 합성이 쓰는 ComfyUI — 켜짐/꺼짐, 편집 중/대기, 마지막으로 돌린 모델(GPU 에 올라가 있는 모델), VRAM |
+| API 서버        | 서버 프로세스의 VRAM 합계와, 올려 둘 수 있는 모델(텍스트 임베딩·이미지 임베딩·얼굴 인식·번역 폴백·오려 내기·얼굴 복원)별 로드 여부 |
+| 프로세스별 VRAM | VRAM 을 많이 쓰는 순으로 10개까지(32MB 이상) — API 서버와 편집 엔진은 이름 옆에 표시   |
+
+> **원리**: 로드 여부는 서버가 스스로 아는 상태(`apps/api/routers/_gpu.py` 의 `loaded_models`, `packages/photo/edit.py` 의 `engine_info`)이고, 프로세스별 VRAM 은 Windows 성능 카운터 `GPU Process Memory`(작업 관리자의 "전용 GPU 메모리"와 같은 값)에서 읽습니다. 모델 하나하나의 사용량은 알 수 없어 프로세스 합계만 표시합니다.
+
+---
+
+### 4. SQLite DB
 
 테이블별 1줄 설명과 레코드 수를 표시합니다.
 
@@ -66,7 +80,7 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
 
 ---
 
-### 4. 인덱서
+### 5. 인덱서
 
 #### 집계 수치
 
@@ -111,9 +125,9 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
 | 메서드 | 경로                           | 설명                                                |
 | ------ | ------------------------------ | --------------------------------------------------- |
 | `GET`  | `/api/admin/events`            | **SSE 스트림** — `monitor`(1초)·`services`(5초/작업중 2초) 이벤트 push. 화면 갱신의 기본 경로 |
-| `GET`  | `/api/admin/dashboard`         | 전체 시스템 현황 (Qdrant·SQLite·Ollama·인덱서) — 초기·수동 전용 |
+| `GET`  | `/api/admin/dashboard`         | 전체 시스템 현황 (Qdrant·SQLite·Ollama·GPU 모델·인덱서) — 초기·수동 전용 |
 | `GET`  | `/api/admin/monitor`           | 시스템 지표만 (SSE 의 monitor 와 동일 — curl 디버깅·폴백용) |
-| `GET`  | `/api/admin/services`          | Qdrant·Ollama·인덱서·작업 (SSE 의 services 와 동일 — 폴백용) |
+| `GET`  | `/api/admin/services`          | Qdrant·Ollama·GPU 모델·인덱서·작업 (SSE 의 services 와 동일 — 폴백용) |
 | `GET`  | `/api/admin/jobs`              | 실행 중·완료 작업 목록                              |
 | `POST` | `/api/admin/jobs/{job}`        | 인덱서 CLI 작업 시작 (`packages.indexer.cli {job}`) |
 | `POST` | `/api/admin/jobs/{job}/pause`  | 파이프라인 일시정지 (현재 단계 terminate)           |
@@ -125,7 +139,7 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
 
 ```json
 { "type": "monitor",  "ts": 1786100000.0, "system": { "cpu_percent": 12.3, "...": "..." } }
-{ "type": "services", "ts": 1786100000.0, "qdrant": {}, "ollama": {}, "indexer": {}, "jobs": {} }
+{ "type": "services", "ts": 1786100000.0, "qdrant": {}, "ollama": {}, "gpu": {}, "indexer": {}, "jobs": {} }
 ```
 
 ### 허용된 job 값
@@ -168,6 +182,14 @@ Qdrant 컬렉션별 현황을 카드 형태로 표시합니다.
       }
     ],
     "running_count": 1
+  },
+  "gpu": {
+    "engine": { "on": true, "running": false, "model": "qwen", "vram": 11500000000 },
+    "api": {
+      "vram": 800000000,
+      "models": [{ "name": "faces", "loaded": true }]
+    },
+    "processes": [{ "pid": 1234, "name": "python.exe", "vram": 11500000000, "role": "engine" }]
   },
   "indexer": {
     "available": true,

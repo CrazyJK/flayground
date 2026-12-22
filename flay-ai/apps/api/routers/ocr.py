@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 from qdrant_client.http import models as qm
 
+from apps.api.routers._gpu import keep_only
 from packages.indexer.db import connect
 from packages.indexer.embed_text import _embedder, _qdrant
 from packages.indexer.ocr import COLLECTION as POSTER_OCR
@@ -37,6 +38,7 @@ def _kind_filter(kind: str | None) -> qm.Filter | None:
 
 @router.post("/api/search/poster-ocr")
 def poster_ocr_search(req: PosterOcrSearchRequest) -> dict[str, Any]:
+    keep_only("embed")
     emb = _embedder()
     vec = emb.encode([req.query], normalize_embeddings=True, show_progress_bar=False)[0].tolist()
     qc = _qdrant()

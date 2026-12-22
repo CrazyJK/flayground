@@ -45,6 +45,21 @@ _DEVICE = None
 # --- 모델 로더 ----------------------------------------------------
 
 
+def release() -> None:
+    """GPU 에 올려 둔 OpenCLIP 모델을 내려놓는다 — GPU 메모리를 다른 작업에 내줄 때.
+
+    다음에 `_load_model` 을 부르면 다시 올린다.
+    """
+    global _MODEL, _PREPROCESS
+    if _MODEL is None:
+        return
+    _MODEL = _PREPROCESS = None
+    import gc
+
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
 def _load_model():
     global _MODEL, _PREPROCESS, _DEVICE
     if _MODEL is not None:

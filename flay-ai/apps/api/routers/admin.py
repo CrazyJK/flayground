@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import subprocess
 import time
 from typing import Any
@@ -17,6 +19,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 
+from apps.api.routers import _gpu
 from packages.indexer.db import connect
 from packages.indexer.state import load_state
 from packages.settings import REPO_ROOT, load_config
@@ -112,18 +115,20 @@ def _localhost_only(request: Request) -> None:
 
 @router.get("/dashboard")
 async def dashboard(request: Request) -> dict[str, Any]:
-    """Qdrant · SQLite · Ollama · 인덱서 현황을 한 번에 반환."""
+    """Qdrant · SQLite · Ollama · GPU 모델 · 인덱서 현황을 한 번에 반환."""
     _localhost_only(request)
-    qdrant_data, sqlite_data, ollama_data, indexer_data = await asyncio.gather(
+    qdrant_data, sqlite_data, ollama_data, gpu_data, indexer_data = await asyncio.gather(
         asyncio.to_thread(_qdrant_stats),
         asyncio.to_thread(_sqlite_stats),
         _ollama_stats(),
+        asyncio.to_thread(_gpu_stats),
         asyncio.to_thread(_indexer_stats),
     )
     return {
         "qdrant": qdrant_data,
         "sqlite": sqlite_data,
         "ollama": ollama_data,
+        "gpu": gpu_data,
         "indexer": indexer_data,
         "jobs": dict(_running_jobs),
     }
@@ -142,20 +147,22 @@ async def monitor(request: Request) -> dict[str, Any]:
 
 @router.get("/services")
 async def services(request: Request) -> dict[str, Any]:
-    """저빈도 폴링용(평소 5초·작업중 2초) — Qdrant·Ollama 카드 + 인덱서 진행 + 작업 상태.
+    """저빈도 폴링용(평소 5초·작업중 2초) — Qdrant·Ollama·GPU 모델 카드 + 인덱서 진행 + 작업 상태.
 
     Ollama/Qdrant 를 1초 폴링(system)과 분리해, 모델 서버/벡터 DB 를 매초 찌르지 않는다.
     인덱서 집계(SQLite COUNT 6개 + Qdrant points)는 가벼워 이 주기에 포함해도 부담 적다.
     """
     _localhost_only(request)
-    qdrant_data, ollama_data, indexer_data = await asyncio.gather(
+    qdrant_data, ollama_data, gpu_data, indexer_data = await asyncio.gather(
         asyncio.to_thread(_qdrant_stats),
         _ollama_stats(),
+        asyncio.to_thread(_gpu_stats),
         asyncio.to_thread(_indexer_stats),
     )
     return {
         "qdrant": qdrant_data,
         "ollama": ollama_data,
+        "gpu": gpu_data,
         "indexer": indexer_data,
         "jobs": dict(_running_jobs),
     }
@@ -638,6 +645,69 @@ async def _ollama_stats() -> dict[str, Any]:
     except Exception as e:
         log.warning("ollama stats error: %s", e)
         return {"available": False, "error": str(e), "models": [], "running_count": 0}
+
+
+def _gpu_stats() -> dict[str, Any]:
+    """GPU 메모리를 쥔 것들 — 사진 편집 엔진, 이 서버가 올려 둔 모델, 프로세스별 VRAM.
+
+    전체 VRAM 사용량(`_system_stats`)만으로는 무엇이 차지하는지 알 수 없어 모델·프로세스 단위로 보여 준다.
+    프로세스별 VRAM 은 Windows 성능 카운터 `GPU Process Memory`(작업 관리자의 "전용 GPU 메모리"와 같은 값)에서
+    읽는다 — nvidia-smi 는 Windows 에서 프로세스별 사용량을 주지 않는다.
+
+    Returns:
+        engine: {on, running, model, vram} — 편집 엔진(ComfyUI)이 켜졌는지·편집 중인지·마지막으로 돌린 모델
+        api: {vram, models: [{name, loaded}]} — 이 서버 프로세스와, 올려 둘 수 있는 모델(`_gpu.loaded_models`)
+        processes: [{pid, name, vram, role}] — VRAM 을 많이 쓰는 순으로 10개까지(32MB 이상).
+            role 은 이 서버면 "api", 편집 엔진이면 "engine", 그 밖은 ""
+        error: 프로세스별 VRAM 을 읽지 못한 사유(읽었으면 없다 — 못 읽으면 vram 은 None, processes 는 빈 목록)
+        vram 은 모두 바이트.
+    """
+    from packages.photo import edit
+
+    engine = edit.engine_info()
+    engine_pid = engine.pop("pid")
+    out: dict[str, Any] = {
+        "engine": {**engine, "vram": None},
+        "api": {
+            "vram": None,
+            "models": [{"name": n, "loaded": on} for n, on in _gpu.loaded_models().items()],
+        },
+        "processes": [],
+    }
+    try:
+        import psutil
+        import win32pdh  # pywin32 — qdrant-client 가 쓰는 portalocker 와 함께 설치된다
+
+        query = win32pdh.OpenQuery()
+        try:
+            counter = win32pdh.AddEnglishCounter(query, r"\GPU Process Memory(*)\Dedicated Usage")
+            win32pdh.CollectQueryData(query)
+            items = win32pdh.GetFormattedCounterArray(counter, win32pdh.PDH_FMT_LARGE)
+        finally:
+            win32pdh.CloseQuery(query)
+        # 인스턴스 이름은 pid_1234_luid_..._phys_0 꼴 — 한 프로세스가 여러 줄이면 더한다
+        usage: dict[int, int] = {}
+        for instance, value in items.items():
+            m = re.match(r"pid_(\d+)_", instance)
+            if m:
+                usage[int(m.group(1))] = usage.get(int(m.group(1)), 0) + int(value)
+        out["api"]["vram"] = usage.get(os.getpid(), 0)
+        if engine_pid is not None:
+            out["engine"]["vram"] = usage.get(engine_pid, 0)
+        roles = {os.getpid(): "api", engine_pid: "engine"}
+        for pid, vram in sorted(usage.items(), key=lambda kv: -kv[1])[:10]:
+            if vram < 32 * 2**20:
+                break
+            try:
+                name = psutil.Process(pid).name()
+            except psutil.Error:  # 그새 끝난 프로세스·권한 없는 프로세스
+                name = ""
+            out["processes"].append(
+                {"pid": pid, "name": name, "vram": vram, "role": roles.get(pid, "")}
+            )
+    except Exception as e:  # noqa: BLE001 — 못 읽어도 모델 목록은 보여 준다
+        out["error"] = str(e)
+    return out
 
 
 def _system_stats() -> dict[str, Any]:

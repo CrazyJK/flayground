@@ -74,6 +74,23 @@ def ensure_collection(client: QdrantClient) -> None:
             log.debug("index create skipped %s: %s", field, e)
 
 
+def release() -> None:
+    """GPU 에 올려 둔 임베딩 모델(bge-m3)을 내려놓는다 — GPU 메모리를 다른 작업에 내줄 때.
+
+    다음에 `_embedder` 를 부르면 다시 올린다.
+    """
+    global _EMB
+    if _EMB is None:
+        return
+    _EMB = None
+    import gc
+
+    import torch
+
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
 def _embedder():
     global _EMB
     if _EMB is None:

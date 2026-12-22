@@ -92,6 +92,7 @@ cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
 - **번역 모델**: 주 엔진 `config.yaml.models.translator_llm`(Ollama, `think=False`), 폴백·자막 nllb 모드는 `facebook/nllb-200-distilled-600M`(`src_lang=jpn_Jpan`, `forced_bos_token_id` → `kor_Hang`). 캐시 키에 주 엔진 모델명이 들어가 엔진별로 분리된다.
 - **스튜디오 alias**: DB 에 `"S1"` 대신 `"sone"`, `"s1no1style"` 등으로 저장될 수 있음 → alias 없는 필터는 0건.
 - **GPU 12GB**: LLM·CLIP·InsightFace 동시 로드 금지. 야간 스크립트가 단계 사이 unload 를 조정.
+- **API 서버의 GPU 모델은 화면이 쓰는 것만 남긴다**: 모델(임베딩·CLIP·얼굴 인식·NLLB·오려 내기·얼굴 복원·Ollama·사진 편집 엔진)은 처음 쓸 때 올라가 프로세스에 남으므로, GPU 를 쓰는 요청은 시작할 때 `apps/api/routers/_gpu.py` 의 `keep_only("쓰는 모델", ...)` 로 나머지를 내린다(잡은 `gpu_busy(...)` 가 함께 한다). 안 내리면 다른 화면의 모델이 GPU 에 다 못 올라가 크게 느려진다(사진 편집 한 장 30초 → 십여 분, 실측). GPU 모델을 쓰는 엔드포인트를 새로 만들면 이 호출을 넣고, 프로세스에 남는 모델을 새로 들이면 `_gpu.py` 의 `_releasers`·`MODELS` 에 해제 함수를 등록한다.
 - 코드 변경 후 FastAPI 는 새 라우터/모듈을 자동 반영하지 않는다 → 재시작 필요. 변경 후 **어떤 프로세스를 재시작할지** 알려준다(`bin\ai\api.ps1 restart` 등).
 
 ## 문서

@@ -18,6 +18,8 @@ import {
   runEdit,
 } from "../edit/editApi";
 import type { StoredResult } from "../edit/Gallery";
+import { ExtraFields } from "../edit/PromptFields";
+import type { Extra } from "../edit/promptForm";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
@@ -32,7 +34,7 @@ const SEE_THROUGH = 20;
 // "글자 제거" 를 켜면 지시문에 붙이는 문장
 const REMOVE_TEXT =
   "Remove all text, captions, logos and watermarks from the image, and fill those areas naturally with the surrounding background.";
-// "끊긴 곳 이어 그리기" 를 켜면 오려 붙이기 지시문에 넣는 문장
+// 오려 붙이기 지시문에 늘 넣는 문장 — 대상의 끊긴 곳(잘린 머리카락·몸)을 장면에 이어 그리게 한다
 const EXTEND_CUT =
   "Where the subject is cut off or fades out, extend the hair and body naturally so they continue and blend into the scene, leaving no straight cut edge.";
 // "머리 모양 맞추기" 를 켜면 지시문에 넣는 문장 — 대상의 머리카락과 배경에 있던 머리카락이 만나는 곳을 한 머리로 잇게 한다
@@ -124,8 +126,11 @@ type LoraFile = {
  */
 type Cut = { image: string; width: number; height: number; box: Rect };
 
-/** 지시문을 조립할 입력 칸의 값 — 비어 있어도 된다 */
-type Fields = { subject: string; where: string; pose: string; extra: string };
+/**
+ * 지시문을 조립할 입력 칸의 값 — 비어 있어도 된다. extra 는 한 문장씩 적는 추가 지시 칸들(켠 것만 지시문에 들어가고,
+ * 꺼도 적은 내용은 남는다)
+ */
+type Fields = { subject: string; where: string; pose: string; extra: Extra[] };
 
 /**
  * 오려 붙이기에서 오려 낼 범위 — "" 는 누른 대상 전체, 상반신(upper)·얼굴(face)은 서버가 얼굴을 기준으로
@@ -142,7 +147,6 @@ type Saved = {
   loras: Record<string, string[]>;
   part: Part;
   noText: boolean;
-  extend: boolean;
   hair: boolean;
 };
 
@@ -167,7 +171,6 @@ type MergeState = {
   fields: Fields;
   custom: string | null;
   noText: boolean;
-  extend: boolean;
   hair: boolean;
   flip: boolean;
   box: Rect | null;
@@ -246,9 +249,9 @@ const PARTS: { key: Part; label: string }[] = [
   { key: "oval", label: "얼굴만" },
 ];
 
-// 입력 칸 — modes 는 그 칸을 보이는 방식
+// 입력 칸 — modes 는 그 칸을 보이는 방식. 추가 지시 칸들은 어느 방식에서나 그 아래에 따로 나온다
 const FIELD_ITEMS: {
-  key: keyof Fields;
+  key: "subject" | "where" | "pose";
   label: string;
   placeholder: string;
   modes: Mode[];
@@ -266,12 +269,6 @@ const FIELD_ITEMS: {
     modes: ["text"],
   },
   { key: "pose", label: "포즈", placeholder: "예: waving at the camera", modes: ["text", "box"] },
-  {
-    key: "extra",
-    label: "추가 지시",
-    placeholder: "예: Make it look like a sunny afternoon.",
-    modes: ["text", "box", "paste"],
-  },
 ];
 
 const SMALL_BUTTON =
@@ -416,33 +413,36 @@ const boxHandles = (mirrored: boolean) => (
  * @param mode 위치를 정하는 방식
  * @param f 입력 칸의 값
  * @param tilted 상자 방식에서 배경의 상자를 기울였는지 — 기울였으면 그 각도에 맞추라고 덧붙인다
- * @param extend 오려 붙이기에서 대상의 끊긴 곳(잘린 머리카락·몸)을 이어 그리게 할지 — 켜면 머리 모양과 배경을
- *   그대로 두라는 말을 누그러뜨리고 `EXTEND_CUT` 을 넣는다
  * @param hair 대상과 배경의 머리 모양을 자연스럽게 잇게 할지 — 켜면 머리 모양을 그대로 두라는 말을 빼고
  *   `MATCH_HAIR` 를 넣는다
  * @returns 지시문
  */
-function buildPrompt(
-  mode: Mode,
-  f: Fields,
-  tilted: boolean,
-  extend: boolean,
-  hair: boolean
-): string {
+function buildPrompt(mode: Mode, f: Fields, tilted: boolean, hair: boolean): string {
   const subject = f.subject.trim();
   const where = f.where.trim();
   const pose = f.pose.trim();
-  const extra = f.extra.trim() ? ` ${f.extra.trim()}` : "";
+  // 켠 추가 지시만 한 문장씩 잇는다 — 문장 부호 없이 끝나면 마침표를 붙여 다음 문장과 붙지 않게 한다
+  const extra = f.extra
+    .map((x) => (x.on ? x.value.trim() : ""))
+    .filter(Boolean)
+    .map((text) => ` ${/[.!?]$/.test(text) ? text : `${text}.`}`)
+    .join("");
   if (mode === "paste") {
-    // 켠 것이 있으면 머리 모양·배경을 그대로 두라는 말을 누그러뜨리고 그 문장을 넣는다
-    const loose = [extend ? EXTEND_CUT : "", hair ? MATCH_HAIR : ""].filter(Boolean).join(" ");
     return (
       "The subject in this photo was pasted in from another photo. Blend it naturally into the scene: " +
       "match the lighting direction, color tone, sharpness and grain of the background and add realistic " +
       "contact shadows. " +
-      (loose
-        ? `Keep the subject's position, size, pose, face and clothing the same. ${loose} Keep the rest of the background unchanged.`
-        : "Keep the subject's position, size, pose, face, hairstyle and clothing exactly the same. Keep the background unchanged.") +
+      // 붙인 얼굴·몸과 배경에 있던 사람의 피부색이 달라 이어 붙인 티가 나지 않게 — 붙인 쪽은 그대로 두고(변형을
+      // 줄인다) 배경에 있던 피부를 붙인 쪽 색에 맞춘다
+      "The pasted subject's skin is the skin tone reference: do not change its color. Recolor the skin " +
+      "that was already in the scene and now belongs to the same person, such as the neck, body and " +
+      "hands, to that reference tone so the skin looks continuous, like one person. " +
+      // 끊긴 곳은 늘 이어 그리게 하므로 머리 모양·배경은 "그대로" 라고 못 박지 않는다
+      `Keep the subject's position, size, pose, face and clothing the same. ${EXTEND_CUT}` +
+      (hair ? ` ${MATCH_HAIR}` : "") +
+      " Keep the rest of the background unchanged." +
+      // 얼굴을 지키라는 말을 끝에 한 번 더 — 앞의 긴 문장만으로는 얼굴이 바뀌는 일이 있어 짧게 따로 적는다
+      " Keep her face." +
       extra
     );
   }
@@ -481,6 +481,17 @@ function buildPrompt(
  * 브라우저에 기억해 둔 직전 선택을 읽는다 — 항목마다 모양이 맞는 것만 쓰고 나머지는 기본값으로 둔다.
  * @returns 되살릴 선택. 저장된 것이 없거나 JSON 이 깨졌으면 null
  */
+/**
+ * 저장돼 있던 추가 지시를 칸들로 읽는다 — 칸이 하나였을 때 저장한 문자열은 켠 칸 하나로, 읽을 것이 없으면 끈 빈 칸 하나로.
+ * @param value 저장된 값(브라우저가 기억한 선택이나 결과의 만든 정보에서 꺼낸 것)
+ */
+function toExtras(value: unknown): Extra[] {
+  const cells = (Array.isArray(value) ? value : [{ on: true, value }])
+    .filter((x) => typeof x?.value === "string" && x.value)
+    .map((x) => ({ on: x.on === true, value: x.value as string }));
+  return cells.length ? cells : [{ on: false, value: "" }];
+}
+
 function readSaved(): Saved | null {
   let s: Record<string, unknown>;
   try {
@@ -497,9 +508,12 @@ function readSaved(): Saved | null {
   return {
     mode: MODES.find((x) => x.key === s.mode)?.key ?? "text",
     model: typeof s.model === "string" ? s.model : "",
-    fields: Object.fromEntries(
-      FIELD_ITEMS.map((it) => [it.key, typeof fields[it.key] === "string" ? fields[it.key] : ""])
-    ) as Fields,
+    fields: {
+      ...(Object.fromEntries(
+        FIELD_ITEMS.map((it) => [it.key, typeof fields[it.key] === "string" ? fields[it.key] : ""])
+      ) as Omit<Fields, "extra">),
+      extra: toExtras(fields.extra),
+    },
     custom: Object.fromEntries(
       MODES.filter((x) => typeof custom[x.key] === "string").map((x) => [x.key, custom[x.key]])
     ),
@@ -510,7 +524,6 @@ function readSaved(): Saved | null {
     ) as Record<string, string[]>,
     part: PARTS.find((x) => x.key === s.part)?.key ?? "",
     noText: s.noText === true,
-    extend: s.extend === true,
     hair: s.hair === true,
   };
 }
@@ -736,11 +749,15 @@ export default function PhotoMergePage() {
   const [cutting, setCutting] = useState(false); // 오려 내는 요청이 도는 중인지
   const [part, setPart] = useState<Part>(""); // 오려 낼 범위(인물 전체·상반신·얼굴)
   const [noText, setNoText] = useState(false); // 글자 제거 문장을 지시문에 붙일지
-  const [extend, setExtend] = useState(false); // 오려 붙이기에서 끊긴 곳을 이어 그리게 할지
   const [hair, setHair] = useState(false); // 대상과 배경의 머리 모양을 자연스럽게 잇게 할지
   const [place, setPlace] = useState({ x: 0.5, y: 0.6 }); // 오려 낸 그림의 중심(배경 대비 비율)
   const [size, setSize] = useState(0.6); // 오려 낸 그림의 높이(배경 높이 대비)
-  const [fields, setFields] = useState<Fields>({ subject: "", where: "", pose: "", extra: "" });
+  const [fields, setFields] = useState<Fields>({
+    subject: "",
+    where: "",
+    pose: "",
+    extra: toExtras(null),
+  });
   // 직접 고친 지시문 — 방식마다 따로 두고, 있으면 입력 칸으로 조립한 문장 대신 보낸다
   const [custom, setCustom] = useState<Partial<Record<Mode, string>>>({});
   const [running, setRunning] = useState(false);
@@ -790,7 +807,7 @@ export default function PhotoMergePage() {
     .join("");
   const prompt =
     custom[mode] ??
-    buildPrompt(mode, fields, boxTilt !== 0, extend, hair) +
+    buildPrompt(mode, fields, boxTilt !== 0, hair) +
       (noText ? ` ${REMOVE_TEXT}` : "") +
       (erased.length > 0 ? ` ${FILL_ERASED}` : "") +
       loraPrompt;
@@ -837,7 +854,6 @@ export default function PhotoMergePage() {
       setLoraPicks(saved.loras);
       setPart(saved.part);
       setNoText(saved.noText);
-      setExtend(saved.extend);
       setHair(saved.hair);
     }
     setRestored(true);
@@ -862,11 +878,10 @@ export default function PhotoMergePage() {
       loras: loraPicks,
       part,
       noText,
-      extend,
       hair,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-  }, [restored, mode, model, fields, custom, loraPicks, part, noText, extend, hair]);
+  }, [restored, mode, model, fields, custom, loraPicks, part, noText, hair]);
 
   // 도는 동안 지난 시간을 1초마다 센다
   useEffect(() => {
@@ -1151,10 +1166,9 @@ export default function PhotoMergePage() {
     if (tg) pickTarget(tg);
     setMode(mode);
     if (m) {
-      setFields(m.fields);
+      setFields({ ...m.fields, extra: toExtras(m.fields.extra) });
       setCustom((c) => ({ ...c, [mode]: m.custom ?? undefined }));
       setNoText(m.noText);
-      setExtend(m.extend);
       setHair(m.hair === true); // 이 항목이 생기기 전에 만든 결과에는 없다
       setFlip(m.flip);
       setBox(m.box);
@@ -1495,7 +1509,6 @@ export default function PhotoMergePage() {
         fields,
         custom: custom[mode] ?? null,
         noText,
-        extend,
         hair,
         flip,
         box,
@@ -1698,6 +1711,16 @@ export default function PhotoMergePage() {
                 />
               </label>
             ))}
+            <div className="space-y-2">
+              <span className="text-sm">추가 지시</span>
+              <ExtraFields
+                extras={fields.extra}
+                onChange={(extra) => setFields({ ...fields, extra })}
+                label="추가 지시"
+                maxLength={2000}
+                disabled={running}
+              />
+            </div>
             <label title={REMOVE_TEXT} className="flex cursor-pointer items-center gap-2 text-sm">
               <input
                 type="checkbox"
@@ -1708,18 +1731,6 @@ export default function PhotoMergePage() {
               />
               글자 제거
             </label>
-            {mode === "paste" && (
-              <label title={EXTEND_CUT} className="flex cursor-pointer items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={extend}
-                  onChange={(e) => setExtend(e.target.checked)}
-                  disabled={running}
-                  className="accent-primary"
-                />
-                끊긴 곳 이어 그리기
-              </label>
-            )}
             <label title={MATCH_HAIR} className="flex cursor-pointer items-center gap-2 text-sm">
               <input
                 type="checkbox"

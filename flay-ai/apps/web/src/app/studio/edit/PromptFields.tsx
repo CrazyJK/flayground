@@ -25,19 +25,22 @@ const SMALL_BUTTON =
  * @param label 무엇을 적는 칸인지
  * @param maxLength 칸마다 적을 수 있는 길이
  * @param onKeyDown 키를 눌렀을 때(단축키용)
+ * @param disabled 고칠 수 없게 막을지(도는 중)
  */
-function ExtraFields({
+export function ExtraFields({
   extras,
   onChange,
   label,
   maxLength,
   onKeyDown,
+  disabled,
 }: {
   extras: Extra[];
   onChange: (extras: Extra[]) => void;
   label: string;
   maxLength: number;
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  disabled?: boolean;
 }) {
   /** 칸 하나를 고친다. */
   const setExtra = (index: number, next: Extra) =>
@@ -52,6 +55,7 @@ function ExtraFields({
               type="checkbox"
               checked={extra.on}
               onChange={(e) => setExtra(i, { ...extra, on: e.target.checked })}
+              disabled={disabled}
               aria-label={`${label} ${i + 1} 켜기`}
               className="accent-primary"
             />
@@ -66,6 +70,7 @@ function ExtraFields({
               onKeyDown={onKeyDown}
               rows={1}
               maxLength={maxLength}
+              disabled={disabled}
               placeholder={`${label}을 한 문장으로 적습니다.`}
               aria-label={`${label} ${i + 1}`}
               className={`${TEXT_BOX} ${extra.on ? "" : "opacity-40"}`}
@@ -73,6 +78,7 @@ function ExtraFields({
             {extras.length > 1 && (
               <button
                 onClick={() => onChange(extras.filter((_, j) => j !== i))}
+                disabled={disabled}
                 title="이 칸을 지웁니다"
                 aria-label={`${label} ${i + 1} 지우기`}
                 className={`${SMALL_BUTTON} mt-1`}
@@ -85,6 +91,7 @@ function ExtraFields({
       ))}
       <button
         onClick={() => onChange([...extras, { on: false, value: "" }])}
+        disabled={disabled}
         className={`${SMALL_BUTTON} ml-[4.5rem]`}
       >
         추가 칸 더하기

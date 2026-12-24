@@ -374,6 +374,11 @@ def create_app() -> FastAPI:
 
     app.include_router(photo_router)
 
+    # ---- 인물 사진 뽑기(소스 폴더에서 기준 인물의 얼굴이 잘 나온 사진 고르기) ----
+    from apps.api.routers.portrait import router as portrait_router
+
+    app.include_router(portrait_router)
+
     # ---- 크롤링(수집 포스트 조회 + 본 기록) ----
     from apps.api.routers.crawl import router as crawl_router
 

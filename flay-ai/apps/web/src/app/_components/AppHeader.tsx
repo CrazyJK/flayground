@@ -17,6 +17,7 @@ const NAV = [
   { key: "photo", href: "/studio/photo", label: "사진 편집" },
   { key: "edit", href: "/studio/edit", label: "지시 편집" },
   { key: "merge", href: "/studio/merge", label: "사진 합성" },
+  { key: "portrait", href: "/studio/portrait", label: "인물 뽑기" },
   { key: "ico", href: "/studio/ico", label: "ICO 만들기" },
   { key: "admin", href: "/admin", label: "관리자" },
 ] as const;

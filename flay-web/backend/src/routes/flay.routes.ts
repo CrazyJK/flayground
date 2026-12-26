@@ -3,6 +3,7 @@ import { Flay, FullyFlay } from '../domain/flay';
 import { FlayCondition } from '../domain/flay-condition';
 import * as actressInfoService from '../services/actress-info.service';
 import * as flayCollector from '../services/flay-collector';
+import { parseFieldQuery } from '../services/flay-search';
 import * as flayService from '../services/flay.service';
 import { calcScore } from '../services/score-calculator';
 
@@ -99,24 +100,9 @@ router.get('/flays', (req, res) => {
 
   // 필드별 검색: ?field=actress&value=xxx 또는 ?actress=xxx 형식 지원
   // fields, expand, sort, order, search, tag, match, count는 예약어이므로 제외
-  const reservedKeys = new Set(['fields', 'expand', 'sort', 'order', 'search', 'tag', 'match', 'count']);
-
-  const fieldParam = (req.query.field || req.query.key) as string | undefined;
-  const valueParam = req.query.value as string | undefined;
-
-  if (fieldParam && valueParam) {
-    // ?field=actress&value=xxx 또는 ?key=actress&value=xxx 형식
-    const result = flayService.findByField(fieldParam, valueParam);
-    if (count === 'true') {
-      return res.json(result.length);
-    }
-    return res.json(result);
-  }
-
-  const fieldEntry = Object.entries(req.query).find(([key]) => !reservedKeys.has(key) && key !== 'field' && key !== 'key' && key !== 'value');
-  if (fieldEntry) {
-    const [field, value] = fieldEntry;
-    const result = flayService.findByField(field, value as string);
+  const fieldQuery = parseFieldQuery(req.query, ['fields', 'expand', 'sort', 'order', 'search', 'tag', 'match', 'count']);
+  if (fieldQuery) {
+    const result = flayService.findByField(fieldQuery.field, fieldQuery.value);
     if (count === 'true') {
       return res.json(result.length);
     }
@@ -461,6 +447,12 @@ router.post('/flays/:opus/edit', (req, res) => {
  *     responses:
  *       204:
  *         description: 성공
+ *       400:
+ *         description: opus 변경, 필수 값 누락, 파일명에 쓸 수 없는 문자
+ *       404:
+ *         description: 찾을 수 없음
+ *       409:
+ *         description: 같은 이름의 파일이 이미 있음
  */
 router.put('/flays/:opus', (req, res) => {
   const newFlay: Flay = req.body;

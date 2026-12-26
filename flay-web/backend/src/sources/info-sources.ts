@@ -67,52 +67,33 @@ export const tagGroupInfoSource = new InfoSource<TagGroup, string>(
 );
 
 /**
+ * 로드한 목록에서 같은 값이 둘 이상인 항목을 경고하는 콜백을 만든다.
+ * @param label 로그에 붙일 정보 종류
+ * @param field 중복을 확인할 필드 이름
+ * @returns InfoSource.load 에 넘길 콜백
+ */
+function warnDuplicated<F extends string>(label: string, field: F): (list: Record<F, string>[]) => void {
+  return (list) => {
+    const counts = new Map<string, number>();
+    for (const item of list) {
+      counts.set(item[field], (counts.get(item[field]) || 0) + 1);
+    }
+    for (const [key, count] of counts) {
+      if (count > 1) console.warn(`[${label}] 중복 ${field}: ${key} (${count}건)`);
+    }
+  };
+}
+
+/**
  * 모든 Info Source를 로드한다.
  * 서버 시작 시 호출되어야 한다.
  */
 export function loadAllInfoSources(): void {
   console.log('[Info Sources] 로드 시작...');
-  videoInfoSource.load((list) => {
-    // 중복 opus 경고
-    const counts = new Map<string, number>();
-    for (const v of list) {
-      counts.set(v.opus, (counts.get(v.opus) || 0) + 1);
-    }
-    for (const [key, count] of counts) {
-      if (count > 1) console.warn(`[Video] 중복 opus: ${key} (${count}건)`);
-    }
-  });
-
-  actressInfoSource.load((list) => {
-    const counts = new Map<string, number>();
-    for (const a of list) {
-      counts.set(a.name, (counts.get(a.name) || 0) + 1);
-    }
-    for (const [key, count] of counts) {
-      if (count > 1) console.warn(`[Actress] 중복 name: ${key} (${count}건)`);
-    }
-  });
-
-  tagInfoSource.load((list) => {
-    const counts = new Map<string, number>();
-    for (const t of list) {
-      counts.set(t.name, (counts.get(t.name) || 0) + 1);
-    }
-    for (const [key, count] of counts) {
-      if (count > 1) console.warn(`[Tag] 중복 name: ${key} (${count}건)`);
-    }
-  });
-
-  studioInfoSource.load((list) => {
-    const counts = new Map<string, number>();
-    for (const s of list) {
-      counts.set(s.name, (counts.get(s.name) || 0) + 1);
-    }
-    for (const [key, count] of counts) {
-      if (count > 1) console.warn(`[Studio] 중복 name: ${key} (${count}건)`);
-    }
-  });
-
+  videoInfoSource.load(warnDuplicated('Video', 'opus'));
+  actressInfoSource.load(warnDuplicated('Actress', 'name'));
+  tagInfoSource.load(warnDuplicated('Tag', 'name'));
+  studioInfoSource.load(warnDuplicated('Studio', 'name'));
   tagGroupInfoSource.load();
 
   console.log('[Info Sources] 로드 완료');

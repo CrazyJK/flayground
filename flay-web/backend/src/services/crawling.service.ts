@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { config } from '../config';
 import { CollectStatus, CrawlParsedPost } from '../domain/crawling';
 import { crawlingRepository } from '../sources/crawling-repository';
@@ -26,16 +26,35 @@ const SELECTORS = {
 } as const;
 
 /**
+ * curl 실행 인자를 만든다. http(s) 주소만 받으며, 주소는 `--` 뒤의 인자 하나로 넘긴다.
+ * @param url 대상 URL
+ * @returns 인자 배열. http(s) 주소가 아니면 null
+ */
+export function buildCurlArgs(url: string): string[] | null {
+  try {
+    if (!['http:', 'https:'].includes(new URL(url).protocol)) return null;
+  } catch {
+    return null;
+  }
+  // --compressed로 gzip 응답을 요청해 전송량만 줄인다.
+  return ['-s', '--compressed', '--', url];
+}
+
+/**
  * URL 의 HTML 을 가져온다. curl 로 받되 Cloudflare 챌린지 페이지면 실제 크롬(전용 프로필)으로 다시 받는다.
  * 대상이 원래 매우 느린 페이지라 타임아웃은 두지 않는다.
  * @param url 대상 URL
- * @returns HTML 본문
+ * @returns HTML 본문. http(s) 주소가 아니면 거절
  */
 export function fetchPageHtml(url: string): Promise<string> {
   const startTime = Date.now();
   return new Promise<string>((resolve, reject) => {
-    // --compressed로 gzip 응답을 요청해 전송량만 줄인다.
-    exec(`curl -s --compressed "${url}"`, { maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
+    const args = buildCurlArgs(url);
+    if (!args) {
+      reject(new Error(`http(s) 주소가 아닙니다: ${url}`));
+      return;
+    }
+    execFile('curl', args, { maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
       if (error) {
         console.error(`[Crawling] curl 오류: ${url} - ${error.message} (${Date.now() - startTime}ms)`);
         reject(error);

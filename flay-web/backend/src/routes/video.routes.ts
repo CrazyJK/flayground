@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { Video } from '../domain/video';
+import { HttpError } from '../middleware/error-handler';
 import * as videoService from '../services/video-info.service';
 import { tagInfoSource } from '../sources/info-sources';
 
@@ -178,7 +179,11 @@ router.delete('/info/videos', (req, res) => {
  *         description: 성공
  */
 router.put('/info/videos/:opus/rank', (req, res) => {
-  const rank = req.body.rank ?? parseInt(req.body as string, 10);
+  const rank: unknown = req.body.rank;
+  // -1(별루) ~ 5
+  if (typeof rank !== 'number' || !Number.isInteger(rank) || rank < -1 || rank > 5) {
+    throw new HttpError(400, 'rank 는 -1 ~ 5 의 정수여야 합니다');
+  }
   videoService.setRank(req.params.opus, rank);
   res.sendStatus(204);
 });
@@ -259,7 +264,11 @@ router.put('/info/videos/:opus/tags/:tagId', (req, res) => {
  *         description: 성공
  */
 router.put('/info/videos/:opus/comment', (req, res) => {
-  videoService.setComment(req.params.opus, req.body.comment);
+  const comment: unknown = req.body.comment;
+  if (typeof comment !== 'string') {
+    throw new HttpError(400, 'comment 는 문자열이어야 합니다');
+  }
+  videoService.setComment(req.params.opus, comment);
   res.sendStatus(204);
 });
 

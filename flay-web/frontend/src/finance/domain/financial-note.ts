@@ -1,40 +1,20 @@
-/** 금융기관 타입 */
-export type InstitutionType = 'bank' | 'insurance' | 'stock';
+import type { Account, Institution, InstitutionType, Snapshot, SnapshotEntry } from '@domain/financial-note';
 
-/** 금융기관 */
-export interface Institution {
-  id: number;
-  name: string;
-  type: InstitutionType;
-  sort: number;
-}
+export type { Account, Institution, InstitutionType, Snapshot, SnapshotEntry };
 
-/** 계좌 */
-export interface Account {
-  id: number;
-  institutionId: number;
-  name: string;
-  accountNumber: string;
-  amount: number;
-  sort: number;
-}
+/** 기관 타입별 아이콘 */
+export const INST_ICON: Record<InstitutionType, string> = { bank: '🏦', insurance: '🛡', stock: '📈' };
 
-/** 스냅샷 항목 */
-export interface SnapshotEntry {
-  accountId: number;
-  name: string;
-  amount: number;
-  instName: string;
-  instType: InstitutionType;
-}
+/** 기관 타입별 표시 이름 */
+export const INST_LABEL: Record<InstitutionType, string> = { bank: '은행', insurance: '보험', stock: '증권' };
 
-/** 스냅샷 */
-export interface Snapshot {
-  id: number;
-  date: string;
-  createdAt: string;
-  entries: SnapshotEntry[];
-}
+/**
+ * 계좌를 기관별로 묶는다. 계좌가 없는 기관도 빈 배열로 담는다.
+ * @param {Institution[]} institutions 기관 목록
+ * @param {Account[]} accounts 계좌 목록
+ * @returns {Map<number, Account[]>} 기관 ID 기준 계좌 목록
+ */
+export const groupAccountsByInstitution = (institutions: Institution[], accounts: Account[]): Map<number, Account[]> => new Map(institutions.map((inst) => [inst.id, accounts.filter((account) => account.institutionId === inst.id)]));
 
 /** 차트용 스냅샷 요약 */
 export interface SnapshotSummary {
@@ -71,6 +51,21 @@ const BASE = '/api/v1/financial-note';
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 /**
+ * 요청을 보내고, 실패 응답이면 서버가 준 메시지를 담아 throw 한다.
+ * @param {string} url 요청 URL
+ * @param {RequestInit} [init] fetch 옵션
+ * @returns {Promise<Response>} 성공 응답
+ */
+const request = async (url: string, init?: RequestInit): Promise<Response> => {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
+    throw new Error(body?.message ?? body?.error ?? `요청 실패: ${response.status}`);
+  }
+  return response;
+};
+
+/**
  * JSON 응답을 반환하는 공통 요청 함수.
  * @template T 응답 타입
  * @param {string} url 요청 URL
@@ -78,7 +73,7 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
  * @returns {Promise<T>} JSON 파싱 결과
  */
 const requestJson = async <T>(url: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(url, init);
+  const response = await request(url, init);
   return (await response.json()) as T;
 };
 
@@ -89,7 +84,7 @@ const requestJson = async <T>(url: string, init?: RequestInit): Promise<T> => {
  * @returns {Promise<void>} 완료 Promise
  */
 const requestVoid = async (url: string, init?: RequestInit): Promise<void> => {
-  await fetch(url, init);
+  await request(url, init);
 };
 
 /**

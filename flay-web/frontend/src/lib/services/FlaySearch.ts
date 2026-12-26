@@ -188,9 +188,9 @@ export const popupFlayCard = (opus: string): Window | null => popupOpen('popup.f
 
 export const popupCover = (opus: string): Window | null => popupOpen('popup.cover.html?opus=' + opus, 'cover.' + opus, 800, 538);
 
-export const popupStudio = (name: string, startDate = '', endDate = ''): Window | null => popupOpen('popup.studio.html?name=' + name + '&s=' + startDate + '&e=' + endDate, 'studio.' + name, 1080, 1200);
+export const popupStudio = (name: string, startDate = '', endDate = ''): Window | null => popupOpen('popup.studio.html?name=' + encodeURIComponent(name) + '&s=' + startDate + '&e=' + endDate, 'studio.' + name, 1080, 1200);
 
-export const popupActress = (name: string, startDate = '', endDate = ''): Window | null => popupOpen('popup.actress.html?name=' + name + '&s=' + startDate + '&e=' + endDate, 'actress.' + name, 1080, 1200);
+export const popupActress = (name: string, startDate = '', endDate = ''): Window | null => popupOpen('popup.actress.html?name=' + encodeURIComponent(name) + '&s=' + startDate + '&e=' + endDate, 'actress.' + name, 1080, 1200);
 
 export const popupTag = (tagId: number): Window | null => popupOpen('popup.tag.html?id=' + tagId, 'tag.' + tagId, 1080, 1200);
 

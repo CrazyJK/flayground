@@ -1,5 +1,6 @@
 import GroundFlay from '@base/GroundFlay';
 import FlayArticle from '@flay/domain/FlayArticle';
+import StringUtils from '@lib/common/StringUtils';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch from '@lib/services/FlayFetch';
 import './FlayCandidate.scss';
@@ -29,7 +30,7 @@ export default class FlayCandidate extends GroundFlay {
         list.forEach((flay) => {
           const ITEM = LIST.appendChild(document.createElement('li'));
           const BTN = ITEM.appendChild(document.createElement('button'));
-          BTN.innerHTML = flay.files.candidate.join('<br>');
+          BTN.innerHTML = flay.files.candidate.map((file) => StringUtils.escapeHtml(file)).join('<br>');
           BTN.addEventListener(
             'click',
             () => {

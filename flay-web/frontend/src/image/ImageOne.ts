@@ -32,15 +32,8 @@ export class ImageOne extends GroundImage {
   #progressBar: HTMLDivElement;
   #countdown: Countdown;
 
-  // 이벤트 핸들러들
-  #drawInfoHandler: (e: Event) => void;
-  #viewTogglerHandler: (e: MouseEvent) => void;
-  #flowTogglerHandler: (e: MouseEvent) => void;
-  #playTogglerHandler: (e: MouseEvent) => void;
-  #onCountdownEndHandler: () => void;
-  #playTogglerClickHandler: (e: MouseEvent) => void;
-  #navigateOnWheelHandler: (e: WheelEvent) => void;
-  #navigateOnKeyupHandler: (e: KeyboardEvent) => void;
+  // 연결 동안의 리스너 해제용
+  #abortController: AbortController | null = null;
 
   public imageIdx: number = 0;
   public imageSize: number = 0;
@@ -75,33 +68,26 @@ export class ImageOne extends GroundImage {
     this.#viewMode = this.querySelector('#viewMode')!;
     this.#flowMode = this.querySelector('#flowMode')!;
     this.#countdown = this.querySelector('.info')!.appendChild(new Countdown());
-
-    // 이벤트 핸들러 바인딩
-    this.#drawInfoHandler = (e: Event) => this.#drawInfo((e as CustomEvent).detail.info);
-    this.#viewTogglerHandler = (e: MouseEvent) => this.#viewToggler(e);
-    this.#flowTogglerHandler = (e: MouseEvent) => this.#flowToggler(e);
-    this.#playTogglerHandler = (e: MouseEvent) => this.#playToggler(e, true);
-    this.#onCountdownEndHandler = () => this.#onCountdownEnd();
-    this.#playTogglerClickHandler = (e: MouseEvent) => this.#playToggler(e, false);
-    this.#navigateOnWheelHandler = (e: WheelEvent) => this.#navigateOnWheel(e);
-    this.#navigateOnKeyupHandler = (e: KeyboardEvent) => this.#navigateOnKeyup(e);
-
-    // 이벤트 리스너 등록
-    this.#flayImage.addEventListener('loaded', this.#drawInfoHandler);
-    this.#viewMode.addEventListener('click', this.#viewTogglerHandler);
-    this.#flowMode.addEventListener('click', this.#flowTogglerHandler);
-    this.#countdown.addEventListener('click', this.#playTogglerHandler);
-    this.#countdown.addEventListener(EVENT_COUNTDOWN_END, this.#onCountdownEndHandler);
-    this.addEventListener('click', this.#playTogglerClickHandler);
-    this.addEventListener('wheel', this.#navigateOnWheelHandler);
-    this.addEventListener('keyup', this.#navigateOnKeyupHandler);
   }
 
   connectedCallback(): void {
+    this.#abortController = new AbortController();
+    const { signal } = this.#abortController;
+
+    this.#flayImage.addEventListener('loaded', (e: Event) => this.#drawInfo((e as CustomEvent).detail.info), { signal });
+    this.#viewMode.addEventListener('click', (e: MouseEvent) => this.#viewToggler(e), { signal });
+    this.#flowMode.addEventListener('click', (e: MouseEvent) => this.#flowToggler(e), { signal });
+    this.#countdown.addEventListener('click', (e: MouseEvent) => this.#playToggler(e, true), { signal });
+    this.#countdown.addEventListener(EVENT_COUNTDOWN_END, () => this.#onCountdownEnd(), { signal });
+    this.addEventListener('click', (e: MouseEvent) => this.#playToggler(e, false), { signal });
+    this.addEventListener('wheel', (e: WheelEvent) => this.#navigateOnWheel(e), { signal });
+    this.addEventListener('keyup', (e: KeyboardEvent) => this.#navigateOnKeyup(e), { signal });
+
     void FlayFetch.getImageSize().then((size: number) => {
+      if (signal.aborted) return;
       this.imageSize = size;
       this.#navigator('Space');
-      this.#flowMode.click();
+      if (!this.classList.contains(RANDOM)) this.#flowMode.click(); // 시작은 항상 random
       this.#countdown.click();
     });
   }
@@ -111,14 +97,7 @@ export class ImageOne extends GroundImage {
     this.#countdown.reset();
 
     // 이벤트 리스너 제거
-    this.#flayImage.removeEventListener('loaded', this.#drawInfoHandler);
-    this.#viewMode.removeEventListener('click', this.#viewTogglerHandler);
-    this.#flowMode.removeEventListener('click', this.#flowTogglerHandler);
-    this.#countdown.removeEventListener('click', this.#playTogglerHandler);
-    this.#countdown.removeEventListener(EVENT_COUNTDOWN_END, this.#onCountdownEndHandler);
-    this.removeEventListener('click', this.#playTogglerClickHandler);
-    this.removeEventListener('wheel', this.#navigateOnWheelHandler);
-    this.removeEventListener('keyup', this.#navigateOnKeyupHandler);
+    this.#abortController?.abort();
 
     // CSS 변수 정리
     document.documentElement.style.removeProperty('--dominated-color');

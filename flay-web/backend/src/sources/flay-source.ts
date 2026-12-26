@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { config } from '../config';
 import { Flay } from '../domain/flay';
+import { HttpError } from '../middleware/error-handler';
 import { FlayFileResult, resolveFlayFile } from './flay-file-resolver';
 import { historyRepository } from './history-repository';
 import { actressInfoSource, studioInfoSource, tagInfoSource, videoInfoSource } from './info-sources';
@@ -156,10 +157,22 @@ function computeFlayMeta(flay: Flay): void {
 // FlaySource (FileBasedFlaySource 대응)
 // ============================================================
 
-/** Instance(Storage+Stage) Flay 맵 */
-const instanceFlayMap = new Map<string, Flay>();
-/** Archive Flay 맵 */
-const archiveFlayMap = new Map<string, Flay>();
+/** 적재 대상 하나의 상태 */
+export interface FlayStore {
+  /** 로그에 쓰는 이름 */
+  label: string;
+  /** 현재 조회에 쓰는 Flay 맵. 적재가 끝나면 새 맵으로 교체된다 */
+  map: Map<string, Flay>;
+  /** 진행 중인 적재. 없으면 null */
+  loading: Promise<void> | null;
+  /** 파싱 결과로 Flay 를 만드는 함수 */
+  createFlay: (result: FlayFileResult) => Flay;
+}
+
+/** Instance(Storage+Stage) Flay */
+const instanceStore: FlayStore = { label: 'Instance', map: new Map(), loading: null, createFlay: (result) => createFlayFromResult(result, false) };
+/** Archive Flay */
+const archiveStore: FlayStore = { label: 'Archive', map: new Map(), loading: null, createFlay: (result) => createFlayFromResult(result, true) };
 
 /** 로그 콜백 타입 (비동기) */
 export type FlaySourceLogger = (message: string) => Promise<void>;
@@ -167,16 +180,35 @@ export type FlaySourceLogger = (message: string) => Promise<void>;
 /** 기본 로거 (console.log) */
 const defaultLogger: FlaySourceLogger = async (message) => console.log(message);
 
-/** 이벤트 루프 양보 */
-function yieldEventLoop(): Promise<void> {
+/** 이벤트 루프 양보 - 긴 작업 중 다른 요청 처리와 SSE 버퍼 플러시를 위해 필요 */
+export function yieldEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
 /**
- * 지정된 경로들에서 파일을 스캔하여 Flay 맵을 구성한다.
+ * 지정된 경로들을 스캔해 store 의 맵을 새 맵으로 교체한다. 적재가 끝날 때까지는 이전 맵이 조회된다.
+ * 이미 적재 중이면 새로 시작하지 않고 진행 중인 적재를 함께 기다린다.
+ * @param store 적재 대상
+ * @param paths 스캔할 폴더 목록
+ * @param logger 진행 로그 콜백
+ * @returns 적재가 끝나면 resolve, 스캔 오류면 reject(이전 맵 유지)
  */
-async function loadFlaySource(paths: string[], isArchive: boolean, flayMap: Map<string, Flay>, logger: FlaySourceLogger = defaultLogger): Promise<void> {
-  const label = isArchive ? 'Archive' : 'Instance';
+export function loadFlaySource(store: FlayStore, paths: string[], logger: FlaySourceLogger = defaultLogger): Promise<void> {
+  store.loading ??= scanFlayFiles(store, paths, logger)
+    .then((flayMap) => {
+      store.map = flayMap;
+    })
+    .finally(() => {
+      store.loading = null;
+    });
+  return store.loading;
+}
+
+/**
+ * 지정된 경로들에서 파일을 스캔하여 새 Flay 맵을 구성한다.
+ */
+async function scanFlayFiles({ label, createFlay }: FlayStore, paths: string[], logger: FlaySourceLogger): Promise<Map<string, Flay>> {
+  const flayMap = new Map<string, Flay>();
   const allFiles: string[] = [];
 
   for (const dir of paths) {
@@ -185,8 +217,6 @@ async function loadFlaySource(paths: string[], isArchive: boolean, flayMap: Map<
     await yieldEventLoop();
     allFiles.push(...files);
   }
-
-  flayMap.clear();
 
   for (let i = 0; i < allFiles.length; i++) {
     const filePath = allFiles[i];
@@ -201,7 +231,7 @@ async function loadFlaySource(paths: string[], isArchive: boolean, flayMap: Map<
 
     let flay = flayMap.get(result.opus);
     if (!flay) {
-      flay = createFlayFromResult(result, isArchive);
+      flay = createFlay(result);
       flayMap.set(flay.opus, flay);
     }
 
@@ -217,6 +247,7 @@ async function loadFlaySource(paths: string[], isArchive: boolean, flayMap: Map<
   }
 
   await logger(`[FlaySource] [Load ${label}] ${String(flayMap.size).padStart(5)} Flay`);
+  return flayMap;
 }
 
 /**
@@ -226,57 +257,74 @@ async function loadFlaySource(paths: string[], isArchive: boolean, flayMap: Map<
 export function loadAllFlaySources(): void {
   console.log('[FlaySource] 로드 시작...');
 
-  // Instance: storage + stage + cover 경로
-  const instancePaths = [config.flay.storagePath, ...config.flay.stagePaths, config.flay.coverPath];
-  loadFlaySource(instancePaths, false, instanceFlayMap);
-
-  // Archive
-  loadFlaySource([config.flay.archivePath], true, archiveFlayMap);
+  reloadInstanceFlaySources().catch((err) => console.error('[FlaySource] Instance 로드 실패:', err));
+  reloadArchiveFlaySources().catch((err) => console.error('[FlaySource] Archive 로드 실패:', err));
 
   console.log('[FlaySource] 로드 완료');
 }
 
 /** Instance Flay 목록 */
 export function getInstanceFlayList(): Flay[] {
-  return Array.from(instanceFlayMap.values());
+  return Array.from(instanceStore.map.values());
 }
 
 /** Archive Flay 목록 */
 export function getArchiveFlayList(): Flay[] {
-  return Array.from(archiveFlayMap.values());
+  return Array.from(archiveStore.map.values());
 }
 
 /** opus로 Instance Flay 조회 */
 export function getInstanceFlay(opus: string): Flay {
-  const flay = instanceFlayMap.get(opus);
-  if (!flay) throw new Error(`Instance Flay not found: ${opus}`);
+  const flay = instanceStore.map.get(opus);
+  if (!flay) throw new HttpError(404, `Instance Flay not found: ${opus}`);
   return flay;
 }
 
 /** opus로 Archive Flay 조회 */
 export function getArchiveFlay(opus: string): Flay {
-  const flay = archiveFlayMap.get(opus);
-  if (!flay) throw new Error(`Archive Flay not found: ${opus}`);
+  const flay = archiveStore.map.get(opus);
+  if (!flay) throw new HttpError(404, `Archive Flay not found: ${opus}`);
   return flay;
 }
 
 /** Instance Flay 맵 직접 접근 */
 export function getInstanceFlayMap(): Map<string, Flay> {
-  return instanceFlayMap;
+  return instanceStore.map;
 }
 
 /** Archive Flay 맵 직접 접근 */
 export function getArchiveFlayMap(): Map<string, Flay> {
-  return archiveFlayMap;
+  return archiveStore.map;
+}
+
+/**
+ * Archive Flay 를 Instance 맵으로 옮긴다. 파일은 이미 옮겨져 있고 flay.files 가 새 경로를 가리켜야 한다.
+ * 같은 opus 의 Instance Flay 가 이미 있으면 그 Flay 에 파일만 합친다.
+ * @param opus 옮길 Archive Flay 의 opus
+ */
+export function moveArchiveToInstance(opus: string): void {
+  const flay = getArchiveFlay(opus);
+  const existing = instanceStore.map.get(opus);
+
+  if (existing) {
+    for (const key of ['movie', 'subtitles', 'cover'] as const) {
+      existing.files[key] = [...new Set([...existing.files[key], ...flay.files[key]])];
+    }
+  } else {
+    flay.archive = false;
+    instanceStore.map.set(opus, flay);
+  }
+  computeFlayMeta(existing ?? flay);
+  archiveStore.map.delete(opus);
 }
 
 /** Instance Flay 맵을 다시 로드한다 */
 export async function reloadInstanceFlaySources(logger?: FlaySourceLogger): Promise<void> {
   const instancePaths = [config.flay.storagePath, ...config.flay.stagePaths, config.flay.coverPath];
-  await loadFlaySource(instancePaths, false, instanceFlayMap, logger);
+  await loadFlaySource(instanceStore, instancePaths, logger);
 }
 
 /** Archive Flay 맵을 다시 로드한다 */
 export async function reloadArchiveFlaySources(logger?: FlaySourceLogger): Promise<void> {
-  await loadFlaySource([config.flay.archivePath], true, archiveFlayMap, logger);
+  await loadFlaySource(archiveStore, [config.flay.archivePath], logger);
 }

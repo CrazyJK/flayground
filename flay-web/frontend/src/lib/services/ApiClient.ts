@@ -292,12 +292,7 @@ export default class ApiClient {
         return null; // 404 Not Found 응답은 null로 처리
       }
 
-      try {
-        const errorData = await response.json();
-        throw new Error(errorData.message || `API 요청 실패: ${response.status}`);
-      } catch (e) {
-        throw new Error(`API 요청 실패: ${response.status}`);
-      }
+      throw new Error(await this.#errorMessage(response, ['message', 'error']));
     }
 
     // 응답 타입에 따른 처리
@@ -327,14 +322,23 @@ export default class ApiClient {
 
     // 상태 코드에 따른 처리
     if (!response.ok) {
-      try {
-        const errorData = await response.json();
-        throw new Error(errorData.message || `API 요청 실패: ${response.status}`);
-      } catch (e) {
-        throw new Error(`API 요청 실패: ${response.status}`);
-      }
+      // error 필드는 읽지 않는다: /download 가 { error } 를 주고, 호출부(page.crawling)는 상태 코드 문구로 403/503 을 판별한다
+      throw new Error(await this.#errorMessage(response, ['message']));
     }
 
     return response;
+  }
+
+  /**
+   * 실패 응답 본문에서 서버 오류 메시지를 꺼낸다.
+   *
+   * @param response - 실패한 응답
+   * @param keys - 메시지를 찾을 본문 필드 이름(앞쪽 우선)
+   * @returns 서버 메시지. 본문이 JSON 이 아니거나 메시지가 없으면 `API 요청 실패: <상태코드>`
+   */
+  static async #errorMessage(response: Response, keys: ('message' | 'error')[]): Promise<string> {
+    const body = (await response.json().catch(() => null)) as { message?: unknown; error?: unknown } | null;
+    const message = keys.map((key) => body?.[key]).find((value): value is string => typeof value === 'string' && value !== '');
+    return message ?? `API 요청 실패: ${response.status}`;
   }
 }

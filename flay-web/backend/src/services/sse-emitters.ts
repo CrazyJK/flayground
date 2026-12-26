@@ -16,6 +16,8 @@ export type SseMessageType = 'Batch' | 'Notice' | 'CURL';
 export interface SseMessage {
   type: SseMessageType;
   message: string;
+  /** CURL 결과의 요청 주소(선택). 수신 측이 자기 요청의 결과인지 가려낸다 */
+  url?: string;
   /** CURL 등 실패 시 오류 사유(선택). 수신 측 자동 재시도 판단에 사용 */
   error?: string;
 }

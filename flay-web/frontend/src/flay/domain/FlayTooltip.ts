@@ -12,6 +12,8 @@ export class FlayTooltip extends GroundFlay {
   #etc: HTMLDivElement;
 
   #prevOpus: string | null = null;
+  /** show()·hide() 호출 순번. 늦게 끝난 이전 작업을 버리는 데 쓴다 */
+  #requestSeq = 0;
 
   constructor(width: number = 300) {
     super();
@@ -47,6 +49,7 @@ export class FlayTooltip extends GroundFlay {
    * @param y
    */
   show(flay: Flay, x: number, y: number): void {
+    const seq = ++this.#requestSeq;
     if (this.#prevOpus !== null) FlayFetch.clear(this.#prevOpus);
 
     let [left, top] = [x, y];
@@ -61,6 +64,8 @@ export class FlayTooltip extends GroundFlay {
 
     FlayFetch.getCoverURL(flay.opus)
       .then((coverURL) => {
+        if (seq !== this.#requestSeq) return; // 그 사이 숨겼거나 다른 flay 를 표시함
+        this.#prevOpus = flay.opus;
         this.classList.remove('hide');
         this.style.left = `${left}px`;
         this.style.top = `${top}px`;
@@ -71,17 +76,15 @@ export class FlayTooltip extends GroundFlay {
         this.#etc.innerHTML = `${flay.video.rank}R - ${flay.release} - ${flay.video.likes?.length || 0}S`;
         this.animate({ opacity: [0.1, 1] }, { duration: 300, fill: 'forwards' });
       })
-      .then(() => {
-        this.#prevOpus = flay.opus;
-      })
       .catch((error) => {
         console.error('FlayTooltip: Error fetching cover URL:', error);
       });
   }
 
   hide(): void {
+    const seq = ++this.#requestSeq;
     this.animate({ opacity: [1, 0.1] }, { duration: 200, fill: 'forwards' }).onfinish = () => {
-      this.classList.add('hide');
+      if (seq === this.#requestSeq) this.classList.add('hide');
     };
   }
 }

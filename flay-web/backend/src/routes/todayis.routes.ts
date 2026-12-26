@@ -4,6 +4,7 @@ import { Request, Response, Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { config } from '../config';
+import { sendFileWithRange } from '../services/stream-file';
 
 /**
  * @openapi
@@ -29,6 +30,15 @@ interface Todayis {
 const router = Router();
 
 /**
+ * 파일 경로에서 todayis id 를 만든다. 같은 경로는 목록을 다시 받아도 같은 값이다.
+ * @param filePath 파일 절대 경로
+ * @returns 경로의 SHA-256 해시 앞 32자리(16진수)
+ */
+export function todayisId(filePath: string): string {
+  return crypto.createHash('sha256').update(filePath).digest('hex').slice(0, 32);
+}
+
+/**
  * 지정된 todayis 디렉토리에서 영상 파일들을 검색한다.
  */
 function listTodayisFiles(): Todayis[] {
@@ -43,7 +53,7 @@ function listTodayisFiles(): Todayis[] {
       if (VIDEO_EXTS.has(ext)) {
         const stat = fs.statSync(filePath);
         result.push({
-          uuid: crypto.randomUUID(),
+          uuid: todayisId(filePath),
           fileName: path.basename(filePath),
           filePath,
           fileLength: stat.size,
@@ -120,12 +130,15 @@ router.get('/today-picks', (_req, res) => {
  */
 router.post('/today-picks/play', (req, res) => {
   const todayis: Todayis = req.body;
-  if (!todayis.filePath || !fs.existsSync(todayis.filePath)) {
+  if (!listTodayisFiles().some((t) => t.filePath === todayis.filePath)) {
     res.status(404).json({ message: '파일을 찾을 수 없습니다' });
     return;
   }
 
   const child = spawn(config.flay.playerApp, [todayis.filePath], { detached: true, stdio: 'ignore' });
+  child.on('error', (err) => {
+    console.error(`[Todayis] 플레이어 실행 오류: ${err.message}`);
+  });
   child.unref();
 
   res.status(204).end();
@@ -151,7 +164,7 @@ router.post('/today-picks/play', (req, res) => {
  */
 router.delete('/today-picks', (req, res) => {
   const todayis: Todayis = req.body;
-  if (!todayis.filePath || !fs.existsSync(todayis.filePath)) {
+  if (!listTodayisFiles().some((t) => t.filePath === todayis.filePath)) {
     res.status(404).json({ message: '파일을 찾을 수 없습니다' });
     return;
   }
@@ -176,34 +189,9 @@ router.get('/today-picks/stream/:uuid', (req: Request, res: Response) => {
     return;
   }
 
-  const stat = fs.statSync(todayis.filePath);
-  const fileSize = stat.size;
   const ext = path.extname(todayis.filePath).substring(1).toLowerCase();
-  const range = req.headers.range;
-
   const contentType = ext === 'mp4' ? 'video/mp4' : ext === 'mkv' ? 'video/x-matroska' : 'application/octet-stream';
-
-  if (range) {
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    const chunkSize = end - start + 1;
-
-    const stream = fs.createReadStream(todayis.filePath, { start, end });
-    res.writeHead(206, {
-      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': chunkSize,
-      'Content-Type': contentType,
-    });
-    stream.pipe(res);
-  } else {
-    res.writeHead(200, {
-      'Content-Length': fileSize,
-      'Content-Type': contentType,
-    });
-    fs.createReadStream(todayis.filePath).pipe(res);
-  }
+  sendFileWithRange(req, res, todayis.filePath, contentType);
 });
 
 export default router;

@@ -1,6 +1,5 @@
 import Database from 'better-sqlite3';
-import fs from 'fs';
-import path from 'path';
+import { openDb } from './open-db';
 
 /** Push 구독 정보 */
 export interface PushSubscription {
@@ -29,15 +28,7 @@ let db: Database.Database;
  * Java H2 + JPA PushSubscriptionRepository 대응
  */
 function init(): void {
-  const dbPath = path.resolve(process.cwd(), 'data', 'push-subscriptions.db');
-
-  // data 디렉토리 생성
-  const dataDir = path.dirname(dbPath);
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-
-  db = new Database(dbPath);
+  db = openDb('push-subscriptions.db');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS push_subscription (
@@ -52,7 +43,7 @@ function init(): void {
   `);
 
   const count = (db.prepare('SELECT COUNT(*) as cnt FROM push_subscription').get() as any).cnt;
-  console.log(`[PushSubscription] ${count} 건 - ${dbPath}`);
+  console.log(`[PushSubscription] ${count} 건 - ${db.name}`);
 }
 
 /** 모든 구독 목록 */

@@ -34,7 +34,9 @@ export class HttpError extends Error {
  * 모든 라우트에서 발생한 에러를 잡아 일관된 JSON 응답으로 변환한다.
  */
 export function errorHandler(err: Error, req: Request, res: Response, _next: NextFunction): void {
-  const status = err instanceof HttpError ? err.status : 500;
+  // HttpError 와 body-parser 처럼 status/statusCode 를 가진 오류는 그 상태 코드를 쓴다
+  const { status: errStatus, statusCode } = err as { status?: unknown; statusCode?: unknown };
+  const status = [errStatus, statusCode].find((code): code is number => typeof code === 'number' && code >= 400 && code < 600) ?? 500;
   const message = err.message || 'Internal Server Error';
 
   console.error(`[ERROR] ${req.method} ${req.path} - ${status} ${message}`);
@@ -42,8 +44,8 @@ export function errorHandler(err: Error, req: Request, res: Response, _next: Nex
     console.error(err.stack);
   }
 
-  // 브라우저 요청(HTML 수락)인 경우 에러 페이지 HTML 반환
-  if (req.accepts('html')) {
+  // API 가 아닌 경로의 브라우저 요청(HTML 수락)은 에러 페이지 HTML 반환
+  if (!req.originalUrl.startsWith('/api/') && req.accepts('html')) {
     const errorPagePath = path.join(ERROR_PAGE_DIR, `${status}.html`);
     if (fs.existsSync(errorPagePath)) {
       res.status(status).sendFile(errorPagePath);

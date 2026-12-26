@@ -45,6 +45,8 @@ export default class FlayPagination extends GroundFlay {
   progressBar: HTMLDivElement;
   /** 커버 썸네일 */
   coverThumbnail: HTMLDivElement;
+  /** 리스너와 타이머 해제용 */
+  #abort: AbortController | null = null;
 
   constructor() {
     super();
@@ -79,153 +81,189 @@ export default class FlayPagination extends GroundFlay {
     if (!randomPopupButton || !randomFlowButton) {
       throw new Error('Required button elements not found');
     }
+    const { signal } = (this.#abort = new AbortController());
 
-    document.addEventListener('videoPlayer', (e: Event) => {
-      const customEvent = e as CustomEvent<VideoPlayerEventDetail>;
-      this.active = !customEvent.detail.isPlay;
-    });
+    document.addEventListener(
+      'videoPlayer',
+      (e: Event) => {
+        const customEvent = e as CustomEvent<VideoPlayerEventDetail>;
+        this.active = !customEvent.detail.isPlay;
+      },
+      { signal }
+    );
 
-    window.addEventListener('wheel', (e: WheelEvent) => {
-      if (!this.active) return false;
-      if (e.ctrlKey) return false;
-      if ((e.target as Element)?.closest('#layer')) return false;
-      if ((e.target as Element)?.closest('.side-nav-bar')) return false;
+    window.addEventListener(
+      'wheel',
+      (e: WheelEvent) => {
+        if (!this.active) return false;
+        if (e.ctrlKey) return false;
+        if ((e.target as Element)?.closest('#layer')) return false;
+        if ((e.target as Element)?.closest('.side-nav-bar')) return false;
 
-      const [deltaX, deltaY] = [e.deltaX, e.deltaY];
+        const [deltaX, deltaY] = [e.deltaX, e.deltaY];
 
-      // 좌우 스크롤 디바운스 처리
-      if (Math.abs(deltaX) > Math.abs(deltaY)) {
-        const now = Date.now();
-        if (now - this.lastTypedTime < 150) return false;
-        this.lastTypedTime = now;
+        // 좌우 스크롤 디바운스 처리
+        if (Math.abs(deltaX) > Math.abs(deltaY)) {
+          const now = Date.now();
+          if (now - this.lastTypedTime < 150) return false;
+          this.lastTypedTime = now;
 
-        if (deltaX > 0) {
-          return this.#navigator(NEXT);
-        } else if (deltaX < 0) {
-          return this.#navigator(PREV);
+          if (deltaX > 0) {
+            return this.#navigator(NEXT);
+          } else if (deltaX < 0) {
+            return this.#navigator(PREV);
+          }
+          return false;
+        } else {
+          // 상하 스크롤
+          return this.#navigator(deltaY > 0 ? NEXT : PREV);
+        }
+      },
+      { signal }
+    );
+
+    window.addEventListener(
+      'keyup',
+      (e: KeyboardEvent) => {
+        e.stopPropagation();
+        if (!this.active) return false;
+
+        if (e.code.startsWith('Numpad') || e.code.startsWith('Digit')) {
+          if (randomPopupButton.classList.contains('input-mode')) {
+            const continueType = this.lastTypedTime > 0 && Date.now() - this.lastTypedTime < 1000 * 1;
+            if (continueType) {
+              randomPopupButton.innerHTML += e.key;
+            } else {
+              randomPopupButton.innerHTML = e.key;
+            }
+            this.randomEnd = Number(randomPopupButton.innerHTML);
+
+            this.lastTypedTime = Date.now();
+          }
+        }
+
+        switch (e.code) {
+          case 'ArrowRight':
+            return this.#navigator(NEXT);
+          case 'ArrowLeft':
+            return this.#navigator(PREV);
+          case 'ArrowUp':
+            return this.#navigator(BACK);
+          case 'Space':
+            return this.#navigator(RANDOM);
+          case 'Home':
+            return this.#navigator(FIRST);
+          case 'End':
+            return this.#navigator(LAST);
+          case 'PageUp':
+            return this.#navigator(PAGEUP);
+          case 'PageDown':
+            return this.#navigator(PAGEDOWN);
         }
         return false;
-      } else {
-        // 상하 스크롤
-        return this.#navigator(deltaY > 0 ? NEXT : PREV);
-      }
-    });
+      },
+      { signal }
+    );
 
-    window.addEventListener('keyup', (e: KeyboardEvent) => {
-      e.stopPropagation();
-      if (!this.active) return false;
+    window.addEventListener(
+      'mouseup',
+      (e: MouseEvent) => {
+        e.preventDefault();
+        if (!this.active) return false;
 
-      if (e.code.startsWith('Numpad') || e.code.startsWith('Digit')) {
-        if (randomPopupButton.classList.contains('input-mode')) {
-          const continueType = this.lastTypedTime > 0 && Date.now() - this.lastTypedTime < 1000 * 1;
-          if (continueType) {
-            randomPopupButton.innerHTML += e.key;
-          } else {
-            randomPopupButton.innerHTML = e.key;
-          }
-          this.randomEnd = Number(randomPopupButton.innerHTML);
-
-          this.lastTypedTime = Date.now();
+        /* MouseEvent: button */
+        switch (e.button) {
+          case 0: // 0: Main button pressed, usually the left button or the un-initialized state
+            break;
+          case 1: // 1: Auxiliary button pressed, usually the wheel button or the middle button (if present)
+            return this.#navigator(RANDOM);
+          case 2: // 2: Secondary button pressed, usually the right button
+            break;
+          case 3: // 3: Fourth button, typically the Browser Back button
+            return this.#navigator(NEXT);
+          case 4: // 4: Fifth button, typically the Browser Forward button
+            return this.#navigator(PREV);
         }
-      }
+        return false;
+      },
+      { signal }
+    );
 
-      switch (e.code) {
-        case 'ArrowRight':
-          return this.#navigator(NEXT);
-        case 'ArrowLeft':
-          return this.#navigator(PREV);
-        case 'ArrowUp':
-          return this.#navigator(BACK);
-        case 'Space':
-          return this.#navigator(RANDOM);
-        case 'Home':
-          return this.#navigator(FIRST);
-        case 'End':
-          return this.#navigator(LAST);
-        case 'PageUp':
-          return this.#navigator(PAGEUP);
-        case 'PageDown':
-          return this.#navigator(PAGEDOWN);
-      }
-      return false;
-    });
-
-    window.addEventListener('mouseup', (e: MouseEvent) => {
-      e.preventDefault();
-      if (!this.active) return false;
-
-      /* MouseEvent: button */
-      switch (e.button) {
-        case 0: // 0: Main button pressed, usually the left button or the un-initialized state
-          break;
-        case 1: // 1: Auxiliary button pressed, usually the wheel button or the middle button (if present)
-          return this.#navigator(RANDOM);
-        case 2: // 2: Secondary button pressed, usually the right button
-          break;
-        case 3: // 3: Fourth button, typically the Browser Back button
-          return this.#navigator(NEXT);
-        case 4: // 4: Fifth button, typically the Browser Forward button
-          return this.#navigator(PREV);
-      }
-      return false;
-    });
-
-    addResizeListener(() => {
+    const removeResizeListener = addResizeListener(() => {
       this.#display();
     }, true);
+    signal.addEventListener('abort', removeResizeListener);
 
-    randomPopupButton.addEventListener('mouseover', () => randomPopupButton.classList.add('input-mode'));
-    randomPopupButton.addEventListener('mouseout', () => randomPopupButton.classList.remove('input-mode'));
-    randomPopupButton.addEventListener('click', async () => {
-      this.querySelector('aside')?.remove();
-      const popupIndicators = this.appendChild(document.createElement('aside'));
-      const randomCount = Math.min(this.randomEnd, this.opusList.length);
-      const currOpusIndex = this.opusIndex;
+    randomPopupButton.addEventListener('mouseover', () => randomPopupButton.classList.add('input-mode'), { signal });
+    randomPopupButton.addEventListener('mouseout', () => randomPopupButton.classList.remove('input-mode'), { signal });
+    randomPopupButton.addEventListener(
+      'click',
+      async () => {
+        this.querySelector('aside')?.remove();
+        const popupIndicators = this.appendChild(document.createElement('aside'));
+        const randomCount = Math.min(this.randomEnd, this.opusList.length);
+        const currOpusIndex = this.opusIndex;
 
-      for (let i = 0; i < randomCount; i++) {
-        this.#decideOpus(RANDOM);
-        let randomPopup = window.open(`popup.flay.html?opus=${this.opus}&popupNo=${i + 1}`, `randomPopup.${i}`, 'width=800px,height=1280px');
-
-        randomPopupButton.innerHTML = String(randomCount - i);
-        randomPopupButton.animate([{ transform: 'scale(1.5)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
-
-        const popupIndicator = popupIndicators.appendChild(document.createElement('button'));
-        popupIndicator.innerHTML = String(i + 1);
-        popupIndicator.addEventListener('mouseover', () => randomPopup?.postMessage('over'));
-        popupIndicator.addEventListener('mouseout', () => randomPopup?.postMessage('out'));
-        popupIndicator.addEventListener('click', () => {
+        for (let i = 0; i < randomCount; i++) {
           this.#decideOpus(RANDOM);
-          randomPopup = window.open(`popup.flay.html?opus=${this.opus}&popupNo=${i + 1}`, `randomPopup.${i}`, 'width=800px,height=1280px');
+          let randomPopup = window.open(`popup.flay.html?opus=${this.opus}&popupNo=${i + 1}`, `randomPopup.${i}`, 'width=800px,height=1280px');
 
-          popupIndicator.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
-        });
+          randomPopupButton.innerHTML = String(randomCount - i);
+          randomPopupButton.animate([{ transform: 'scale(1.5)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
 
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
+          const popupIndicator = popupIndicators.appendChild(document.createElement('button'));
+          popupIndicator.innerHTML = String(i + 1);
+          popupIndicator.addEventListener('mouseover', () => randomPopup?.postMessage('over'));
+          popupIndicator.addEventListener('mouseout', () => randomPopup?.postMessage('out'));
+          popupIndicator.addEventListener('click', () => {
+            this.#decideOpus(RANDOM);
+            randomPopup = window.open(`popup.flay.html?opus=${this.opus}&popupNo=${i + 1}`, `randomPopup.${i}`, 'width=800px,height=1280px');
 
-      randomPopupButton.innerHTML = String(randomCount);
-      this.opusIndex = currOpusIndex;
-    });
+            popupIndicator.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
+          });
+
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+
+        randomPopupButton.innerHTML = String(randomCount);
+        this.opusIndex = currOpusIndex;
+      },
+      { signal }
+    );
 
     const INTERVAL = 10;
     let randomFlowInterval: ReturnType<typeof setInterval> | undefined;
-    randomFlowButton.addEventListener('click', () => {
-      randomFlowButton.animate([{ transform: 'scale(1.5)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
-      if (randomFlowButton.toggleAttribute('start')) {
-        let countDown = INTERVAL;
-        randomFlowInterval = setInterval(() => {
-          randomFlowButton.innerHTML = String(--countDown);
-          if (countDown === 0) {
-            randomFlowButton.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 400, iterations: 1 });
-            this.#navigator(RANDOM);
-            countDown = INTERVAL;
-          }
-        }, 1000);
-      } else {
-        randomFlowButton.innerHTML = 'F';
-        clearInterval(randomFlowInterval);
-      }
+    signal.addEventListener('abort', () => {
+      clearInterval(randomFlowInterval);
+      randomFlowButton.removeAttribute('start');
+      randomFlowButton.innerHTML = 'F';
     });
+    randomFlowButton.addEventListener(
+      'click',
+      () => {
+        randomFlowButton.animate([{ transform: 'scale(1.5)' }, { transform: 'none' }], { duration: 500, iterations: 1 });
+        if (randomFlowButton.toggleAttribute('start')) {
+          let countDown = INTERVAL;
+          randomFlowInterval = setInterval(() => {
+            randomFlowButton.innerHTML = String(--countDown);
+            if (countDown === 0) {
+              randomFlowButton.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 400, iterations: 1 });
+              this.#navigator(RANDOM);
+              countDown = INTERVAL;
+            }
+          }, 1000);
+        } else {
+          randomFlowButton.innerHTML = 'F';
+          clearInterval(randomFlowInterval);
+        }
+      },
+      { signal }
+    );
+  }
+
+  /** 리스너를 해제하고 랜덤 흐름을 멈춥니다. */
+  disconnectedCallback(): void {
+    this.#abort?.abort();
   }
 
   /**

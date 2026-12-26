@@ -1,55 +1,14 @@
 import { AI_ENABLED, generate } from '@ai/index-proxy';
 import GroundFlay from '@base/GroundFlay';
-import PlayTimeDB from '@flay/idb/PlayTimeDB';
 import { FlayBasket } from '@flay/panel/FlayBasket';
+import { FlixCover } from '@flay/panel/FlixCover';
+import { loadPlayTime, savePlayTime } from '@flay/panel/playTimeStore';
 import ApiClient from '@lib/services/ApiClient';
 import FlayFetch, { Flay, Tag, TagGroup } from '@lib/services/FlayFetch';
 import { popupFlay } from '@lib/services/FlaySearch';
 import basketSVG from '@svg/basket';
 import controlsSVG from '@svg/controls';
 import './FlayFlix.scss';
-
-/**
- * FlayFlix용 커버 커스텀 엘리먼트.
- * 이미지 + 호버 시 하단에 겹쳐 보이는 정보 패널 (title, opus, actress)
- */
-class FlixCover extends GroundFlay {
-  private img!: HTMLImageElement;
-
-  constructor() {
-    super();
-    this.innerHTML = `
-      <img decoding="async" draggable="false" />
-      <div class="flix-cover-info">
-        <div class="flix-cover-title"></div>
-        <div class="flix-cover-desc"></div>
-      </div>
-    `;
-    this.img = this.querySelector('img') as HTMLImageElement;
-  }
-
-  /**
-   * Flay 데이터로 커버를 설정한다
-   * @param flay Flay 객체
-   */
-  setFlay(flay: Flay) {
-    this.dataset.opus = flay.opus;
-    this.img.dataset.src = ApiClient.buildUrl(`/static/cover/${flay.opus}`);
-    this.img.alt = flay.title;
-
-    const titleEl = this.querySelector('.flix-cover-title') as HTMLElement;
-    const descEl = this.querySelector('.flix-cover-desc') as HTMLElement;
-    titleEl.textContent = flay.title;
-    descEl.textContent = `${flay.opus}  ${flay.actressList.join(', ')}`;
-  }
-
-  /** lazy load용 img 요소 반환 */
-  getImg(): HTMLImageElement {
-    return this.img;
-  }
-}
-
-customElements.define('flix-cover', FlixCover);
 
 /** 재생 시간 저장 주기 (ms) */
 const PLAY_TIME_SAVE_INTERVAL = 60_000;
@@ -70,13 +29,18 @@ export class FlayFlix extends GroundFlay {
   private tagGroups: TagGroup[] = [];
   private tags: Tag[] = [];
   private opus: string | null = null;
+  /** video 에 실제로 걸려 있는 opus. 재생 위치는 이 opus 로 저장한다 */
+  private playingOpus: string | null = null;
   /** 최근 재생된 태그와 그 횟수를 저장하는 맵 */
   private recentTags: Map<number, number> = new Map();
   private lazyObserver!: IntersectionObserver;
   /** 커버 이미지 lazy load 용 IntersectionObserver */
   private coverObserver!: IntersectionObserver;
-  private playTimeDB = new PlayTimeDB();
   private playTimeTimer: ReturnType<typeof setInterval> | null = null;
+  /** 연결 중에 등록한 전역 리스너와 진행 중인 로드를 분리 시 정리하는 컨트롤러 */
+  private abortController = new AbortController();
+  /** Basket 행 갱신 순번. 늦게 끝난 이전 갱신을 버리는 데 사용 */
+  private basketSeq = 0;
   /** opus → Flay 캐시 */
   private flayCache = new Map<string, Flay>();
   /** tag별 전체/liked 집계 */
@@ -148,12 +112,6 @@ export class FlayFlix extends GroundFlay {
         FlayBasket.add(this.opus);
         document.dispatchEvent(new CustomEvent(FlayBasket.EVENT_BASKET_ADD));
       }
-    });
-
-    // 바스켓 변경 감지 → Basket 행 실시간 업데이트
-    document.addEventListener(FlayBasket.EVENT_BASKET_ADD, () => this.refreshBasketRow());
-    window.addEventListener('storage', (e) => {
-      if (e.key === 'flay-basket') void this.refreshBasketRow();
     });
 
     this.flayTitle.style.cursor = 'pointer';
@@ -241,26 +199,68 @@ export class FlayFlix extends GroundFlay {
   }
 
   async connectedCallback() {
+    this.abortController = new AbortController();
+    const { signal } = this.abortController;
+
+    // 바스켓 변경 감지 → Basket 행 실시간 업데이트
+    document.addEventListener(FlayBasket.EVENT_BASKET_ADD, () => void this.refreshBasketRow(), { signal });
+    window.addEventListener(
+      'storage',
+      (e) => {
+        if (e.key === 'flay-basket') void this.refreshBasketRow();
+      },
+      { signal }
+    );
+
     // 스켈레톤 즉시 표시
     this.showSkeleton();
 
     // 1단계: opus 목록 가져와서 랜덤 비디오 즉시 재생
-    this.opusList = await FlayFetch.getOpusList({});
-    this.opus = this.opusList[Math.floor(Math.random() * this.opusList.length)] || null;
+    try {
+      this.opusList = await FlayFetch.getOpusList({});
+    } catch (error) {
+      if (!signal.aborted) this.showLoadError(error);
+      return;
+    }
+    if (signal.aborted) return;
+    this.opus = this.opusList[Math.floor(Math.random() * this.opusList.length)] ?? null;
     if (this.opus) this.playOpus();
 
     // 2단계: 나머지 데이터 로드 → 태그 렌더링 + AI 추천
-    void this.fetchData();
+    void this.fetchData(signal);
+  }
+
+  /** 마지막 재생 위치를 저장하고 전역 리스너·옵저버·타이머를 정리한다 */
+  disconnectedCallback() {
+    this.abortController.abort();
+    this.basketSeq++;
+    this.lazyObserver.disconnect();
+    this.coverObserver.disconnect();
+    this.stopPlayTimeTracking();
+    this.playingOpus = null;
   }
 
   // ── 데이터 로드 ──────────────────────────────────────────────
 
-  /** 태그 그룹, 태그 목록, 최근 재생 이력을 로드하고 렌더링을 시작한다 */
-  private async fetchData() {
+  /**
+   * 데이터 로드 실패를 화면에 표시한다
+   * @param error 실패 원인
+   */
+  private showLoadError(error: unknown) {
+    console.error('데이터 로드 오류:', error);
+    this.innerHTML = `<h1>Welcome to Flay</h1><p>데이터 로드 실패</p>`;
+  }
+
+  /**
+   * 태그 그룹, 태그 목록, 최근 재생 이력을 로드하고 렌더링을 시작한다
+   * @param signal 분리되면 abort 되는 signal. 이후의 렌더링을 중단한다
+   */
+  private async fetchData(signal: AbortSignal) {
     try {
       const [tagGroups, tags, histories, allFlays] = await Promise.all([FlayFetch.getTagGroups(), FlayFetch.getTagListWithCount(), FlayFetch.getHistoryListByAction('PLAY', 30), FlayFetch.getFlayAll()]);
+      if (signal.aborted) return;
       this.tagGroups = tagGroups;
-      this.tags = tags.filter((tag) => (tag.count || 0) > 0);
+      this.tags = tags.filter((tag) => (tag.count ?? 0) > 0);
       this.recentTags = new Map<number, number>();
 
       // 모든 flay를 캐시에 저장 (이후 중복 요청 방지)
@@ -290,9 +290,10 @@ export class FlayFlix extends GroundFlay {
       const playedOpusList = histories.map((h) => h.opus).filter((opus) => this.opusList.includes(opus));
       if (playedOpusList.length > 0) {
         const playedFlays = await this.cachedGetFlayList(...playedOpusList);
+        if (signal.aborted) return;
         playedFlays.forEach((flay) => {
           flay.video.tags.forEach((tag) => {
-            this.recentTags.set(tag.id, (this.recentTags.get(tag.id) || 0) + 1);
+            this.recentTags.set(tag.id, (this.recentTags.get(tag.id) ?? 0) + 1);
           });
         });
       }
@@ -302,8 +303,7 @@ export class FlayFlix extends GroundFlay {
       void this.renderBasketRow();
       if (AI_ENABLED) void this.renderAIRecommendations();
     } catch (error) {
-      console.error('데이터 로드 오류:', error);
-      this.innerHTML = `<h1>Welcome to Flay</h1><p>데이터 로드 실패</p>`;
+      if (!signal.aborted) this.showLoadError(error);
     }
   }
 
@@ -328,36 +328,45 @@ export class FlayFlix extends GroundFlay {
     this.stopPlayTimeTracking();
 
     const opus = this.opus!;
+    this.playingOpus = opus;
     this.video.poster = ApiClient.buildUrl(`/static/cover/${opus}`);
     this.video.src = ApiClient.buildUrl(`/flays/${opus}/stream/movie/0`);
 
+    // 이전 영상이 메타데이터를 읽기 전에 받아 둔 시작 위치가 새 영상에 적용되지 않도록 초기화
+    this.video.currentTime = 0;
+
     // 저장된 재생 위치가 있으면 이어재생
-    void this.playTimeDB.select(opus).then((record) => {
-      console.log('저장된 재생 위치', opus, record);
-      if (record && record.time > 0 && record.duration > 0 && record.time < record.duration - 5) {
-        this.video.currentTime = record.time;
-      }
-    });
+    loadPlayTime(opus)
+      .then((record) => {
+        if (this.playingOpus !== opus) return; // 조회하는 동안 다른 영상으로 바뀜
+        console.log('저장된 재생 위치', opus, record);
+        if (record && record.time > 0 && record.duration > 0 && record.time < record.duration - 5) {
+          this.video.currentTime = record.time;
+        }
+      })
+      .catch((error: unknown) => console.error('재생 위치 조회 오류:', opus, error));
 
     this.startPlayTimeTracking(opus);
 
     // 캐시에서 먼저 찾고, 없으면 서버에서 조회
     const cached = this.flayCache.get(opus);
     const flayPromise = cached ? Promise.resolve(cached) : FlayFetch.getFlay(opus);
-    void flayPromise.then((flay) => {
-      if (!flay) return;
-      this.flayTitle.textContent = flay.title;
-      this.flayActress.textContent = flay.actressList.join(', ');
-      this.flayOpus.textContent = flay.opus;
-      this.flayRelease.textContent = flay.release;
-      this.flayTags.textContent = flay.video.tags.map((tag) => tag.name).join(', ');
-    });
+    flayPromise
+      .then((flay) => {
+        if (!flay || this.playingOpus !== opus) return;
+        this.flayTitle.textContent = flay.title;
+        this.flayActress.textContent = flay.actressList.join(', ');
+        this.flayOpus.textContent = flay.opus;
+        this.flayRelease.textContent = flay.release;
+        this.flayTags.textContent = flay.video.tags.map((tag) => tag.name).join(', ');
+      })
+      .catch((error: unknown) => console.error('flay 정보 조회 오류:', opus, error));
   }
 
   /** 랜덤 opus를 선택하여 재생한다 */
   private playRandomOpus() {
     if (this.opusList.length === 0) return;
-    this.opus = this.opusList[Math.floor(Math.random() * this.opusList.length)] || null;
+    this.opus = this.opusList[Math.floor(Math.random() * this.opusList.length)] ?? null;
     if (this.opus) {
       this.playOpus();
       this.playPauseBtn.innerHTML = controlsSVG.pause;
@@ -367,7 +376,7 @@ export class FlayFlix extends GroundFlay {
   /** 재생/일시정지를 토글한다 */
   private togglePlayPause() {
     if (this.video.paused) {
-      void this.video.play();
+      this.video.play().catch((error: unknown) => console.error('재생 오류:', error));
       this.playPauseBtn.innerHTML = controlsSVG.pause;
     } else {
       this.video.pause();
@@ -375,11 +384,11 @@ export class FlayFlix extends GroundFlay {
     }
   }
 
-  /** 1분 주기로 PlayTimeDB에 재생 위치를 저장한다 */
+  /** 1분 주기로 재생 위치를 저장한다 */
   private startPlayTimeTracking(opus: string) {
     this.playTimeTimer = setInterval(() => {
       if (this.video.paused || this.video.ended) return;
-      void this.playTimeDB.update(opus, this.video.currentTime, this.video.duration);
+      savePlayTime(opus, this.video.currentTime, this.video.duration);
     }, PLAY_TIME_SAVE_INTERVAL);
   }
 
@@ -389,8 +398,8 @@ export class FlayFlix extends GroundFlay {
       clearInterval(this.playTimeTimer);
       this.playTimeTimer = null;
     }
-    if (this.opus && this.video.currentTime > 0) {
-      void this.playTimeDB.update(this.opus, this.video.currentTime, this.video.duration);
+    if (this.playingOpus) {
+      savePlayTime(this.playingOpus, this.video.currentTime, this.video.duration);
     }
   }
 
@@ -411,6 +420,7 @@ export class FlayFlix extends GroundFlay {
   /** 로딩 중 스켈레톤 UI를 태그 컨테이너에 표시한다 */
   private showSkeleton() {
     const tagContainer = this.querySelector('.tag-container') as HTMLElement;
+    tagContainer.replaceChildren(); // 다시 연결된 경우 이전 행을 비운다
 
     // AI 추천 전용 스켈레톤 (맨 위, AI 응답 후 제거)
     if (AI_ENABLED) {
@@ -443,16 +453,16 @@ export class FlayFlix extends GroundFlay {
     const sortedTags = [...this.tags].sort((a, b) => {
       const sa = this.tagStats.get(a.id);
       const sb = this.tagStats.get(b.id);
-      return (sb?.hotScore || 0) - (sa?.hotScore || 0);
+      return (sb?.hotScore ?? 0) - (sa?.hotScore ?? 0);
     });
 
     sortedTags.forEach((tag, index) => {
-      const groupName = groupNameMap.get(tag.group) || '';
+      const groupName = groupNameMap.get(tag.group) ?? '';
       const stat = this.tagStats.get(tag.id);
-      const totalCount = stat?.totalCount || 0;
-      const likedCount = stat?.likedCount || 0;
+      const totalCount = stat?.totalCount ?? 0;
+      const likedCount = stat?.likedCount ?? 0;
       const rate = totalCount > 0 ? Math.round((likedCount / totalCount) * 100) : 0;
-      const hotScore = stat?.hotScore?.toFixed(2) || '0.00';
+      const hotScore = stat?.hotScore?.toFixed(2) ?? '0.00';
 
       const tagElement = document.createElement('div');
       tagElement.id = `tag-${tag.id}`;
@@ -537,11 +547,19 @@ export class FlayFlix extends GroundFlay {
     scrollLeftBtn?.addEventListener('click', () => flaysContainer.scrollTo({ left: 0, behavior: 'smooth' }));
     scrollRightBtn?.addEventListener('click', () => flaysContainer.scrollTo({ left: flaysContainer.scrollWidth, behavior: 'smooth' }));
 
-    const flayList = await FlayFetch.getFlayListByTagId(tagId);
+    let flayList: Flay[];
+    try {
+      flayList = await FlayFetch.getFlayListByTagId(tagId);
+    } catch (error) {
+      console.error('태그 flay 목록 로드 오류:', tagId, error);
+      flaysContainer.innerHTML = ''; // 로딩 표시 제거
+      return;
+    }
+    if (!tagElement.isConnected) return;
 
     // 가중 랜덤 셔플: 현재 태그 제외, recentTags 합산을 가중치로 사용
     const weighted = flayList.map((flay) => {
-      const score = flay.video.tags.reduce((sum, t) => sum + (t.id !== tagId ? this.recentTags.get(t.id) || 0 : 0), 0);
+      const score = flay.video.tags.reduce((sum, t) => sum + (t.id !== tagId ? (this.recentTags.get(t.id) ?? 0) : 0), 0);
       return { flay, weight: score + 1 };
     });
     for (let i = weighted.length - 1; i > 0; i--) {
@@ -579,14 +597,30 @@ export class FlayFlix extends GroundFlay {
 
   // ── 특수 행 (Basket / AI 추천) ────────────────────────────────
 
+  /**
+   * 바스켓 행에 표시할 flay 목록을 가져온다
+   * @param opusList 바스켓의 opus 목록
+   * @returns flay 목록. 조회에 실패했거나 그 사이 더 새로운 갱신이 시작됐으면 null
+   */
+  private async getBasketFlays(opusList: string[]): Promise<Flay[] | null> {
+    const seq = ++this.basketSeq;
+    try {
+      const flays = await this.cachedGetFlayList(...opusList);
+      return seq === this.basketSeq ? flays : null;
+    } catch (error) {
+      console.error('Basket 목록 로드 오류:', error);
+      return null;
+    }
+  }
+
   /** 바스켓에 담긴 flay 목록을 태그 컨테이너 맨 위에 행으로 삽입한다 */
   private async renderBasketRow() {
     const basket = FlayBasket.getAll();
     if (basket.size === 0) return;
     const shuffledBasket = Array.from(basket).sort(() => Math.random() - 0.5);
 
-    const flays = await this.cachedGetFlayList(...shuffledBasket);
-    if (flays.length === 0) return;
+    const flays = await this.getBasketFlays(shuffledBasket);
+    if (!flays || flays.length === 0) return;
 
     this.renderTagRow('Basket', flays, true);
     const tagContainer = this.querySelector('.tag-container') as HTMLElement;
@@ -605,12 +639,14 @@ export class FlayFlix extends GroundFlay {
     const existingRow = tagContainer.querySelector('.tag-basket');
 
     if (basket.size === 0) {
+      this.basketSeq++; // 진행 중인 이전 갱신을 무효화
       existingRow?.remove();
       return;
     }
 
     const basketArray = Array.from(basket);
-    const flays = await this.cachedGetFlayList(...basketArray);
+    const flays = await this.getBasketFlays(basketArray);
+    if (!flays) return;
     if (flays.length === 0) {
       existingRow?.remove();
       return;

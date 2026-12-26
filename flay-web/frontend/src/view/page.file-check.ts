@@ -1,5 +1,6 @@
 import FilePasswordChecker, { PasswordCheckResult } from '@lib/security/FilePasswordChecker';
 import FileUtils from '@lib/media/FileUtils';
+import StringUtils from '@lib/common/StringUtils';
 import './inc/Page';
 import './page.file-check.scss';
 
@@ -78,7 +79,7 @@ async function processFiles(files: FileList): Promise<void> {
 function addPendingRow(file: File): HTMLTableRowElement {
   const tr = document.createElement('tr');
   tr.innerHTML = `
-    <td class="col-name">${escapeHtml(file.name)}</td>
+    <td class="col-name">${StringUtils.escapeHtml(file.name)}</td>
     <td class="col-format">-</td>
     <td class="col-size">${FileUtils.formatSize(file.size)}</td>
     <td class="col-status status-processing">검사 중...</td>
@@ -95,8 +96,8 @@ function addPendingRow(file: File): HTMLTableRowElement {
 function updateRow(tr: HTMLTableRowElement, result: PasswordCheckResult): void {
   const { statusClass, statusText } = getStatusDisplay(result);
   tr.innerHTML = `
-    <td class="col-name">${escapeHtml(result.fileName)}</td>
-    <td class="col-format">${escapeHtml(result.format)}</td>
+    <td class="col-name">${StringUtils.escapeHtml(result.fileName)}</td>
+    <td class="col-format">${StringUtils.escapeHtml(result.format)}</td>
     <td class="col-size">${FileUtils.formatSize(result.fileSize)}</td>
     <td class="col-status ${statusClass}">${statusText}</td>
   `;
@@ -125,13 +126,13 @@ function updateRowError(tr: HTMLTableRowElement, fileName: string, errorMsg: str
  * @returns 상태 클래스와 텍스트
  */
 function getStatusDisplay(result: PasswordCheckResult): { statusClass: string; statusText: string } {
-  if (result.message.includes('지원하지 않는')) {
+  if (result.status === 'unsupported') {
     return { statusClass: 'status-unsupported', statusText: '⚠ 미지원 형식' };
   }
-  if (result.message.includes('오류') || result.message.includes('파싱')) {
+  if (result.status === 'error') {
     return { statusClass: 'status-error', statusText: `⚠ ${result.message}` };
   }
-  if (result.hasPassword) {
+  if (result.status === 'locked') {
     return { statusClass: 'status-locked', statusText: '🔒 설정됨' };
   }
   return { statusClass: 'status-unlocked', statusText: '🔓 없음' };
@@ -142,13 +143,4 @@ function getStatusDisplay(result: PasswordCheckResult): { statusClass: string; s
  */
 function updateResultCount(): void {
   resultCount.textContent = rowCount > 0 ? `(${rowCount}건)` : '';
-}
-
-/**
- * HTML 특수문자를 이스케이프합니다.
- * @param str - 이스케이프할 문자열
- * @returns 이스케이프된 문자열
- */
-function escapeHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }

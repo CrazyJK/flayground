@@ -1,6 +1,7 @@
 import GroundMovie from '@base/GroundMovie';
 import RandomUtils from '@lib/common/RandomUtils';
 import ApiClient from '@lib/services/ApiClient';
+import StringUtils from '@lib/common/StringUtils';
 import './FacadeWebMovie.scss';
 
 interface TodayItem {
@@ -234,6 +235,10 @@ export class FacadeWebMovie extends GroundMovie {
    * - C : .cover 클래스 토글
    */
   private handleKeydown(event: KeyboardEvent): void {
+    // 글자를 입력하는 요소에서 친 키는 무시 (Shadow DOM 안의 입력창 포함)
+    const target = event.composedPath()[0];
+    if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, select'))) return;
+
     switch (event.key) {
       case 'f':
       case 'F':
@@ -320,7 +325,7 @@ export class FacadeWebMovie extends GroundMovie {
     console.log(this.currentItem);
     const flags = [this.video.muted && 'muted', this.video.loop && 'loop'].filter(Boolean).join(', ');
     const status = `Vol. ${Math.round(this.video.volume * 100)}${flags ? `, ${flags}` : ''}`;
-    this.description.innerHTML = `${this.currentItem.fileName}<br>${status}`;
+    this.description.innerHTML = `${StringUtils.escapeHtml(this.currentItem.fileName)}<br>${status}`;
     this.show(true, this.description);
     clearTimeout(this.descriptionTimeout ?? undefined);
     this.descriptionTimeout = setTimeout(() => this.show(false, this.description), 3000);

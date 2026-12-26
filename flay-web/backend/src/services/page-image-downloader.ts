@@ -10,6 +10,9 @@ import { config } from '../config';
  * Java PageImageDownloader 대응 - cheerio 기반
  */
 
+/** 리다이렉트를 따라가는 최대 횟수 */
+const MAX_REDIRECTS = 5;
+
 /** 다운로드 결과 */
 export interface DownloadResult {
   pageUrl: string;
@@ -70,7 +73,10 @@ export async function downloadPageImages(pageUrl: string, downloadDir: string, f
       title = pageUrl;
     }
     // 불법 문자 제거 및 정리
-    title = title.replace(/[:\\/%*?:|"<>]/g, '').replace(/\s+/g, '_');
+    title = title
+      .replace(/[:\\/%*?:|"<>]/g, '')
+      .replace(/\s+/g, '_')
+      .slice(0, 100); // 파일 이름 길이 제한을 넘지 않게 자른다
 
     // 4. 저장 디렉토리 생성
     const saveDir = path.join(downloadDir, folderName);
@@ -106,8 +112,13 @@ export async function downloadPageImages(pageUrl: string, downloadDir: string, f
   return result;
 }
 
-/** HTML 페이지를 가져온다 */
-function fetchHtml(url: string): Promise<string> {
+/**
+ * HTML 페이지를 가져온다. 리다이렉트는 MAX_REDIRECTS 번까지 따라간다.
+ * @param url 페이지 주소
+ * @param redirects 지금까지 따라간 리다이렉트 횟수
+ * @returns HTML 본문
+ */
+function fetchHtml(url: string, redirects = 0): Promise<string> {
   const timeout = config.flay.jsoupTimeout || 60000;
 
   return new Promise((resolve, reject) => {
@@ -115,7 +126,13 @@ function fetchHtml(url: string): Promise<string> {
     const req = client.get(url, { timeout }, (res) => {
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         // 리다이렉트 처리
-        fetchHtml(new URL(res.headers.location, url).href).then(resolve).catch(reject);
+        if (redirects >= MAX_REDIRECTS) {
+          reject(new Error(`리다이렉트가 너무 많습니다: ${url}`));
+          return;
+        }
+        fetchHtml(new URL(res.headers.location, url).href, redirects + 1)
+          .then(resolve)
+          .catch(reject);
         return;
       }
       let data = '';
@@ -162,8 +179,13 @@ function downloadImage(imgUrl: string, destDir: string, title: string, minimumSi
           resolve(null);
           return;
         }
-        fs.writeFileSync(filePath, buffer);
-        resolve(filePath);
+        try {
+          fs.writeFileSync(filePath, buffer);
+          resolve(filePath);
+        } catch (err: any) {
+          console.warn(`[PageDownload] 저장 실패: ${filePath} - ${err.message}`);
+          resolve(null);
+        }
       });
     });
     req.on('error', () => resolve(null));

@@ -146,16 +146,16 @@ export class ImagePage extends GroundImage {
 
       idArray.forEach((idPart, idx) => {
         currentId = idx === 0 ? idPart : `${currentId}_${idPart}`;
-        let folderDiv = this.querySelector('#' + currentId) as HTMLDivElement;
+        let folderDiv = this.querySelector('#' + CSS.escape(currentId)) as HTMLDivElement;
         if (!folderDiv) {
-          const parentElement = this.querySelector('#' + parentId) ?? this;
+          const parentElement = this.querySelector('#' + CSS.escape(parentId)) ?? this;
           folderDiv = parentElement.appendChild(document.createElement('div'));
           folderDiv.id = currentId;
           folderDiv.title = imagePath;
           const folderLabel = folderDiv.appendChild(document.createElement('label'));
           folderLabel.appendChild(document.createElement('span'));
           const nameLabel = folderLabel.appendChild(document.createElement('a'));
-          nameLabel.innerHTML = ImagePage.decodeID(idPart);
+          nameLabel.textContent = ImagePage.decodeID(idPart);
 
           if (idx === idArray.length - 1) {
             nameLabel.innerHTML += ` <i>(${images.length})</i>`;
@@ -227,6 +227,7 @@ export class ImagePage extends GroundImage {
       document.documentElement.style.cursor = '';
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseup', onMouseUp);
+      this.documentEventListeners = []; // 해제한 항목은 추적 목록에서도 비움
     };
 
     const mouseDownHandler = (e: Event) => {
@@ -256,7 +257,7 @@ export class ImagePage extends GroundImage {
   renderImage(images: ImageDomain[]): void {
     console.debug(images);
     const pathLabel = this.querySelector('#path');
-    if (pathLabel) pathLabel.innerHTML = images[0]!.path;
+    if (pathLabel) pathLabel.textContent = images[0]!.path;
 
     const countLabel = this.querySelector('#count');
     if (countLabel) countLabel.innerHTML = `${images.length} <small>images</small>`;
@@ -272,11 +273,11 @@ export class ImagePage extends GroundImage {
       const item = article!.appendChild(document.createElement('div'));
       item.dataset.lazyBackgroundImageUrl = ApiClient.buildUrl(`/static/image/${image.idx}`);
       item.title = `#${image.idx} - ${image.name} - ${FileUtils.formatSize(image.length)} - ${DateUtils.format(image.modified, 'yyyy-MM-dd')}`;
-      const clickHandler = () => {
+      // 폴더를 바꾸면 항목이 지워지므로 추적 목록에 넣지 않음
+      item.addEventListener('click', () => {
         void imageFrame.set(image.idx);
         previewLayer && previewLayer.classList.add('show');
-      };
-      this.addEventListenerTracked(item, 'click', clickHandler);
+      });
     });
 
     if (article!.firstChild) {

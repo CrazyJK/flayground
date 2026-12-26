@@ -20,12 +20,22 @@ let imageList: ImageEntry[] = [];
 let changed = false;
 
 /**
+ * 경로 파라미터를 이미지 번호로 바꾼다.
+ * @param text 경로 파라미터 문자열
+ * @returns 0 이상의 정수. 숫자로만 된 문자열이 아니면 NaN
+ */
+export function parseImageIdx(text: string | undefined): number {
+  return /^\d+$/.test(text ?? '') ? Number(text) : NaN;
+}
+
+/**
  * 지정된 이미지 디렉토리들을 스캔하여 이미지 목록을 구성한다.
  * Java LocalImageSource.load() 대응
  */
 function load(): void {
+  // 스캔이 끝난 뒤 교체해, 도중에 실패하면 이전 목록이 남는다
+  const nextList: ImageEntry[] = [];
   let idx = 0;
-  imageList = [];
 
   for (const dir of config.flay.imagePaths) {
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
@@ -36,7 +46,7 @@ function load(): void {
       const ext = path.extname(filePath).substring(1).toLowerCase();
       if (IMAGE_EXTS.has(ext)) {
         const stat = fs.statSync(filePath);
-        imageList.push({
+        nextList.push({
           idx: idx++,
           name: path.basename(filePath, path.extname(filePath)),
           path: path.dirname(filePath),
@@ -50,6 +60,7 @@ function load(): void {
     console.log(`[Image] ${String(count).padStart(5)} 파일    - ${dir}`);
   }
 
+  imageList = nextList;
   console.log(`[Image] ${String(imageList.length).padStart(5)} Image`);
 }
 
@@ -82,7 +93,7 @@ function size(): number {
 
 /** 인덱스로 이미지 조회 */
 function get(idx: number): ImageEntry {
-  if (idx < 0 || idx >= imageList.length) {
+  if (!Number.isInteger(idx) || idx < 0 || idx >= imageList.length) {
     throw new Error(`Image not found: idx=${idx}`);
   }
   return imageList[idx];
@@ -112,8 +123,13 @@ function markChanged(): void {
 function checkAndReload(): void {
   if (changed) {
     console.log('[Image] 변경 감지, 리로드');
-    load();
-    changed = false;
+    try {
+      load();
+      changed = false;
+    } catch (err: any) {
+      // 스캔 중 파일이 사라지는 경우 등 — 변경 플래그를 남겨 다음 주기에 다시 읽는다
+      console.error(`[Image] 리로드 실패: ${err.message}`);
+    }
   }
 }
 

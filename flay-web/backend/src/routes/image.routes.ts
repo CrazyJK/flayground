@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { imageUpload } from '../middleware/upload';
 import { paint } from '../services/flay-action-handler';
 import { downloadPageImages } from '../services/page-image-downloader';
-import { imageSource } from '../sources/image-source';
+import { imageSource, parseImageIdx } from '../sources/image-source';
 
 const router = Router();
 
@@ -109,7 +109,7 @@ router.post('/images', imageUpload.array('file'), (req, res) => {
  *         description: 찾을 수 없음
  */
 router.get('/images/:idx', (req, res) => {
-  const idx = parseInt(req.params.idx, 10);
+  const idx = parseImageIdx(req.params.idx);
   try {
     res.json(imageSource.get(idx));
   } catch (err: any) {
@@ -135,7 +135,7 @@ router.get('/images/:idx', (req, res) => {
  *         description: 찾을 수 없음
  */
 router.delete('/images/:idx', (req, res) => {
-  const idx = parseInt(req.params.idx, 10);
+  const idx = parseImageIdx(req.params.idx);
   try {
     imageSource.deleteByIdx(idx);
     res.status(204).end();
@@ -162,7 +162,7 @@ router.delete('/images/:idx', (req, res) => {
  *         description: 찾을 수 없음
  */
 router.post('/images/:idx/paint', (req, res) => {
-  const idx = parseInt(req.params.idx, 10);
+  const idx = parseImageIdx(req.params.idx);
   try {
     const image = imageSource.get(idx);
     paint(image.file);

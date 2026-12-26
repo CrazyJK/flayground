@@ -28,6 +28,9 @@ export default class FlayPage extends GroundFlay {
   flay: Flay;
   actress: Actress[];
 
+  /** set() 호출 순번. 늦게 끝난 이전 호출을 버리는 데 쓴다 */
+  #requestSeq = 0;
+
   constructor() {
     super();
 
@@ -54,12 +57,14 @@ export default class FlayPage extends GroundFlay {
    * @returns Promise<FullyFlay> Flay와 Actress 데이터
    */
   async set(data: string | FullyFlay, reload: boolean = false): Promise<FullyFlay> {
+    const seq = ++this.#requestSeq;
     if (typeof data === 'string') {
       this.opus = data;
       const fullFlay = await FlayFetch.getFullyFlay(data);
       if (!fullFlay) {
         throw new Error(`Flay not found for opus: ${data}`);
       }
+      if (seq !== this.#requestSeq) return fullFlay; // 그 사이 새 요청이 들어와 화면에 반영하지 않는다
       const { flay, actress } = fullFlay;
       this.flay = flay;
       this.actress = actress;

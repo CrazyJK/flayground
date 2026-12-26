@@ -1,8 +1,6 @@
 import Database from 'better-sqlite3';
-import fs from 'fs';
-import path from 'path';
-import { BACKEND_ROOT } from '../config';
 import { CrawlParsedPost, CrawlPost, CrawlRecord } from '../domain/crawling';
+import { openDb } from './open-db';
 
 /** crawl_post 행 */
 interface CrawlPostRow {
@@ -27,13 +25,7 @@ let db: Database.Database;
  * flay-ai API(별도 프로세스)도 같은 파일을 직접 읽고 쓰므로 WAL 모드와 busy_timeout 을 설정한다.
  */
 function init(): void {
-  // 백엔드 루트 기준(개발 src/·운영 dist/ 번들 양쪽에서 flay-web/backend/data/crawling.db)
-  const dbPath = path.join(BACKEND_ROOT, 'data', 'crawling.db');
-  const dataDir = path.dirname(dbPath);
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-  db = new Database(dbPath);
+  db = openDb('crawling.db');
   db.pragma('journal_mode = WAL');
   db.pragma('busy_timeout = 5000');
   db.exec(`
@@ -62,7 +54,7 @@ function init(): void {
   `);
   const seenCount = countSeen();
   const postCount = (db.prepare('SELECT COUNT(*) AS cnt FROM crawl_post').get() as { cnt: number }).cnt;
-  console.log(`[Crawling] 본 기록 ${seenCount} 건, 수집 포스트 ${postCount} 건 - ${dbPath}`);
+  console.log(`[Crawling] 본 기록 ${seenCount} 건, 수집 포스트 ${postCount} 건 - ${db.name}`);
 }
 
 /* ── 본 기록(crawl_seen) ── */

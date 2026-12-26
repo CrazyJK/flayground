@@ -8,6 +8,8 @@
  * - 파이 차트 기반 현재/리밸런싱 후 비교
  */
 
+import StringUtils from '@lib/common/StringUtils';
+
 /* ========== 타입 정의 ========== */
 
 /** 현재 보유 자산 행 데이터 */
@@ -113,27 +115,30 @@ export class PensionPlanner {
 
   /** 위험자산 보유 행 추가 */
   addCurrentRiskRow(d: AssetDefaults = {}): void {
-    const id = ++this.currentRiskId;
-    const tr = document.createElement('tr');
-    tr.id = `cr-${id}`;
-    tr.innerHTML = `
-      <td><input type="text" value="${d.name || ''}" placeholder="ETF 상품명" onchange="calculate()"></td>
-      <td><input type="text" value="${d.eval ? d.eval.toLocaleString('ko-KR') : ''}" placeholder="0" inputmode="numeric" style="text-align:right;" oninput="fmtEl(this)"></td>
-      <td style="text-align:center"><button class="btn-del" onclick="delCurrentRow('cr-${id}')">×</button></td>`;
-    document.getElementById('current-risk-body')!.appendChild(tr);
-    this.calculate();
+    this.addCurrentRow('risk', d);
   }
 
   /** 안전자산 보유 행 추가 */
   addCurrentSafeRow(d: AssetDefaults = {}): void {
-    const id = ++this.currentSafeId;
+    this.addCurrentRow('safe', d);
+  }
+
+  /**
+   * 보유 자산 행 추가 (위험/안전자산 공용)
+   * @param type - 'risk' 또는 'safe'
+   * @param d - 행 기본값
+   */
+  private addCurrentRow(type: 'risk' | 'safe', d: AssetDefaults): void {
+    const isRisk = type === 'risk';
+    const rowId = isRisk ? `cr-${++this.currentRiskId}` : `cs-${++this.currentSafeId}`;
+    const placeholder = isRisk ? 'ETF 상품명' : '안전자산 상품명';
     const tr = document.createElement('tr');
-    tr.id = `cs-${id}`;
+    tr.id = rowId;
     tr.innerHTML = `
-      <td><input type="text" value="${d.name || ''}" placeholder="안전자산 상품명" onchange="calculate()"></td>
+      <td><input type="text" value="${StringUtils.escapeHtml(d.name ?? '')}" placeholder="${placeholder}" onchange="calculate()"></td>
       <td><input type="text" value="${d.eval ? d.eval.toLocaleString('ko-KR') : ''}" placeholder="0" inputmode="numeric" style="text-align:right;" oninput="fmtEl(this)"></td>
-      <td style="text-align:center"><button class="btn-del" onclick="delCurrentRow('cs-${id}')">×</button></td>`;
-    document.getElementById('current-safe-body')!.appendChild(tr);
+      <td style="text-align:center"><button class="btn-del" onclick="delCurrentRow('${rowId}')">×</button></td>`;
+    document.getElementById(isRisk ? 'current-risk-body' : 'current-safe-body')!.appendChild(tr);
     this.calculate();
   }
 
@@ -162,13 +167,8 @@ export class PensionPlanner {
    * @param d - 행 기본값
    */
   private addPlanRow(type: 'risk' | 'safe', d: AssetDefaults = {}): void {
-    const isRisk = type === 'risk';
-    const id = isRisk ? ++this.planRiskId : ++this.planSafeId;
-    const prefix = isRisk ? 'pr' : 'ps';
-    const planBody = document.getElementById(isRisk ? 'plan-risk-body' : 'plan-safe-body')!;
-    const rows = Array.from(planBody.querySelectorAll('tr')) as HTMLTableRowElement[];
-    const placeholder = isRisk ? 'KOSPI 추종 ETF' : '안전자산 상품명';
-    const ratioClass = isRisk ? 'risk-ratio-input' : 'safe-ratio-input';
+    const planBody = document.getElementById(type === 'risk' ? 'plan-risk-body' : 'plan-safe-body')!;
+    const rows = Array.from(planBody.querySelectorAll('tr'));
     let ratio = 100;
     let name = d.name;
 
@@ -178,11 +178,11 @@ export class PensionPlanner {
       const factor = m / (m + 1);
       let sumNew = 0;
       rows.forEach((row) => {
-        const orig = Number(row.dataset.ratio) || Number((row.querySelector('input[type="number"]') as HTMLInputElement)?.value) || 0;
+        const orig = Number(row.dataset.ratio) || Number(row.querySelector<HTMLInputElement>('input[type="number"]')?.value) || 0;
         let newVal = Math.round(orig * factor);
         if (newVal < 1) newVal = 1;
         row.dataset.ratio = String(newVal);
-        const input = row.querySelector('input[type="number"]') as HTMLInputElement | null;
+        const input = row.querySelector<HTMLInputElement>('input[type="number"]');
         if (input) input.value = String(newVal);
         sumNew += newVal;
       });
@@ -194,31 +194,52 @@ export class PensionPlanner {
         const need = 1 - remain;
         lastVal = Math.max(1, lastVal - need);
         last.dataset.ratio = String(lastVal);
-        const lastInput = last.querySelector('input[type="number"]') as HTMLInputElement | null;
+        const lastInput = last.querySelector<HTMLInputElement>('input[type="number"]');
         if (lastInput) lastInput.value = String(lastVal);
         sumNew = rows.reduce((s, r) => s + (Number(r.dataset.ratio) || 0), 0);
         remain = Math.max(1, 100 - sumNew);
       }
       ratio = remain;
-      name = d.name || `신 상품${m + 1}`;
+      name = d.name || `신 상품${m + 1}`; // 빈 이름도 기본 이름으로
     } else {
-      ratio = d.ratio !== undefined ? d.ratio : 100;
-      name = d.name || '신 상품1';
+      ratio = d.ratio ?? 100;
+      name = d.name || '신 상품1'; // 빈 이름도 기본 이름으로
     }
 
-    const tr = document.createElement('tr');
-    tr.id = `${prefix}-${id}`;
-    tr.dataset.ratio = String(ratio);
-    tr.innerHTML = `
-      <td><input type="text" value="${name}" placeholder="${placeholder}" onchange="updateRatioBars('${type}');calculate();"></td>
-      <td><input type="number" class="${ratioClass} ratio-input" min="1" max="100" value="${ratio}" style="width:60px;font-size:13px;text-align:right;"></td>
-      <td style="text-align:right;font-weight:600;" class="alloc-amount">—</td>
-      <td style="text-align:center"><button class="btn-del" onclick="delPlanRow('${prefix}-${id}')">×</button></td>`;
-    planBody.appendChild(tr);
-    const newInput = tr.querySelector('input[type="number"]') as HTMLInputElement | null;
-    if (newInput) newInput.value = String(ratio);
+    this.appendPlanRow(type, name, ratio);
     this.updateRatioBars(type);
     this.calculate();
+  }
+
+  /**
+   * 계획 행 DOM 을 만들어 계획 표에 붙인다. 비율 재분배와 재계산은 하지 않는다
+   * @param type - 'risk' 또는 'safe'
+   * @param name - 상품명
+   * @param ratio - 비율
+   */
+  private appendPlanRow(type: 'risk' | 'safe', name: string, ratio: number): void {
+    const isRisk = type === 'risk';
+    const rowId = isRisk ? `pr-${++this.planRiskId}` : `ps-${++this.planSafeId}`;
+    const placeholder = isRisk ? 'KOSPI 추종 ETF' : '안전자산 상품명';
+    const ratioClass = isRisk ? 'risk-ratio-input' : 'safe-ratio-input';
+    const tr = document.createElement('tr');
+    tr.id = rowId;
+    tr.dataset.ratio = String(ratio);
+    tr.innerHTML = `
+      <td><input type="text" value="${StringUtils.escapeHtml(name)}" placeholder="${placeholder}" onchange="updateRatioBars('${type}');calculate();"></td>
+      <td><input type="number" class="${ratioClass} ratio-input" min="1" max="100" value="${ratio}" style="width:60px;font-size:13px;text-align:right;"></td>
+      <td style="text-align:right;font-weight:600;" class="alloc-amount">—</td>
+      <td style="text-align:center"><button class="btn-del" onclick="delPlanRow('${rowId}')">×</button></td>`;
+    // 비율 직접 입력: 드래그와 같이 dataset.ratio 를 갱신한 뒤 막대와 계산에 반영한다
+    const ratioInput = tr.querySelector<HTMLInputElement>('input[type="number"]')!;
+    ratioInput.addEventListener('change', () => {
+      const value = Math.max(1, Math.min(100, Math.round(Number(ratioInput.value) || 0)));
+      ratioInput.value = String(value);
+      tr.dataset.ratio = String(value);
+      this.updateRatioBars(type);
+      this.calculate();
+    });
+    document.getElementById(isRisk ? 'plan-risk-body' : 'plan-safe-body')!.appendChild(tr);
   }
 
   /** 위험자산 계획 행 추가 */
@@ -244,7 +265,7 @@ export class PensionPlanner {
     el.remove();
 
     // 남은 상품 비율을 기존 비중에 비례하여 재분배
-    const rows = Array.from(planBody.querySelectorAll('tr')) as HTMLTableRowElement[];
+    const rows = Array.from(planBody.querySelectorAll('tr'));
     const n = rows.length;
     if (n > 0) {
       const sumRem = rows.reduce((s, r) => s + (Number(r.dataset.ratio) || 0), 0) || 0;
@@ -255,7 +276,7 @@ export class PensionPlanner {
         rows.forEach((row, i) => {
           const val = i === n - 1 ? lastRemain : even;
           row.dataset.ratio = String(val);
-          const input = row.querySelector('input[type="number"]') as HTMLInputElement | null;
+          const input = row.querySelector<HTMLInputElement>('input[type="number"]');
           if (input) input.value = String(val);
         });
       } else {
@@ -266,7 +287,7 @@ export class PensionPlanner {
           let newVal = Math.round((orig / sumRem) * 100);
           if (newVal < 1) newVal = 1;
           row.dataset.ratio = String(newVal);
-          const input = row.querySelector('input[type="number"]') as HTMLInputElement | null;
+          const input = row.querySelector<HTMLInputElement>('input[type="number"]');
           if (input) input.value = String(newVal);
           sumNew += newVal;
         });
@@ -277,7 +298,7 @@ export class PensionPlanner {
           let lastVal = Number(last.dataset.ratio) || 0;
           lastVal = Math.max(1, lastVal + diff);
           last.dataset.ratio = String(lastVal);
-          const lastInput = last.querySelector('input[type="number"]') as HTMLInputElement | null;
+          const lastInput = last.querySelector<HTMLInputElement>('input[type="number"]');
           if (lastInput) lastInput.value = String(lastVal);
         }
       }
@@ -292,10 +313,10 @@ export class PensionPlanner {
   private getCurrentRows(bodyId: string): CurrentAssetRow[] {
     return Array.from(document.querySelectorAll(`#${bodyId} tr`))
       .map((tr) => {
-        const inputs = tr.querySelectorAll('input') as NodeListOf<HTMLInputElement>;
+        const inputs = tr.querySelectorAll('input');
         return {
-          name: inputs[0]?.value.trim() || '',
-          eval: pv(inputs[1]?.value || '0'),
+          name: inputs[0]?.value.trim() ?? '',
+          eval: pv(inputs[1]?.value ?? '0'),
         };
       })
       .filter((r) => r.eval > 0 || r.name);
@@ -305,10 +326,10 @@ export class PensionPlanner {
   private getPlanRows(bodyId: string): PlanRow[] {
     return Array.from(document.querySelectorAll(`#${bodyId} tr`))
       .map((tr) => {
-        const input = tr.querySelector('input') as HTMLInputElement | null;
+        const input = tr.querySelector('input');
         return {
-          name: input?.value.trim() || '',
-          ratio: parseFloat((tr as HTMLElement).dataset.ratio || '0') || 0,
+          name: input?.value.trim() ?? '',
+          ratio: parseFloat((tr as HTMLElement).dataset.ratio ?? '0') || 0,
         };
       })
       .filter((r) => r.name);
@@ -329,7 +350,7 @@ export class PensionPlanner {
 
     if (rows.length < 2) {
       rows[0]!.dataset.ratio = '100';
-      const input = rows[0]!.querySelector('input[type="number"]') as HTMLInputElement | null;
+      const input = rows[0]!.querySelector<HTMLInputElement>('input[type="number"]');
       if (input) input.value = '100';
       this.updateRatioBars(type);
       this.calculate();
@@ -360,7 +381,7 @@ export class PensionPlanner {
     // 모든 행의 input value와 dataset.ratio 동기화
     rows.forEach((tr) => {
       const ratio = Number(tr.dataset.ratio) || 0;
-      const input = tr.querySelector('input[type="number"]') as HTMLInputElement | null;
+      const input = tr.querySelector<HTMLInputElement>('input[type="number"]');
       if (input) input.value = String(ratio);
     });
 
@@ -429,7 +450,7 @@ export class PensionPlanner {
     }
 
     // 현재 비율 합계 계산 및 기본값 설정
-    const currentSum = rows.reduce((sum, tr) => sum + (parseFloat(tr.dataset.ratio || '0') || 0), 0);
+    const currentSum = rows.reduce((sum, tr) => sum + (parseFloat(tr.dataset.ratio ?? '0') || 0), 0);
     rows.forEach((tr, idx) => {
       if (!tr.dataset.ratio || tr.dataset.ratio === '0') {
         const remaining = Math.max(0, 100 - currentSum);
@@ -443,11 +464,11 @@ export class PensionPlanner {
     let barHtml = `<div class="ratio-stacked-bar" id="stacked-${type}">`;
 
     rows.forEach((tr, idx) => {
-      const name = (tr.querySelector('input') as HTMLInputElement).value.trim() || `상품 ${idx + 1}`;
-      const ratio = parseFloat(tr.dataset.ratio || '0') || 0;
+      const name = tr.querySelector('input')!.value.trim() || `상품 ${idx + 1}`;
+      const ratio = parseFloat(tr.dataset.ratio ?? '0') || 0;
       const colorClass = `${type}-${colorVariants[idx % colorVariants.length]}`;
       barHtml += `<div class="ratio-segment ${colorClass}" data-row-id="${tr.id}" style="flex:${ratio};">`;
-      barHtml += `<span class="segment-label">${name} ${ratio.toFixed(0)}%</span>`;
+      barHtml += `<span class="segment-label">${StringUtils.escapeHtml(name)} ${ratio.toFixed(0)}%</span>`;
       if (idx < rows.length - 1) {
         barHtml += `<div class="ratio-divider" data-index="${idx}"></div>`;
       }
@@ -635,37 +656,38 @@ export class PensionPlanner {
    */
   private buildPortfolioRows(planRows: PlanRow[], currentRows: CurrentAssetRow[], ratioSum: number, alloc: number, finalTotal: number, isSafe: boolean): string {
     let tbody = '';
-    if (planRows.length > 0 && ratioSum > 0) {
-      planRows.forEach((r) => {
-        const allocAmount = (r.ratio / ratioSum) * alloc;
-        const existingIdx = currentRows.findIndex((cr) => cr.name === r.name);
-        if (existingIdx !== -1) {
-          const total = currentRows[existingIdx]!.eval + allocAmount;
-          const tagClass = isSafe ? ' safe' : '';
-          tbody += `<tr>
-            <td>${r.name} <span class="tag${tagClass}">추가매수</span></td>
-            <td>${fmt(Math.round(total))}</td>
-            <td>${pct(total, finalTotal)}</td>
-          </tr>`;
-        } else {
-          tbody += `<tr>
-            <td>${r.name} <span class="tag">신규</span></td>
-            <td>${fmt(Math.round(allocAmount))}</td>
-            <td>${pct(allocAmount, finalTotal)}</td>
-          </tr>`;
-        }
-      });
-      // 추가 매수 안 된 기존 자산
-      currentRows.forEach((cr) => {
-        if (!planRows.find((pr) => pr.name === cr.name)) {
-          tbody += `<tr>
-            <td>${cr.name}</td>
-            <td>${fmt(Math.round(cr.eval))}</td>
-            <td>${pct(cr.eval, finalTotal)}</td>
-          </tr>`;
-        }
-      });
-    }
+    // 매수 배분을 받는 계획 상품. 계획이 없거나 비율 합이 0 이면 없다
+    const buyRows = ratioSum > 0 ? planRows : [];
+    buyRows.forEach((r) => {
+      const allocAmount = (r.ratio / ratioSum) * alloc;
+      const existingIdx = currentRows.findIndex((cr) => cr.name === r.name);
+      if (existingIdx !== -1) {
+        const total = currentRows[existingIdx]!.eval + allocAmount;
+        const tagClass = isSafe ? ' safe' : '';
+        const tagLabel = Math.round(allocAmount) < 0 ? '매도' : '추가매수';
+        tbody += `<tr>
+          <td>${StringUtils.escapeHtml(r.name)} <span class="tag${tagClass}">${tagLabel}</span></td>
+          <td>${fmt(Math.round(total))}</td>
+          <td>${pct(total, finalTotal)}</td>
+        </tr>`;
+      } else {
+        tbody += `<tr>
+          <td>${StringUtils.escapeHtml(r.name)} <span class="tag">신규</span></td>
+          <td>${fmt(Math.round(allocAmount))}</td>
+          <td>${pct(allocAmount, finalTotal)}</td>
+        </tr>`;
+      }
+    });
+    // 추가 매수 안 된 기존 자산
+    currentRows.forEach((cr) => {
+      if (!buyRows.find((pr) => pr.name === cr.name)) {
+        tbody += `<tr>
+          <td>${StringUtils.escapeHtml(cr.name)}</td>
+          <td>${fmt(Math.round(cr.eval))}</td>
+          <td>${pct(cr.eval, finalTotal)}</td>
+        </tr>`;
+      }
+    });
     return tbody;
   }
 
@@ -704,7 +726,7 @@ export class PensionPlanner {
       const tr = trows[i];
       if (!tr) return;
       tr.dataset.ratio = String(r.ratio);
-      const input = tr.querySelector('input[type="number"]') as HTMLInputElement | null;
+      const input = tr.querySelector<HTMLInputElement>('input[type="number"]');
       if (input) input.value = String(r.ratio);
     });
   }
@@ -722,16 +744,17 @@ export class PensionPlanner {
     if (saved && (saved.currentRisk?.length || saved.currentSafe?.length || saved.planRisk?.length)) {
       // 저장된 데이터 복원
       const cashEl = document.getElementById('i-cash') as HTMLInputElement;
-      if (cashEl && saved.cash) cashEl.value = saved.cash;
+      // 저장된 빈 문자열(현금 없음)도 복원해 HTML 기본값이 남지 않게 한다
+      if (cashEl && typeof saved.cash === 'string') cashEl.value = saved.cash;
 
       saved.currentRisk?.forEach((d) => this.addCurrentRiskRow(d));
       saved.currentSafe?.forEach((d) => this.addCurrentSafeRow(d));
 
       // 계획 행: 이름만 먼저 추가한 후 비율 직접 복원 (addPlanRow의 자동 재분배 무력화)
-      saved.planRisk?.forEach((d) => this.addPlanRowNameOnly('risk', d.name));
+      saved.planRisk?.forEach((d) => this.appendPlanRow('risk', d.name, 0));
       this.restorePlanRatios('risk', saved.planRisk ?? []);
 
-      saved.planSafe?.forEach((d) => this.addPlanRowNameOnly('safe', d.name));
+      saved.planSafe?.forEach((d) => this.appendPlanRow('safe', d.name, 0));
       this.restorePlanRatios('safe', saved.planSafe ?? []);
     } else {
       // 저장된 데이터 없음 → 샘플 데이터로 초기화
@@ -742,29 +765,5 @@ export class PensionPlanner {
       this.addPlanRiskRow({ name: 'TIGER 200', ratio: 100 });
       this.addPlanSafeRow({ name: 'RISE 삼성전자SK하이닉스채권혼합50', ratio: 100 });
     }
-  }
-
-  /**
-   * 계획 행을 비율 재분배 없이 이름만 직접 추가하는 내부 전용 헬퍼.
-   * initDefaults에서 저장된 비율을 복원할 때만 사용
-   * @param type - 'risk' 또는 'safe'
-   * @param name - 상품명
-   */
-  private addPlanRowNameOnly(type: 'risk' | 'safe', name: string): void {
-    const isRisk = type === 'risk';
-    const id = isRisk ? ++this.planRiskId : ++this.planSafeId;
-    const prefix = isRisk ? 'pr' : 'ps';
-    const planBody = document.getElementById(isRisk ? 'plan-risk-body' : 'plan-safe-body')!;
-    const placeholder = isRisk ? 'KOSPI 추종 ETF' : '안전자산 상품명';
-    const ratioClass = isRisk ? 'risk-ratio-input' : 'safe-ratio-input';
-    const tr = document.createElement('tr');
-    tr.id = `${prefix}-${id}`;
-    tr.dataset.ratio = '0';
-    tr.innerHTML = `
-      <td><input type="text" value="${name}" placeholder="${placeholder}" onchange="updateRatioBars('${type}');calculate();"></td>
-      <td><input type="number" class="${ratioClass} ratio-input" min="1" max="100" value="0" style="width:60px;font-size:13px;text-align:right;"></td>
-      <td style="text-align:right;font-weight:600;" class="alloc-amount">—</td>
-      <td style="text-align:center"><button class="btn-del" onclick="delPlanRow('${prefix}-${id}')">×</button></td>`;
-    planBody.appendChild(tr);
   }
 }

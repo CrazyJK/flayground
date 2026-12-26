@@ -1,4 +1,5 @@
 import GroundFlay from '@base/GroundFlay';
+import StringUtils from '@lib/common/StringUtils';
 import FlayFetch from '@lib/services/FlayFetch';
 import { popupTag } from '@lib/services/FlaySearch';
 import './FlayHotTag.scss';
@@ -14,7 +15,15 @@ export class FlayHotTag extends GroundFlay {
   }
 
   async connectedCallback() {
-    const [allFlays, allTags] = await Promise.all([FlayFetch.getFlayAll(), FlayFetch.getTags()]);
+    const loaded = await Promise.all([FlayFetch.getFlayAll(), FlayFetch.getTags()]).catch((error: unknown) => {
+      console.error('Failed to load hot tags:', error);
+      return null;
+    });
+    if (!loaded) {
+      this.innerHTML = `<div class="loading">데이터를 불러오지 못했습니다</div>`;
+      return;
+    }
+    const [allFlays, allTags] = loaded;
 
     // tag별 전체 Flay 수 및 liked Flay 수 집계
     const tagMap = new Map<number, { totalCount: number; likedCount: number }>();
@@ -52,9 +61,9 @@ export class FlayHotTag extends GroundFlay {
           .map(
             ({ tag, totalCount, likedCount, hotScore }) => `
           <li class="hot-tag-item">
-            <span class="tag-name" data-tag-id="${tag.id}">${tag.name}</span>
-            <span class="tag-group">${tag.group}</span>
-            <span class="tag-desc">${tag.description}</span>
+            <span class="tag-name" data-tag-id="${tag.id}">${StringUtils.escapeHtml(String(tag.name))}</span>
+            <span class="tag-group">${StringUtils.escapeHtml(String(tag.group))}</span>
+            <span class="tag-desc">${StringUtils.escapeHtml(String(tag.description))}</span>
             <span class="tag-total">${totalCount}</span>
             <span class="tag-liked">${likedCount}</span>
             <span class="tag-rate">${totalCount > 0 ? Math.round((likedCount / totalCount) * 100) : 0}%</span>

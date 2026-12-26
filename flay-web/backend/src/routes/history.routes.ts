@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { formatDateTime } from '../domain/history';
 import { historyRepository } from '../sources/history-repository';
 
 const router = Router();
@@ -33,11 +34,7 @@ router.get('/info/histories', (req, res) => {
   const { action, days, search } = req.query;
 
   if (search) {
-    const query = search as string;
-    const result = historyRepository
-      .list()
-      .filter((h) => h.date.includes(query) || h.opus === query || h.action === query || h.desc.includes(query))
-      .sort((a, b) => b.date.localeCompare(a.date));
+    const result = historyRepository.search(search as string).sort((a, b) => b.date.localeCompare(a.date));
     return res.json(result);
   }
 
@@ -50,7 +47,8 @@ router.get('/info/histories', (req, res) => {
     if (days) {
       const since = new Date();
       since.setDate(since.getDate() - parseInt(days as string, 10));
-      const sinceStr = since.toISOString().substring(0, 10);
+      // History 날짜는 로컬 시각이므로 기준일도 로컬 시각으로 만든다
+      const sinceStr = formatDateTime(since).substring(0, 10);
       result = result.filter((h) => h.date.localeCompare(sinceStr) >= 0);
     }
     return res.json(result);

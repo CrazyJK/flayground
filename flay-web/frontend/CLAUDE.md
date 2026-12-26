@@ -62,6 +62,14 @@ src/
 
 새 Web Component 작성, 베이스 클래스 선택, import 별칭 활용 등 상세 가이드는 `.claude/skills/web-frontend-component/SKILL.md` 참조.
 
+## 코딩 관행
+
+- 서버·사용자·외부에서 온 문자열은 `textContent` 로 넣거나 `StringUtils.escapeHtml`(`@lib/common/StringUtils`)을 거쳐 `innerHTML`·속성에 넣는다. 주소에 붙이는 값은 `encodeURIComponent`.
+- `document`·`window` 에 거는 리스너와 타이머는 `connectedCallback` 에서 만든 `AbortController` 의 `signal` 로 걸고 `disconnectedCallback` 에서 `abort()` 한다.
+- 비동기 응답을 받아 그리는 곳은 순번(또는 품번)을 비교해 늦게 온 응답을 버린다.
+- API 호출은 `ApiClient`/`FlayFetch`/`FlayAction` 을 쓴다. 실패는 서버 메시지를 담은 `Error` 로 오고, 메시지가 없으면 `API 요청 실패: <상태코드>` 다(이 문구에 의존하는 코드가 있으니 바꾸지 않는다).
+- 공용 모듈 목록과 남은 일은 `docs/flay-web/refactoring-plan.md`.
+
 ## 스크립트
 
 ```bash

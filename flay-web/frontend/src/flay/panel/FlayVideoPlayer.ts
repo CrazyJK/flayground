@@ -6,19 +6,16 @@ import FlayRelease from '@flay/domain/part/FlayRelease';
 import FlayStudio from '@flay/domain/part/FlayStudio';
 import FlayTag from '@flay/domain/part/FlayTag';
 import FlayTitle from '@flay/domain/part/FlayTitle';
-import PlayTimeDB, { PlayTimeRecord } from '@flay/idb/PlayTimeDB';
 import FlayVideo from '@flay/panel/FlayVideoElement';
+import { loadPlayTime } from '@flay/panel/playTimeStore';
 import ApiClient from '@lib/services/ApiClient';
 import FlayFetch, { Actress, BlankFlay, Flay } from '@lib/services/FlayFetch';
 import RandomUtils from '@lib/common/RandomUtils';
 import { addResizeListener } from '@lib/browser/windowAddEventListener';
 import './FlayVideoPlayer.scss';
 
-const db = new PlayTimeDB();
-
-const getFlayPlayTime = async (opus: string) => {
-  return (await db.select(opus)) as PlayTimeRecord;
-};
+/** 로드·재생 상태가 바뀔 수 있는 미디어 이벤트 */
+const STATE_EVENTS = ['loadeddata', 'playing', 'pause', 'waiting', 'ended', 'error'];
 
 interface PlayerOptions {
   controls: boolean;
@@ -37,6 +34,8 @@ export class FlayVideoPlayer extends GroundFlay {
   flayVideo: FlayVideo;
   flayVideoInfo: FlayVideoInfo;
   flayVideoPoster: FlayVideoPoster;
+  /** 현재 영상에 대한 대기를 취소하는 컨트롤러. 다른 영상을 로드하거나 분리되면 abort 된다 */
+  #loadController = new AbortController();
 
   static get observedAttributes() {
     return ['controls', 'volume', 'autoplay', 'info', 'poster'];
@@ -84,6 +83,16 @@ export class FlayVideoPlayer extends GroundFlay {
     this.#setOptions();
   }
 
+  /** 분리되었다가 다시 연결된 경우 대기 컨트롤러를 새로 만든다 */
+  connectedCallback() {
+    if (this.#loadController.signal.aborted) this.#loadController = new AbortController();
+  }
+
+  /** 진행 중인 로드·재생 대기를 취소한다 */
+  disconnectedCallback() {
+    this.#loadController.abort();
+  }
+
   #setOptions() {
     console.log('FlayVideoPlayer #setOptions', this.options);
 
@@ -95,7 +104,7 @@ export class FlayVideoPlayer extends GroundFlay {
   }
 
   /**
-   * flay 로드. 로딩까지 대기
+   * flay 로드. 로딩까지 대기. 대기 중에 다른 영상을 로드하거나 분리되면 AbortError 로 거부된다
    * @param opus
    * @param flay
    * @param actress
@@ -105,24 +114,47 @@ export class FlayVideoPlayer extends GroundFlay {
     this.classList.toggle('load', false);
     this.opus = opus;
     this.flayVideo.set(opus);
+    this.#loadController.abort();
+    this.#loadController = new AbortController();
     if (this.options.info) this.flayVideoInfo.set(flay, actress);
     if (this.options.poster) this.flayVideoPoster.set(flay);
 
+    return this.#waitUntil(() => this.flayVideo.loaded, 'load').then(
+      () => {
+        this.classList.toggle('load', true);
+        this.classList.toggle('error', false);
+        return true;
+      },
+      (error: unknown) => {
+        // 취소된 로드는 새 영상의 표시를 건드리지 않는다
+        if (!isAbortError(error)) this.classList.toggle('error', true);
+        throw error;
+      }
+    );
+  }
+
+  /**
+   * 미디어 이벤트가 올 때마다 조건을 확인하여, 만족할 때까지 기다린다.
+   * FlayVideo 가 같은 이벤트를 먼저 처리하므로, 오류는 FlayVideo 의 복구 시도가 모두 끝난 뒤에만 남아 있다
+   * @param isDone 완료 조건
+   * @param label 오류 메시지에 쓸 동작 이름
+   * @returns 조건을 만족하면 이행된다. 영상 오류면 Error, 다른 영상 로드·분리로 취소되면 AbortError 로 거부된다
+   */
+  #waitUntil(isDone: () => boolean, label: string): Promise<void> {
+    const { signal } = this.#loadController;
+    const opus = this.opus;
     return new Promise((resolve, reject) => {
-      const timer = setInterval(() => {
-        if (this.flayVideo.loaded) {
-          this.classList.toggle('load', true);
-          this.classList.toggle('error', false);
-          clearInterval(timer);
-          resolve(true);
-        }
-        if (this.flayVideo.error) {
-          this.classList.toggle('load', false);
-          this.classList.toggle('error', true);
-          clearInterval(timer);
-          reject(`load Error: [${this.opus}] ${this.flayVideo.error?.message}`);
-        }
-      }, 10);
+      const listeners = new AbortController();
+      const check = () => {
+        if (isDone()) resolve();
+        else if (signal.aborted) reject(signal.reason as Error);
+        else if (this.flayVideo.error) reject(new Error(`${label} Error: [${opus}] ${this.flayVideo.error.message}`));
+        else return;
+        listeners.abort();
+      };
+      STATE_EVENTS.forEach((type) => this.flayVideo.video.addEventListener(type, check, { signal: listeners.signal }));
+      signal.addEventListener('abort', check, { signal: listeners.signal });
+      check();
     });
   }
 
@@ -131,10 +163,12 @@ export class FlayVideoPlayer extends GroundFlay {
    */
   async reload() {
     if (this.options.info) {
-      if (!this.opus && this.opus !== null) {
-        const fullyFlay = await FlayFetch.getFullyFlay(this.opus);
+      const opus = this.opus;
+      if (opus) {
+        const fullyFlay = await FlayFetch.getFullyFlay(opus);
+        if (this.opus !== opus) return; // 조회하는 동안 다른 영상으로 바뀜
         if (!fullyFlay) {
-          throw new Error(`Flay not found for opus: ${this.opus}`);
+          throw new Error(`Flay not found for opus: ${opus}`);
         }
         const { flay, actress } = fullyFlay;
         this.flayVideoInfo.set(flay, actress, true);
@@ -148,18 +182,7 @@ export class FlayVideoPlayer extends GroundFlay {
    * @returns
    */
   #wait(isPlay: boolean) {
-    return new Promise((resolve, reject) => {
-      const timer = setInterval(() => {
-        if (this.flayVideo.playing === isPlay) {
-          clearInterval(timer);
-          resolve(true);
-        }
-        if (this.flayVideo.error) {
-          clearInterval(timer);
-          reject(`${isPlay ? 'play' : 'pause'} Error: [${this.opus}] ${this.flayVideo.error?.message}`);
-        }
-      }, 10);
-    });
+    return this.#waitUntil(() => this.flayVideo.playing === isPlay, isPlay ? 'play' : 'pause');
   }
 
   /**
@@ -190,11 +213,13 @@ export class FlayVideoPlayer extends GroundFlay {
    * @returns
    */
   async playRandomSeekOrContinuously(lastOffsetTime = 0) {
-    const dbFlayPlayTime = await getFlayPlayTime(this.opus!);
+    const { signal } = this.#loadController;
+    const dbFlayPlayTime = await loadPlayTime(this.opus!);
+    signal.throwIfAborted(); // 조회하는 동안 바뀐 영상에 이전 영상의 위치를 적용하지 않는다
 
     const endTime = this.flayVideo.duration;
     const lastTime = endTime - lastOffsetTime;
-    const prevTime = dbFlayPlayTime?.time || endTime + 1;
+    const prevTime = dbFlayPlayTime && dbFlayPlayTime.time > 0 ? dbFlayPlayTime.time : endTime + 1;
     const seekTime = lastTime < prevTime ? RandomUtils.getRandomInt(1, lastTime) : prevTime;
 
     await this.seek(seekTime);
@@ -292,6 +317,13 @@ customElements.define('flay-video-player', FlayVideoPlayer);
 customElements.define('flay-video-info', FlayVideoInfo);
 customElements.define('flay-video-poster', FlayVideoPoster);
 
+/**
+ * 다른 영상 로드·일시정지·분리로 취소된 것인지 확인한다
+ * @param error 거부 사유
+ * @returns 취소이면 true
+ */
+const isAbortError = (error: unknown): boolean => error instanceof DOMException && error.name === 'AbortError';
+
 let prevOpus: string | null = null;
 
 /**
@@ -327,18 +359,25 @@ export const playInLayer = async (opus: string) => {
         dispatchPlayEvent(false);
       }
     });
+    addResizeListener(() => setPlayerPosition());
   }
 
-  addResizeListener(() => setPlayerPosition(), true);
+  setPlayerPosition();
 
   layer.classList.remove('hide');
 
   const videoPlayer = layer.querySelector('flay-video-player') as FlayVideoPlayer;
-  if (prevOpus !== opus) {
-    await videoPlayer.load(opus, BlankFlay, [] as Actress[]);
-    await videoPlayer.playRandomSeekOrContinuously();
-  } else {
-    await videoPlayer.play();
+  try {
+    if (prevOpus !== opus) {
+      prevOpus = null; // 로드가 끝나기 전에 이전 opus 를 다시 열면 새로 로드하도록 비운다
+      await videoPlayer.load(opus, BlankFlay, [] as Actress[]);
+      await videoPlayer.playRandomSeekOrContinuously();
+    } else {
+      await videoPlayer.play();
+    }
+  } catch (error) {
+    if (isAbortError(error)) return;
+    throw error;
   }
   dispatchPlayEvent(true);
 

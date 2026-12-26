@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 import * as flayService from '../services/flay.service';
+import { sendFileWithRange } from '../services/stream-file';
 
 const router = Router();
 
@@ -15,34 +16,8 @@ function streamFile(req: Request, res: Response, filePath: string): void {
     return;
   }
 
-  const stat = fs.statSync(filePath);
-  const fileSize = stat.size;
   const ext = path.extname(filePath).substring(1).toLowerCase();
-  const range = req.headers.range;
-
-  if (range) {
-    // Range 요청 처리
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    const chunkSize = end - start + 1;
-
-    const stream = fs.createReadStream(filePath, { start, end });
-    res.writeHead(206, {
-      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': chunkSize,
-      'Content-Type': getContentType(ext),
-    });
-    stream.pipe(res);
-  } else {
-    // 전체 파일 전송
-    res.writeHead(200, {
-      'Content-Length': fileSize,
-      'Content-Type': getContentType(ext),
-    });
-    fs.createReadStream(filePath).pipe(res);
-  }
+  sendFileWithRange(req, res, filePath, getContentType(ext));
 }
 
 /**

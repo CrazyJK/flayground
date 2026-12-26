@@ -6,6 +6,7 @@ import FlaySearch from '@lib/services/FlaySearch';
 import favoriteSVG from '@svg/favorite';
 import { AI_ENABLED, generate } from '../ai/index-proxy';
 import './inc/Popup';
+import { appendFlayCards, summarizeRank, tagCheckboxesHTML } from './inc/popupFlayList';
 import './popup.actress.scss';
 
 class PopupActress {
@@ -176,7 +177,7 @@ class PopupActress {
     const response = await generate(prompt, { maxTokens: 1000, temperature: 0.7 }).catch((error: unknown) => ({ text: 'AI 정보 생성 실패: ' + (error instanceof Error ? error.message : String(error)), vendor: 'github' as const, duration: 0 }));
     console.log('AI response', response);
 
-    document.querySelector('#summary')!.innerHTML = response.text.trim();
+    document.querySelector('#summary')!.textContent = response.text.trim();
     document.querySelector('.ai-meta')!.textContent = `${'model' in response && response.model ? response.model : response.vendor} · ${response.duration.toLocaleString()}ms`;
     const floatingPanel = document.querySelector('#floating-panel')!;
     floatingPanel.classList.toggle('show', true);
@@ -211,22 +212,11 @@ class PopupActress {
       })
       .map((flay) => flay.opus);
 
-    void this.#renderFlayCardList(opusList)
+    void appendFlayCards(opusList, ['FlayActress'], this.flayCardMap)
       .then(() => this.#renderRankCount())
       .then(() => this.#applySort()) // 카드 로딩 중에 정렬을 켠 경우 나머지 카드에도 반영
       .then(() => this.rankFilter.dispatchEvent(new Event('change')))
       .then(() => this.toggleArchive.dispatchEvent(new Event('click')));
-  }
-
-  async #renderFlayCardList(opusList: string[]) {
-    for (const opus of opusList) {
-      const flayCard = document.querySelector('article')!.appendChild(new FlayCard({ excludes: ['FlayActress'] }));
-      this.flayCardMap.set(opus, flayCard);
-
-      await flayCard.set(opus).then(() => {
-        return new Promise((resolve) => setTimeout(resolve, 10));
-      });
-    }
   }
 
   #flayCardList(): FlayCard[] {
@@ -251,33 +241,11 @@ class PopupActress {
 
   /** 랭크 체크박스 라벨에 건수(instance 🆚 archive), 요약 줄에 평균 랭크와 합계를 표시한다 */
   #renderRankCount() {
-    const flayCountMap = new Map();
-    for (let i = -1; i <= 5; i++) {
-      flayCountMap.set(i, { instance: 0, archive: 0 });
-    }
-
-    let [instanceTotal, archiveTotal] = [0, 0];
-    let [sum, count] = [0, 0];
-    this.allFlayList.forEach((flay) => {
-      const rank = flay.video.rank;
-      const countObj = flayCountMap.get(rank);
-      if (flay.archive) {
-        countObj.archive++;
-        archiveTotal++;
-      } else {
-        countObj.instance++;
-        instanceTotal++;
-      }
-      if (rank !== 0) {
-        sum += rank;
-        count++;
-      }
-    });
-    flayCountMap.forEach((countObj, rank) => {
+    const { byRank, instanceTotal, archiveTotal, average } = summarizeRank(this.allFlayList);
+    byRank.forEach((countObj, rank) => {
       this.rankFilter.querySelector(`label[for="rank${rank}"]`)!.textContent = `${rank} : ${countObj.instance}${countObj.archive > 0 ? ' 🆚 ' + countObj.archive : ''}`; // 🔺🔻⛔⭕🚫🆚
     });
-    const avg = count > 0 ? (sum / count).toFixed(1) : 0;
-    document.querySelector('#rankSummary')!.textContent = `Rank ${avg} : ${instanceTotal} 🆚 ${archiveTotal}`;
+    document.querySelector('#rankSummary')!.textContent = `Rank ${average} : ${instanceTotal} 🆚 ${archiveTotal}`;
   }
 
   #resetTagList() {
@@ -300,22 +268,9 @@ class PopupActress {
   }
 
   #renderTagList() {
-    const tagMap = new Map();
-    this.#flayCardList().forEach((flayCard) => {
-      // 필터로 숨긴 카드(display none)와 archive 토글로 숨긴 카드(.hide) 모두 제외
-      if (flayCard.style.display === 'none' || flayCard.classList.contains('hide')) {
-        return;
-      }
-      flayCard.flay.video.tags.forEach((tag) => {
-        if (!tagMap.has(tag.id)) {
-          tagMap.set(tag.id, tag);
-        }
-      });
-    });
-    document.querySelector('.tag-list')!.innerHTML = Array.from(tagMap.values())
-      .sort((t1, t2) => t1.name.localeCompare(t2.name))
-      .map((tag) => `<input type="checkbox" id="tagId_${tag.id}" value="${tag.id}"><label for="tagId_${tag.id}" title=${tag.description}>${tag.name}</label>`)
-      .join('');
+    // 필터로 숨긴 카드(display none)와 archive 토글로 숨긴 카드(.hide) 모두 제외
+    const visible = this.#flayCardList().filter((flayCard) => flayCard.style.display !== 'none' && !flayCard.classList.contains('hide'));
+    document.querySelector('.tag-list')!.innerHTML = tagCheckboxesHTML(visible);
   }
 
   /**

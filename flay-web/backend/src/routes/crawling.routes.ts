@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { CrawlRecord } from '../domain/crawling';
-import { fetchPageHtml, getCollectStatus, startCollect } from '../services/crawling.service';
+import { buildCurlArgs, fetchPageHtml, getCollectStatus, startCollect } from '../services/crawling.service';
 import { sseSend } from '../services/sse-emitters';
 import { crawlingRepository as repo } from '../sources/crawling-repository';
 
@@ -64,7 +64,7 @@ router.get('/crawling/jsoup', async (req, res, next) => {
  *       204:
  *         description: 요청 수락
  *       400:
- *         description: url 파라미터 누락
+ *         description: url 파라미터 누락 또는 http(s) 주소가 아님
  */
 router.get('/crawling/curl', (req, res) => {
   const url = req.query.url as string;
@@ -73,13 +73,18 @@ router.get('/crawling/curl', (req, res) => {
     return;
   }
 
+  if (!buildCurlArgs(url)) {
+    res.status(400).json({ error: 'http(s) 주소만 가능합니다' });
+    return;
+  }
+
   console.log(`[Crawling] curl 시작: ${url}`);
 
   // 비동기로 가져오고 즉시 204 응답. 결과는 SSE(CURL)로 전달한다.
   fetchPageHtml(url)
-    .then((html) => sseSend({ type: 'CURL', message: html }))
+    .then((html) => sseSend({ type: 'CURL', message: html, url }))
     // 실패는 error 필드로 구분해 전달한다(프런트가 자동 재시도 판단에 사용).
-    .catch((e: Error) => sseSend({ type: 'CURL', message: '', error: e.message }));
+    .catch((e: Error) => sseSend({ type: 'CURL', message: '', url, error: e.message }));
 
   res.status(204).end();
 });

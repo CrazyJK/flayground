@@ -1,4 +1,5 @@
 import GroundFlay from '@base/GroundFlay';
+import StringUtils from '@lib/common/StringUtils';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Flay } from '@lib/services/FlayFetch';
 import { popupFlayCard } from '@lib/services/FlaySearch';
@@ -29,6 +30,9 @@ const HTML = `
 `;
 
 export default class SubtitlesFinder extends GroundFlay {
+  /** 리스너와 자막 찾기 interval 해제용 */
+  #abort: AbortController | null = null;
+
   constructor() {
     super();
 
@@ -41,9 +45,16 @@ export default class SubtitlesFinder extends GroundFlay {
     let foundSubtitlesCount = 0;
     let currentFindingIndex = 0;
     let flayList: Flay[] = [];
+    const { signal } = (this.#abort = new AbortController());
+    signal.addEventListener('abort', () => clearInterval(intervalFindSubtitles));
 
     const processStart = () => {
       const findSubtitles = () => {
+        // 대상이 없으면 바로 정지
+        if (noSubtitlesOpusList.length === 0) {
+          processStop();
+          return;
+        }
         ++currentFindingIndex;
         const opus = noSubtitlesOpusList.shift();
         const flayItem = this.querySelector('#opus_' + opus + '') as HTMLElement;
@@ -76,7 +87,7 @@ export default class SubtitlesFinder extends GroundFlay {
               }
             } else if (result) {
               // error
-              subtitles.innerHTML = `<span class="error">${result['error']}</span>`;
+              subtitles.innerHTML = `<span class="error">${StringUtils.escapeHtml(String(result['error']))}</span>`;
             } else {
               // result is undefined
               subtitles.innerHTML = `<span class="error">No response</span>`;
@@ -85,7 +96,7 @@ export default class SubtitlesFinder extends GroundFlay {
           (error) => {
             console.log('error', error);
             const errorMessage = error?.message ? error.message.replace(/"/g, "'") : 'Unknown error';
-            subtitles.innerHTML = `<span class="error" title="${errorMessage}">Error</span>`;
+            subtitles.innerHTML = `<span class="error" title="${StringUtils.escapeHtml(String(errorMessage))}">Error</span>`;
           }
         );
         // scroll move
@@ -142,6 +153,7 @@ export default class SubtitlesFinder extends GroundFlay {
       });
 
       // initiate
+      clearInterval(intervalFindSubtitles);
       (this.querySelector('#btnFindSubtitles') as HTMLElement).style.display = 'block';
       (this.querySelector('#btnFindSubtitles') as HTMLElement).innerHTML = 'Find';
       (this.querySelector('#btnStopFinding') as HTMLElement).style.display = 'none';
@@ -168,13 +180,13 @@ export default class SubtitlesFinder extends GroundFlay {
           flayItem.classList.add('flay-item');
           flayItem.innerHTML = `
             <label class="count">${++count}</label>
-            <label class="studio">${flay.studio}</label>
-            <label class="opus">${flay.opus}</label>
-            <label class="title">${flay.title}</label>
-            <label class="actressList">${flay.actressList}</label>
-            <label class="release">${flay.release}</label>
+            <label class="studio">${StringUtils.escapeHtml(String(flay.studio))}</label>
+            <label class="opus">${StringUtils.escapeHtml(String(flay.opus))}</label>
+            <label class="title">${StringUtils.escapeHtml(String(flay.title))}</label>
+            <label class="actressList">${StringUtils.escapeHtml(String(flay.actressList))}</label>
+            <label class="release">${StringUtils.escapeHtml(String(flay.release))}</label>
             <label class="rank">${flay.video.rank > 0 ? flay.video.rank : ''}</label>
-            <label class="tag">${ifTag(flay, 90)}</label>
+            <label class="tag">${StringUtils.escapeHtml(ifTag(flay, 90))}</label>
             <label class="subtitles"></label>
           `;
           flayItem.addEventListener('click', (e) => {
@@ -203,23 +215,32 @@ export default class SubtitlesFinder extends GroundFlay {
     };
 
     // start find
-    this.querySelector('#btnFindSubtitles')!.addEventListener('click', processStart);
+    this.querySelector('#btnFindSubtitles')!.addEventListener('click', processStart, { signal });
 
     // stop find
-    this.querySelector('#btnStopFinding')!.addEventListener('click', processStop);
+    this.querySelector('#btnStopFinding')!.addEventListener('click', processStop, { signal });
 
     // filter found subtitles
-    this.querySelector('#btnFilterFound')!.addEventListener('click', () => {
-      this.querySelectorAll('.flay-item:not(.found-subtitles)').forEach((item) => {
-        item.classList.toggle('hide');
-      });
-    });
+    this.querySelector('#btnFilterFound')!.addEventListener(
+      'click',
+      () => {
+        this.querySelectorAll('.flay-item:not(.found-subtitles)').forEach((item) => {
+          item.classList.toggle('hide');
+        });
+      },
+      { signal }
+    );
 
-    this.querySelectorAll("input[name='rank']").forEach((rank) => rank.addEventListener('change', displayList));
+    this.querySelectorAll("input[name='rank']").forEach((rank) => rank.addEventListener('change', displayList, { signal }));
 
     void FlayFetch.getFlayAll()
       .then((list) => (flayList = list))
       .then(displayList);
+  }
+
+  /** 리스너를 해제하고 자막 찾기를 멈춥니다. */
+  disconnectedCallback() {
+    this.#abort?.abort();
   }
 }
 

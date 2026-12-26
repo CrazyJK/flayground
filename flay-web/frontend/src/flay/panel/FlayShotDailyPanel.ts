@@ -88,10 +88,7 @@ export class FlayShotDailyPanel extends GroundFlay {
     // 통계 카운팅 (히스토리 기반: 활동일 = play가 있는 날 수)
     const activeDays = this.#playDateOpusMap.size;
     const totalPlays = Array.from(this.#playDateOpusMap.values()).reduce((sum, list) => sum + list.length, 0);
-    const maxDay = Array.from(this.#playDateOpusMap.entries()).reduce<{ date: string; count: number }>(
-      (best, [date, list]) => (list.length > best.count ? { date, count: list.length } : best),
-      { date: '-', count: 0 }
-    );
+    const maxDay = Array.from(this.#playDateOpusMap.entries()).reduce<{ date: string; count: number }>((best, [date, list]) => (list.length > best.count ? { date, count: list.length } : best), { date: '-', count: 0 });
     const streak = this.#calcCurrentStreak();
 
     // 최근 N일 히트맵 (play 횟수 기준 강도 0~4)
@@ -146,12 +143,19 @@ export class FlayShotDailyPanel extends GroundFlay {
   async #showHistory(): Promise<void> {
     this.#nextButton.disabled = true;
     const end = this.#prevDay + PAGE_SIZE;
-    for (; this.#prevDay < end; this.#prevDay++) {
-      const date = this.#getDate(this.#prevDay);
-      const opusList = this.#playDateOpusMap.get(date) ?? [];
-      await this.#renderDay(date, opusList);
+    try {
+      for (; this.#prevDay < end; this.#prevDay++) {
+        const date = this.#getDate(this.#prevDay);
+        const opusList = this.#playDateOpusMap.get(date) ?? [];
+        await this.#renderDay(date, opusList);
+      }
+    } catch (error) {
+      console.error('Failed to render shot history:', error);
+      // 그리다 만 날짜 행은 지워 다시 누를 때 겹치지 않게 함
+      this.#timeline.querySelector(`[data-date="${this.#getDate(this.#prevDay)}"]`)?.remove();
+    } finally {
+      this.#nextButton.disabled = false;
     }
-    this.#nextButton.disabled = false;
   }
 
   /** 한 날짜 행을 렌더링 */

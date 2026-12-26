@@ -24,6 +24,8 @@ export default class ThemeController extends GroundNav {
   isDark: boolean = false;
   /** 미디어 쿼리 리스트 */
   mediaQueryList: MediaQueryList | null = null;
+  /** 전역 리스너 해제용 */
+  #abort: AbortController | null = null;
 
   constructor() {
     super();
@@ -60,6 +62,11 @@ export default class ThemeController extends GroundNav {
     this.applyTheme();
   }
 
+  /** 전역 리스너를 해제합니다. */
+  disconnectedCallback(): void {
+    this.#abort?.abort();
+  }
+
   /**
    * 유효한 테마인지 확인합니다.
    */
@@ -68,23 +75,34 @@ export default class ThemeController extends GroundNav {
   }
 
   onThemeListener(): void {
+    this.#abort?.abort();
+    const { signal } = (this.#abort = new AbortController());
+
     // storage 변경에 대한 리스너 등록
-    window.onstorage = (e: StorageEvent) => {
-      if (e.key === THEME_KEY && e.newValue) {
-        console.debug('[onThemeListener] onstorage', e.key, e.oldValue, e.newValue);
-        if (this.isValidTheme(e.newValue)) {
-          this.theme = e.newValue;
+    window.addEventListener(
+      'storage',
+      (e: StorageEvent) => {
+        if (e.key === THEME_KEY && e.newValue) {
+          console.debug('[onThemeListener] onstorage', e.key, e.oldValue, e.newValue);
+          if (this.isValidTheme(e.newValue)) {
+            this.theme = e.newValue;
+            this.applyTheme();
+          }
+        }
+      },
+      { signal }
+    );
+    // os 테마 변경에 대한 리스너 등록
+    this.mediaQueryList?.addEventListener(
+      'change',
+      () => {
+        console.debug('[onThemeListener] mediaQuery', this.mediaQueryList);
+        if (this.theme === OS) {
           this.applyTheme();
         }
-      }
-    };
-    // os 테마 변경에 대한 리스너 등록
-    this.mediaQueryList?.addEventListener('change', () => {
-      console.debug('[onThemeListener] mediaQuery', this.mediaQueryList);
-      if (this.theme === OS) {
-        this.applyTheme();
-      }
-    });
+      },
+      { signal }
+    );
   }
 
   applyTheme(): void {

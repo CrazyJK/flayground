@@ -34,6 +34,10 @@ export default class FlayCard extends GroundFlay {
   flayRelease: FlayRelease;
   flayTag: FlayTag;
 
+  /** set() 호출 순번. 늦게 끝난 이전 호출을 버리는 데 쓴다 */
+  #requestSeq = 0;
+  #removeResizeListener: (() => void) | null = null;
+
   constructor(options?: { excludes?: string[] }) {
     super();
 
@@ -57,9 +61,15 @@ export default class FlayCard extends GroundFlay {
     this.flayRelease = this.flayInfo.appendChild(new FlayRelease().setCard());
     this.flayTag = this.flayInfo.appendChild(new FlayTag().setCard());
 
-    addResizeListener(() => {
-      this.#resize();
-    }, true);
+    this.#resize();
+  }
+
+  connectedCallback() {
+    this.#removeResizeListener = addResizeListener(() => this.#resize());
+  }
+
+  disconnectedCallback() {
+    this.#removeResizeListener?.();
   }
 
   #resize() {
@@ -92,6 +102,7 @@ export default class FlayCard extends GroundFlay {
    * @returns
    */
   async set(opus: string, fullyFlay?: FullyFlay) {
+    const seq = ++this.#requestSeq;
     if (!opus) {
       this.style.display = 'none';
       return;
@@ -103,6 +114,7 @@ export default class FlayCard extends GroundFlay {
     // if empty object
     if (!fullyFlay) {
       fullyFlay = (await FlayFetch.getFullyFlay(opus)) ?? undefined;
+      if (seq !== this.#requestSeq) return fullyFlay; // 그 사이 새 요청이 들어와 화면에 반영하지 않는다
       if (!fullyFlay) {
         this.notfound(opus);
         return;
@@ -119,14 +131,15 @@ export default class FlayCard extends GroundFlay {
     this.actress = actress;
 
     this.setAttribute('rank', String(flay.video.rank));
+    // 카드를 다시 채우는 경우에 대비해 이전 flay 의 상태를 덮어쓴다
+    this.flayInfo.classList.remove('notfound');
     if (flay.archive) {
       this.setAttribute('archive', 'true');
-      this.classList.add('archive');
+    } else {
+      this.removeAttribute('archive');
     }
-
-    if (this.flay.video.likes?.length > 0) {
-      this.classList.add('shot');
-    }
+    this.classList.toggle('archive', flay.archive);
+    this.classList.toggle('shot', flay.video.likes?.length > 0);
 
     const coverExclude = this.excludes.includes('FlayCover');
     const studioExclude = this.excludes.includes('FlayStudio');
@@ -171,6 +184,9 @@ export default class FlayCard extends GroundFlay {
   }
 
   notfound(opus: string) {
+    this.removeAttribute('rank');
+    this.removeAttribute('archive');
+    this.classList.remove('archive', 'shot');
     this.flayInfo.classList.add('notfound');
 
     const notFoundFlay: Flay = {

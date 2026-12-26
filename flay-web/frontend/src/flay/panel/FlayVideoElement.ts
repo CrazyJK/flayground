@@ -1,16 +1,7 @@
 import GroundFlay from '@base/GroundFlay';
-import PlayTimeDB from '@flay/idb/PlayTimeDB';
+import { savePlayTime } from '@flay/panel/playTimeStore';
 import ApiClient from '@lib/services/ApiClient';
 import './FlayVideoElement.scss';
-
-// 싱글톤 패턴으로 변경하여 메모리 사용 최적화
-let dbInstance: PlayTimeDB | null = null;
-function getDB() {
-  if (!dbInstance) {
-    dbInstance = new PlayTimeDB();
-  }
-  return dbInstance;
-}
 
 // 쓰로틀링을 위한 상수
 const THROTTLE_DELAY = 5000; // 5초마다 DB 업데이트
@@ -46,11 +37,10 @@ export default class FlayVideo extends GroundFlay {
   opus: string | null = null;
   loaded = false;
   playing = false;
-  #eventListeners: Array<{ type: string; listener: () => void }> = []; // 이벤트 리스너 참조 저장
+  #listenerController = new AbortController(); // 연결 중에 등록한 이벤트 리스너 해제용
   #lastDbUpdateTime = 0; // 마지막 DB 업데이트 시간
   #errorHandler?: (type: string, message: string, opus: string | null, attempts: number) => void; // 오류 처리를 위한 핸들러
   #recoveryAttempts = 0; // 복구 시도 횟수
-  #dbUpdateQueue = Promise.resolve(); // DB 업데이트를 위한 프로미스 큐
   #prevVolume: number | null = null; // 이전 볼륨 값
   #prevPlayingState: boolean | null = null; // 이전 재생 상태
 
@@ -69,6 +59,9 @@ export default class FlayVideo extends GroundFlay {
    * 비디오 이벤트 리스너를 등록합니다.
    */
   connectedCallback() {
+    this.#listenerController = new AbortController();
+    // 분리되어 있는 동안 브라우저가 멈춘 경우 pause 이벤트를 받지 못했으므로 상태를 맞춘다
+    if (this.video.paused) this.playing = false;
     this.#addVideoEvent();
   }
 
@@ -78,10 +71,7 @@ export default class FlayVideo extends GroundFlay {
    */
   disconnectedCallback() {
     // 등록된 모든 이벤트 리스너 제거
-    this.#eventListeners.forEach(({ type, listener }) => {
-      this.removeEventListener(type, listener);
-    });
-    this.#eventListeners = [];
+    this.#listenerController.abort();
 
     // 현재 상태 저장 (페이지 이동 등으로 인한 연결 해제 시)
     if (this.opus && this.video.currentTime > 0) {
@@ -147,15 +137,7 @@ export default class FlayVideo extends GroundFlay {
     if (force || now - this.#lastDbUpdateTime > THROTTLE_DELAY) {
       this.#lastDbUpdateTime = now;
 
-      // 비동기 작업을 큐에 추가하여 순차적으로 처리
-      this.#dbUpdateQueue = this.#dbUpdateQueue.then(() => {
-        return getDB()
-          .update(this.opus!, this.video.currentTime, this.duration)
-          .catch((err) => {
-            // DB 업데이트 실패 시 조용히 오류 처리
-            console.error('Failed to update play time:', err);
-          });
-      });
+      savePlayTime(this.opus, this.video.currentTime, this.duration);
     }
   }
 
@@ -340,26 +322,29 @@ export default class FlayVideo extends GroundFlay {
     });
 
     // 네트워크 상태 변경 이벤트 처리
-    window.addEventListener('online', () => {
-      // 네트워크 연결이 복구되면 비디오 다시 로드
-      if (this.opus && !this.playing && this.video.error) {
-        this.video.load();
-      }
-    });
+    window.addEventListener(
+      'online',
+      () => {
+        // 네트워크 연결이 복구되면 비디오 다시 로드
+        if (this.opus && !this.playing && this.video.error) {
+          this.video.load();
+        }
+      },
+      { signal: this.#listenerController.signal }
+    );
   }
 
   /**
-   * 이벤트 리스너를 추가하고 추적 목록에 등록합니다.
+   * 분리될 때 함께 해제되는 이벤트 리스너를 추가합니다.
    *
    * @description 이벤트 리스너를 비디오 엘리먼트에 등록하고,
-   * disconnectedCallback에서 정리할 수 있도록 추적 목록에 저장합니다.
+   * disconnectedCallback에서 정리할 수 있도록 해제 signal 을 연결합니다.
    *
    * @param type - 이벤트 타입
    * @param listener - 이벤트 리스너 함수
    */
   #addEventListenerWithTracking(type: string, listener: () => void): void {
-    this.video.addEventListener(type, listener);
-    this.#eventListeners.push({ type, listener });
+    this.video.addEventListener(type, listener, { signal: this.#listenerController.signal });
   }
 
   /**

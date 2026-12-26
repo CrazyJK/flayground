@@ -64,7 +64,7 @@ Base URL: `/api/v1/financial-note`
 - `GET    /snapshots` — 날짜 목록 (최신순)
 - `GET    /snapshots/summaries` — 날짜별 기관별 합계 (차트용)
 - `GET    /snapshots/:date` — 특정 날짜 스냅샷 조회
-- `POST   /snapshots` — 저장 `{ date, entries[] }`
+- `POST   /snapshots` — 저장 `{ date, entries[] }`. 헤더와 항목을 한 트랜잭션으로 저장하며, 항목의 `accountId`·`name`·`amount`·`instName`·`instType` 이 올바르지 않으면 400
 
 ### CSV Import
 
@@ -108,6 +108,7 @@ fn_snapshot_entry — 스냅샷 항목 (id, snapshot_id, account_id, name, amoun
 - 1행: 기관명 스패닝 헤더
 - 2행: `Date, 계좌명1, 계좌명2, ...`
 - 3행~: `YYYY-MM-DD, 금액1, 금액2, ...`
+- 열은 (기관명, 계좌명)으로 계좌에 맞춘다. 1행의 기관명은 다음 기관명이 나올 때까지의 열에 걸친다. 기관명이 맞는 계좌가 없으면 그 계좌명이 하나뿐일 때만 그 계좌로 보고, 같은 이름의 계좌가 여러 기관에 있으면 그 열은 건너뛴다
 
 ---
 

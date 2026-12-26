@@ -48,6 +48,8 @@ export default class FlayMarker extends GroundFlay {
 
   #boundClickHandler: EventListener;
   #boundMouseoverHandler: EventListener;
+  /** 이 마커가 띄워 둔 툴팁 */
+  #tooltip: FlayTooltip | null = null;
 
   /**
    * FlayMarker 생성자
@@ -70,7 +72,8 @@ export default class FlayMarker extends GroundFlay {
   disconnectedCallback(): void {
     this.removeEventListener('click', this.#boundClickHandler);
     this.removeEventListener('mouseover', this.#boundMouseoverHandler);
-    this.clear();
+    // 재정렬로 다시 붙는 경우가 있어 모양·상태 표시는 지우지 않고 툴팁만 숨긴다
+    this.#hideTooltip();
   }
 
   /**
@@ -80,7 +83,7 @@ export default class FlayMarker extends GroundFlay {
     this.classList.remove(...Object.values(FlayMarker.SHAPE));
     this.classList.remove('active', 'shot', 'archive');
     this.title = '';
-    document.querySelector('.flay-tooltip')?.remove(); // Remove existing tooltip
+    this.#hideTooltip();
   }
 
   /**
@@ -158,8 +161,15 @@ export default class FlayMarker extends GroundFlay {
 
     const tooltip = (document.querySelector('flay-tooltip') as FlayTooltip) || document.body.appendChild(new FlayTooltip(tooltipWidth));
     tooltip.show(this.flay, tooltipX, tooltipY);
+    this.#tooltip = tooltip;
 
-    this.addEventListener('mouseleave', () => tooltip.hide(), { once: true });
+    this.addEventListener('mouseleave', () => this.#hideTooltip(), { once: true });
+  }
+
+  /** 이 마커가 띄운 툴팁이 있으면 숨긴다 */
+  #hideTooltip(): void {
+    this.#tooltip?.hide();
+    this.#tooltip = null;
   }
 }
 

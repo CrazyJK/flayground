@@ -1,7 +1,9 @@
-import { Account, Institution, SnapshotEntry, fetchAllAccounts, fetchInstitutions, fetchSnapshot, fetchSnapshotDates, fmtKrw, saveSnapshot, updateAccountAmount } from '../domain/financial-note';
+import DateUtils from '@lib/common/DateUtils';
+import StringUtils from '@lib/common/StringUtils';
+import { showAlert } from '@lib/components/showAlert';
+import { Account, INST_ICON, Institution, SnapshotEntry, fetchAllAccounts, fetchInstitutions, fetchSnapshot, fetchSnapshotDates, fmtKrw, groupAccountsByInstitution, saveSnapshot, updateAccountAmount } from '../domain/financial-note';
 import './fn-asset-table.scss';
 
-const INST_ICON: Record<string, string> = { bank: '🏦', insurance: '🛡', stock: '📈' };
 const INST_TYPE_CLASS: Record<string, string> = { bank: 'fn-inst-bank', insurance: 'fn-inst-insurance', stock: 'fn-inst-stock' };
 
 /**
@@ -56,28 +58,13 @@ export class FnAssetTable extends HTMLElement {
   }
 
   /**
-   * 기관 ID를 기준으로 계좌를 그룹화한다.
-   * @returns {Map<number, Account[]>} 기관별 계좌 맵
-   */
-  #groupAccountsByInstitution(): Map<number, Account[]> {
-    const grouped = new Map<number, Account[]>();
-    for (const institution of this.#institutions) {
-      grouped.set(
-        institution.id,
-        this.#accounts.filter((account) => account.institutionId === institution.id)
-      );
-    }
-    return grouped;
-  }
-
-  /**
    * 테이블 전체를 렌더링한다.
    * @returns {void}
    */
   private render(): void {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = DateUtils.format(new Date(), 'yyyy-MM-dd');
 
-    const grouped = this.#groupAccountsByInstitution();
+    const grouped = groupAccountsByInstitution(this.#institutions, this.#accounts);
 
     // sticky left 위치 계산 (px): this.#tdWidth (날짜) + this.#tdWidth (소계) * instIndex
     const subLefts = this.#institutions.map((_, i) => this.#tdWidth + i * this.#tdWidth);
@@ -96,7 +83,7 @@ export class FnAssetTable extends HTMLElement {
     this.#institutions.forEach((inst, i) => {
       const colorClass = INST_TYPE_CLASS[inst.type] ?? 'fn-inst-other';
       const icon = INST_ICON[inst.type] ?? '🏛';
-      headerRow1 += `<th rowspan="2" class="fn-th-sub fn-sticky-col fn-num ${colorClass}" style="left:${subLefts[i]}px">${icon} ${inst.name}</th>`;
+      headerRow1 += `<th rowspan="2" class="fn-th-sub fn-sticky-col fn-num ${colorClass}" style="left:${subLefts[i]}px">${icon} ${StringUtils.escapeHtml(inst.name)}</th>`;
     });
     headerRow1 += `<th rowspan="2" class="fn-th-grand-total fn-sticky-col fn-num" style="left:${grandLeft}px">총 합계</th>`;
     let firstRight = true;
@@ -107,7 +94,7 @@ export class FnAssetTable extends HTMLElement {
       const icon = INST_ICON[inst.type] ?? '🏛';
       const secClass = firstRight ? ' fn-section-start' : '';
       firstRight = false;
-      headerRow1 += `<th colspan="${accounts.length}" class="fn-th-inst-group ${colorClass}${secClass}"><span class="fn-inst-group-name">${icon} ${inst.name}</span></th>`;
+      headerRow1 += `<th colspan="${accounts.length}" class="fn-th-inst-group ${colorClass}${secClass}"><span class="fn-inst-group-name">${icon} ${StringUtils.escapeHtml(inst.name)}</span></th>`;
     }
     headerRow1 += '</tr>';
 
@@ -118,7 +105,7 @@ export class FnAssetTable extends HTMLElement {
       for (const acc of grouped.get(inst.id) ?? []) {
         const secClass = firstAcc ? 'fn-section-start' : '';
         firstAcc = false;
-        headerRow2 += `<th class="fn-th-acc ${secClass}"><span class="fn-acc-name">${acc.name}</span></th>`;
+        headerRow2 += `<th class="fn-th-acc ${secClass}"><span class="fn-acc-name">${StringUtils.escapeHtml(acc.name)}</span></th>`;
       }
     }
     headerRow2 += '</tr>';
@@ -145,7 +132,7 @@ export class FnAssetTable extends HTMLElement {
           const secClass = firstRightCell ? ' fn-section-start' : '';
           firstRightCell = false;
           if (isToday) {
-            rightCells += `<td class="fn-current-cell${secClass}" title="${inst.name}: ${acc.name}">
+            rightCells += `<td class="fn-current-cell${secClass}" title="${StringUtils.escapeHtml(`${inst.name}: ${acc.name}`)}">
               <span class="fn-current-cell-inner">
                 <input class="fn-amount-input" type="text"
                   value="${fmtKrw(amt)}" data-raw="${amt}"
@@ -193,7 +180,7 @@ export class FnAssetTable extends HTMLElement {
         for (const acc of accounts) {
           const secClass = firstCurrentRight ? ' fn-section-start' : '';
           firstCurrentRight = false;
-          currentRightCells += `<td class="fn-current-cell${secClass}" title="${inst.name}: ${acc.name}">
+          currentRightCells += `<td class="fn-current-cell${secClass}" title="${StringUtils.escapeHtml(`${inst.name}: ${acc.name}`)}">
             <span class="fn-current-cell-inner">
               <input class="fn-amount-input" type="text"
                 value="" data-raw="0"
@@ -243,16 +230,32 @@ export class FnAssetTable extends HTMLElement {
   #bindEvents(): void {
     // 금액 입력 처리
     this.querySelectorAll<HTMLInputElement>('.fn-amount-input').forEach((input) => {
+      // 포커스 시점의 값. 그대로이거나 숫자가 아니면 저장하지 않는다
+      let before = '';
       input.addEventListener('focus', () => {
-        input.value = input.dataset.raw ?? '0';
+        if (input.value !== '') input.value = input.dataset.raw ?? '0';
+        before = input.value;
         input.select();
       });
       input.addEventListener('blur', async () => {
-        const raw = parseFloat(input.value.replace(/,/g, '')) || 0;
+        const raw = parseFloat(input.value.replace(/,/g, ''));
+        const prev = parseFloat(input.dataset.raw ?? '0') || 0;
+        const prevText = before === '' ? '' : fmtKrw(prev);
+        if (Number.isNaN(raw) || input.value === before) {
+          input.value = prevText;
+          return;
+        }
         const id = Number(input.dataset.id);
         input.dataset.raw = String(raw);
         input.value = fmtKrw(raw);
-        await updateAccountAmount(id, raw);
+        try {
+          await updateAccountAmount(id, raw);
+        } catch (error) {
+          input.dataset.raw = String(prev);
+          input.value = prevText;
+          await showAlert(`금액 저장 실패: ${(error as Error).message}`);
+          return;
+        }
         const acc = this.#accounts.find((a) => a.id === id);
         if (acc) acc.amount = raw;
         this.#updateTotals();
@@ -266,7 +269,7 @@ export class FnAssetTable extends HTMLElement {
     // 스냅샷 저장 (항상 오늘 날짜)
     this.querySelector('#fn-save-snap-btn')?.addEventListener('click', async () => {
       const resultEl = this.querySelector<HTMLSpanElement>('#fn-snap-save-result')!;
-      const date = new Date().toISOString().slice(0, 10);
+      const date = DateUtils.format(new Date(), 'yyyy-MM-dd');
       try {
         const instMap = new Map<number, Institution>(this.#institutions.map((i) => [i.id, i]));
         // DOM의 input 값을 직접 읽어서 entries 구성 (this.#accounts.amount는 서버 캐시값이므로 사용 안 함)
@@ -284,8 +287,8 @@ export class FnAssetTable extends HTMLElement {
         resultEl.textContent = `${date} 저장 완료`;
         await this.load();
         this.dispatchEvent(new CustomEvent('fn:snapshot-saved', { bubbles: true }));
-      } catch {
-        resultEl.textContent = '저장 실패';
+      } catch (error) {
+        resultEl.textContent = `저장 실패: ${(error as Error).message}`;
       }
     });
 

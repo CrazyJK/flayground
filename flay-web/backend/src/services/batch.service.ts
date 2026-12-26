@@ -4,10 +4,11 @@ import path from 'path';
 import { config } from '../config';
 import { Flay } from '../domain/flay';
 import { createHistory } from '../domain/history';
-import { getArchiveFlay, getArchiveFlayList, getInstanceFlayList, reloadArchiveFlaySources, reloadInstanceFlaySources } from '../sources/flay-source';
+import { isSameFile } from '../sources/flay-file-resolver';
+import { getArchiveFlay, getArchiveFlayList, getInstanceFlayList, reloadArchiveFlaySources, reloadInstanceFlaySources, yieldEventLoop } from '../sources/flay-source';
 import { historyRepository } from '../sources/history-repository';
 import { deleteFile, isEmptyDirectory, moveFileToDirectory } from './flay-file-handler';
-import { listOrderByScoreDesc } from './score-calculator';
+import { getListOfLowScore } from './flay.service';
 import { sseSend } from './sse-emitters';
 
 /**
@@ -23,11 +24,6 @@ export type BatchOperation = 'I' | 'A' | 'B';
 
 /** 런타임 옵션 상태 */
 let deleteLowerScore = config.flay.deleteLowerScore;
-
-/** 이벤트 루프 양보 - SSE 버퍼 플러시를 위해 필요 */
-function yieldEventLoop(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
 
 /**
  * SSE를 통해 배치 로그를 전송한다. (비동기 - 이벤트 루프 양보)
@@ -69,7 +65,7 @@ export function toggleOption(option: BatchOption): boolean {
 }
 
 /** 실행 중인 배치(중복 실행 가드) — 파일 이동이 비동기라 요청이 끼어들 수 있으므로 하나만 돌린다 */
-let runningBatch: BatchOperation | null = null;
+let runningBatch: BatchOperation | 'reload' | null = null;
 
 /** 배치 실행 (비동기). 이미 실행 중이면 로그만 남기고 무시한다. */
 export function startBatch(operation: BatchOperation): void {
@@ -113,13 +109,25 @@ export function checkBatch(operation: BatchOperation): Record<string, Flay[]> {
   }
 }
 
-/** 소스 리로드 */
+/** 소스 리로드. 배치가 파일을 옮기는 동안 스캔하면 옛 경로가 섞이므로 배치·리로드 중에는 로그만 남기고 무시한다. */
 export function reload(): void {
+  if (runningBatch) {
+    void batchLogger(`이미 실행 중: ${runningBatch} (요청 reload 무시)`);
+    return;
+  }
+  runningBatch = 'reload';
   (async () => {
-    await batchLogger('[reload] Start');
-    await reloadInstanceFlaySources(batchLogger);
-    await batchLogger('[reload] End');
-    await noticeLogger('reload Completed');
+    try {
+      await batchLogger('[reload] Start');
+      await reloadInstanceFlaySources(batchLogger);
+      await batchLogger('[reload] End');
+      await noticeLogger('reload Completed');
+    } catch (err: any) {
+      console.error(`[Batch] 리로드 오류: ${err.message}`);
+      await batchLogger(`오류: ${err.message}`);
+    } finally {
+      runningBatch = null;
+    }
   })();
 }
 
@@ -130,28 +138,11 @@ function listLowerRank(): Flay[] {
   return getInstanceFlayList().filter((flay) => flay.video.rank < 0);
 }
 
-/** 용량 초과 시 low score Flay 목록 */
-function listLowerScore(): Flay[] {
-  const storageSize = config.flay.storageLimit * 1024 * 1024 * 1024;
-  const sorted = listOrderByScoreDesc(getInstanceFlayList());
-  const result: Flay[] = [];
-  let lengthSum = 0;
-
-  for (const flay of sorted) {
-    lengthSum += flay.length;
-    if (lengthSum > storageSize) {
-      result.push(flay);
-    }
-  }
-
-  return result;
-}
-
 /** 인스턴스 배치 사전 검사 */
 function instanceCheck(): Record<string, Flay[]> {
   return {
     rank: listLowerRank(),
-    score: listLowerScore(),
+    score: getListOfLowScore(),
   };
 }
 
@@ -168,7 +159,7 @@ async function instanceBatch(): Promise<void> {
   // low score 삭제
   if (deleteLowerScore) {
     await batchLogger('[deleteLowerScore]');
-    for (const flay of listLowerScore()) {
+    for (const flay of getListOfLowScore()) {
       await archiving(flay, 'delete Lower Score Video');
     }
   }
@@ -232,7 +223,7 @@ async function assembleFlay(): Promise<void> {
     for (const [, fileList] of Object.entries(flay.files)) {
       for (const filePath of fileList) {
         const parentDir = path.dirname(filePath);
-        if (path.resolve(parentDir) !== path.resolve(delegatePath)) {
+        if (path.resolve(parentDir) !== path.resolve(delegatePath) && !isSameFile(parentDir, delegatePath)) {
           await batchLogger(`move ${path.basename(filePath)} => ${delegatePath}`);
           await moveFileToDirectory(filePath, delegatePath);
         }

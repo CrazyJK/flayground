@@ -1,10 +1,8 @@
+import StringUtils from '@lib/common/StringUtils';
 import { showAlert } from '@lib/components/showAlert';
 import { showConfirm } from '@lib/components/showConfirm';
-import { Account, Institution, InstitutionType, addAccount, addInstitution, deleteAccount, deleteInstitution, fetchAllAccounts, fetchInstitutions, importInstitutionsCsv, importSnapshotsCsv, resetAll } from '../domain/financial-note';
+import { Account, INST_ICON, INST_LABEL, Institution, InstitutionType, addAccount, addInstitution, deleteAccount, deleteInstitution, fetchAllAccounts, fetchInstitutions, groupAccountsByInstitution, importInstitutionsCsv, importSnapshotsCsv, resetAll } from '../domain/financial-note';
 import './fn-institution-form.scss';
-
-const INST_ICON: Record<InstitutionType, string> = { bank: '🏦', insurance: '🛡', stock: '📈' };
-const INST_LABEL: Record<InstitutionType, string> = { bank: '은행', insurance: '보험', stock: '증권' };
 
 /**
  * 금융기관/계좌 추가 폼 및 CSV import, 기관/계좌 관리 커스텀 엘리먼트.
@@ -95,22 +93,7 @@ export class FnInstitutionForm extends HTMLElement {
    */
   #refreshInstSelect(): void {
     const sel = this.querySelector<HTMLSelectElement>('#fn-acc-inst-sel')!;
-    if (sel) sel.innerHTML = '<option value="">-- 기관 선택 --</option>' + this.#institutions.map((i) => `<option value="${i.id}">${i.name}</option>`).join('');
-  }
-
-  /**
-   * 기관별 계좌 그룹 맵을 생성한다.
-   * @returns {Map<number, Account[]>} 기관 ID 기준 계좌 그룹
-   */
-  #groupAccountsByInstitution(): Map<number, Account[]> {
-    const grouped = new Map<number, Account[]>();
-    for (const inst of this.#institutions) {
-      grouped.set(
-        inst.id,
-        this.#accounts.filter((account) => account.institutionId === inst.id)
-      );
-    }
-    return grouped;
+    if (sel) sel.innerHTML = '<option value="">-- 기관 선택 --</option>' + this.#institutions.map((i) => `<option value="${i.id}">${StringUtils.escapeHtml(i.name)}</option>`).join('');
   }
 
   /**
@@ -122,14 +105,20 @@ export class FnInstitutionForm extends HTMLElement {
   }
 
   /**
-   * 변경 작업 후 공통 후처리를 수행한다.
+   * 변경 작업 후 공통 후처리를 수행한다. 작업이 실패하면 알리고 후처리를 건너뛴다.
    * @param {() => Promise<void>} action 변경 작업
-   * @returns {Promise<void>} 완료 Promise
+   * @returns {Promise<boolean>} 작업 성공 여부
    */
-  async #runMutation(action: () => Promise<void>): Promise<void> {
-    await action();
+  async #runMutation(action: () => Promise<void>): Promise<boolean> {
+    try {
+      await action();
+    } catch (error) {
+      await showAlert(`작업 실패: ${(error as Error).message}`);
+      return false;
+    }
     this.#emitDataChanged();
     await this.#loadAll();
+    return true;
   }
 
   /**
@@ -145,7 +134,7 @@ export class FnInstitutionForm extends HTMLElement {
       return;
     }
 
-    const grouped = this.#groupAccountsByInstitution();
+    const grouped = groupAccountsByInstitution(this.#institutions, this.#accounts);
 
     container.innerHTML = this.#institutions
       .map((inst) => {
@@ -155,16 +144,16 @@ export class FnInstitutionForm extends HTMLElement {
         const accRows = accounts
           .map(
             (acc) => `<div class="fn-mgmt-acc-row">
-              <span class="fn-mgmt-acc-name">${acc.name}${acc.accountNumber ? ` <small>${acc.accountNumber}</small>` : ''}</span>
-              <button class="fn-btn fn-btn-xs fn-btn-danger fn-mgmt-del-acc" data-id="${acc.id}" data-name="${acc.name}">삭제</button>
+              <span class="fn-mgmt-acc-name">${StringUtils.escapeHtml(acc.name)}${acc.accountNumber ? ` <small>${StringUtils.escapeHtml(acc.accountNumber)}</small>` : ''}</span>
+              <button class="fn-btn fn-btn-xs fn-btn-danger fn-mgmt-del-acc" data-id="${acc.id}" data-name="${StringUtils.escapeHtml(acc.name)}">삭제</button>
             </div>`
           )
           .join('');
         return `<div class="fn-mgmt-inst-block">
           <div class="fn-mgmt-inst-header">
-            <span class="fn-mgmt-inst-name">${icon} ${inst.name} <small class="fn-inst-type-badge">${label}</small></span>
+            <span class="fn-mgmt-inst-name">${icon} ${StringUtils.escapeHtml(inst.name)} <small class="fn-inst-type-badge">${label}</small></span>
             <span class="fn-mgmt-acc-count">${accounts.length}개 계좌</span>
-            <button class="fn-btn fn-btn-xs fn-btn-danger fn-mgmt-del-inst" data-id="${inst.id}" data-name="${inst.name}">기관 삭제</button>
+            <button class="fn-btn fn-btn-xs fn-btn-danger fn-mgmt-del-inst" data-id="${inst.id}" data-name="${StringUtils.escapeHtml(inst.name)}">기관 삭제</button>
           </div>
           <div class="fn-mgmt-accs">${accRows || '<div class="fn-empty fn-empty-sm">계좌 없음</div>'}</div>
         </div>`;
@@ -202,7 +191,7 @@ export class FnInstitutionForm extends HTMLElement {
         await showAlert('금융기관명을 입력하세요');
         return;
       }
-      await this.#runMutation(() => addInstitution(name, typeEl.value as InstitutionType).then(() => undefined));
+      if (!(await this.#runMutation(() => addInstitution(name, typeEl.value as InstitutionType).then(() => undefined)))) return;
       nameEl.value = '';
     });
 
@@ -221,7 +210,7 @@ export class FnInstitutionForm extends HTMLElement {
         await showAlert('계좌명을 입력하세요');
         return;
       }
-      await this.#runMutation(() => addAccount(institutionId, name, numEl.value.trim()).then(() => undefined));
+      if (!(await this.#runMutation(() => addAccount(institutionId, name, numEl.value.trim()).then(() => undefined)))) return;
       nameEl.value = '';
       numEl.value = '';
     });
@@ -242,8 +231,8 @@ export class FnInstitutionForm extends HTMLElement {
         resultEl.textContent = `완료: ${result.message}`;
         this.#emitDataChanged();
         await this.#loadAll();
-      } catch {
-        resultEl.textContent = 'import 실패';
+      } catch (error) {
+        resultEl.textContent = `import 실패: ${(error as Error).message}`;
       }
     });
 
@@ -262,15 +251,15 @@ export class FnInstitutionForm extends HTMLElement {
         const result = await importSnapshotsCsv(csv);
         resultEl.textContent = `완료: ${result.imported}건 저장, ${result.failed}건 실패`;
         this.#emitDataChanged();
-      } catch {
-        resultEl.textContent = 'import 실패';
+      } catch (error) {
+        resultEl.textContent = `import 실패: ${(error as Error).message}`;
       }
     });
 
     // 전체 초기화
     this.querySelector('#fn-reset-all-btn')?.addEventListener('click', async () => {
       if (!(await showConfirm('기관 · 계좌 · 스냅샷을 포함한 모든 데이터를 삭제합니다.\n정말 초기화하시겠습니까?'))) return;
-      await this.#runMutation(() => resetAll().then(() => undefined));
+      if (!(await this.#runMutation(() => resetAll().then(() => undefined)))) return;
       await showAlert('전체 초기화 완료');
     });
   }

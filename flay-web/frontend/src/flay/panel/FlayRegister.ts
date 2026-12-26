@@ -1,5 +1,6 @@
 import { AI_ENABLED, translate, type AIResponse } from '@ai/index-proxy';
 import GroundFlay from '@base/GroundFlay';
+import StringUtils from '@lib/common/StringUtils';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Actress } from '@lib/services/FlayFetch';
 import FlaySearch, { popupFlay, URL_NONOJAV_PAGE } from '@lib/services/FlaySearch';
@@ -120,14 +121,23 @@ export default class FlayRegister extends GroundFlay {
       element.setAttribute('spellcheck', 'false');
     });
 
+    /**
+     * 검색 입력값의 앞뒤 공백을 없애고 대문자로 바꿉니다.
+     * @param input 대상 입력창
+     */
+    const normalizeSearchInput = (input: HTMLInputElement): void => {
+      input.value = input.value.trim().toUpperCase();
+    };
+
     // 기초 데이터 입력
     [inputOpus, inputTitle, inputActress, inputDesc].forEach((input) => {
+      // 입력 중에는 값을 건드리지 않고, 입력이 끝나면 정규화
+      input.addEventListener('change', () => normalizeSearchInput(input));
       input.addEventListener('keyup', async (e: KeyboardEvent) => {
-        const target = e.target as HTMLInputElement;
-        target.value = target.value.trim().toUpperCase();
         if (e.keyCode !== 13) {
           return;
         }
+        normalizeSearchInput(input); // textarea 는 Enter 에 change 가 발생하지 않음
         console.log('search-input', inputOpus.value, inputTitle.value, inputActress.value, inputDesc.value);
         // find opus
         if (inputOpus.value !== '') {
@@ -139,11 +149,11 @@ export default class FlayRegister extends GroundFlay {
           const flay = (await FlayFetch.getFlay(inOpus)) ?? (await FlayFetch.getArchive(inOpus));
           if (flay) {
             foundFlayEl.innerHTML = `
-              <label>${flay.studio}</label>
-              <label>${flay.opus}</label>
-              <label>${flay.title}</label>
-              <label>${flay.actressList.join(',')}</label>
-              <label>${flay.release}</label>
+              <label>${StringUtils.escapeHtml(String(flay.studio))}</label>
+              <label>${StringUtils.escapeHtml(String(flay.opus))}</label>
+              <label>${StringUtils.escapeHtml(String(flay.title))}</label>
+              <label>${StringUtils.escapeHtml(flay.actressList.join(','))}</label>
+              <label>${StringUtils.escapeHtml(String(flay.release))}</label>
             `;
             foundFlayEl.classList.toggle('archive', flay.archive);
             foundFlayEl.querySelector('label:nth-child(2)')?.addEventListener('click', () => popupFlay(flay.opus));
@@ -152,7 +162,7 @@ export default class FlayRegister extends GroundFlay {
           }
 
           // Studio 찾기
-          void FlayFetch.getStudioFindOneByOpus(inOpus).then((foundStudio) => (studio.value = foundStudio!.name));
+          void FlayFetch.getStudioFindOneByOpus(inOpus).then((foundStudio) => (studio.value = foundStudio?.name ?? ''));
           // Arzon 검색
           // FlaySearch.opus.Arzon(inOpus);
           FlaySearch.opus.Dondeth(inOpus);
@@ -220,13 +230,21 @@ export default class FlayRegister extends GroundFlay {
       this.querySelectorAll('.input-invalid').forEach((input) => input.classList.remove('input-invalid'));
     });
 
+    /** 입력값으로 flay 전체 파일명을 다시 만듭니다. */
+    const updateFullName = (): void => {
+      flayFullname.value = `[${studio.value}][${opus.value}][${title.value}][${actress.value}][${release.value}]`;
+    };
+    // 제목은 입력이 끝난 뒤에 파일명에 쓸 수 없는 문자를 전각 문자로 바꿈
+    title.addEventListener('change', () => {
+      title.value = title.value.trim().replace(/[\\]/gi, '＼').replace(/[/]/gi, '／').replace(/[:]/gi, '：').replace(/[*]/gi, '＊').replace(/[?]/gi, '？').replace(/["]/gi, '＂').replace(/[<]/gi, '＜').replace(/[>]/gi, '＞').replace(/[|]/gi, '｜');
+      updateFullName();
+    });
+
     // 요소별 이벤트 처리
     [studio, opus, title, actress, release].forEach((input) => {
       input.addEventListener('keyup', (e: KeyboardEvent) => {
         const target = e.target as HTMLInputElement;
-        if (target.id === 'title') {
-          target.value = target.value.trim().replace(/[\\]/gi, '＼').replace(/[/]/gi, '／').replace(/[:]/gi, '：').replace(/[*]/gi, '＊').replace(/[?]/gi, '？').replace(/["]/gi, '＂').replace(/[<]/gi, '＜').replace(/[>]/gi, '＞').replace(/[|]/gi, '｜');
-        } else if (target.id === 'actress') {
+        if (target.id === 'actress') {
           actressName.value = target.value.trim();
         } else if (target.id === 'release') {
           const DATE_PATTERN = /^(19|20)\d{2}.(0[1-9]|1[012]).(0[1-9]|[12][0-9]|3[0-1])$/;
@@ -235,8 +253,7 @@ export default class FlayRegister extends GroundFlay {
           target.classList.toggle('input-invalid', !isValid);
         }
 
-        const fullName = `[${studio.value}][${opus.value}][${title.value}][${actress.value}][${release.value}]`;
-        flayFullname.value = fullName;
+        updateFullName();
       });
     });
     copyBtn?.addEventListener('click', () => {
@@ -304,7 +321,7 @@ export default class FlayRegister extends GroundFlay {
     void FlayAction.listOfStudio((list?: string[]) => {
       if (list) {
         studioList.innerHTML = Array.from(list)
-          .map((studio) => `<option value="${studio}">`)
+          .map((studio) => `<option value="${StringUtils.escapeHtml(String(studio))}">`)
           .join('');
       }
     });

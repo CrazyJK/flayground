@@ -114,6 +114,7 @@ const imageRemover = async () => {
 
   try {
     await FlayFetch.removeImage(idx);
+    max = await FlayFetch.getImageSize();
     Go.next();
   } catch (error) {
     console.error('Error removing image:', error);
@@ -129,7 +130,8 @@ void (async () => {
   const hashIdx = new URL(location.href).hash.substring(1);
 
   max = await FlayFetch.getImageSize();
-  idx = parseInt(hashIdx) || RandomUtils.getRandomInt(0, max);
+  const parsedIdx = parseInt(hashIdx);
+  idx = Number.isNaN(parsedIdx) ? RandomUtils.getRandomInt(0, max) : parsedIdx; // 0 도 유효한 번호
 
   window.addEventListener('wheel', wheelNavigationHandler, { passive: false });
   window.addEventListener('keyup', keyNavigationHandler, { passive: true });

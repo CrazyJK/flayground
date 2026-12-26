@@ -6,10 +6,15 @@ import StringUtils from '@lib/common/StringUtils';
 import favoriteSVG from '@svg/favorite';
 import './FlayActress.scss';
 
+/** 카드마다 체크박스 id 가 겹치지 않게 하는 인스턴스 순번 */
+let instanceCount = 0;
+
 /**
  * Custom element of Actress
  */
 export default class FlayActress extends FlayPartElement {
+  #suffix = ++instanceCount;
+
   /**
    *
    * @param flay
@@ -27,7 +32,8 @@ export default class FlayActress extends FlayPartElement {
         // favorite
         // const favoriteElement = actressDiv.appendChild(document.createElement('span'));
         const input = actressDiv.appendChild(document.createElement('input'));
-        input.id = 'fav' + index;
+        const inputId = `fav${index}-${this.#suffix}`;
+        input.id = inputId;
         input.type = 'checkbox';
         input.checked = actress.favorite;
         input.addEventListener('change', (e) => {
@@ -38,7 +44,7 @@ export default class FlayActress extends FlayPartElement {
           });
         });
         const label = actressDiv.appendChild(document.createElement('label'));
-        label.setAttribute('for', 'fav' + index);
+        label.setAttribute('for', inputId);
         label.innerHTML = favoriteSVG;
         label.classList.add('favorite');
 

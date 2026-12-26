@@ -1,5 +1,6 @@
 import GroundFlay from '@base/GroundFlay';
 import { addResizeListener } from '@lib/browser/windowAddEventListener';
+import StringUtils from '@lib/common/StringUtils';
 import { showConfirm } from '@lib/components/showConfirm';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Tag } from '@lib/services/FlayFetch';
@@ -25,11 +26,11 @@ class FlayTagInfo extends GroundFlay {
     this.innerHTML = `
       <dt>
         <label class="icon" title="${this.tag.id}">${tagSVG}</label>
-        <label class="name">${this.tag.name}</label>
+        <label class="name">${StringUtils.escapeHtml(this.tag.name)}</label>
         <label class="count ${this.tag['count'] === 0 ? 'zero' : ''}">${this.tag['count']}</label>
       </dt>
       <dd>
-        <label class="desc">${this.tag.description}</label>
+        <label class="desc">${StringUtils.escapeHtml(String(this.tag.description))}</label>
       </dd>
     `;
 
@@ -49,7 +50,10 @@ export class FlayTagManager extends GroundFlay {
   private tagNameInput!: HTMLInputElement;
   private tagDescInput!: HTMLInputElement;
   private mainEl!: HTMLElement;
-  private removeResizeListener: (() => void) | null = null;
+  /** 연결 동안만 유효한 리스너 해제용 */
+  #abort: AbortController | null = null;
+  /** 가장 최근 태그 목록 렌더링 순번 */
+  #renderSeq = 0;
 
   constructor() {
     super();
@@ -94,22 +98,25 @@ export class FlayTagManager extends GroundFlay {
   }
 
   async connectedCallback() {
+    const { signal } = (this.#abort = new AbortController());
     await this.renderTagList();
+    if (signal.aborted) return;
 
     // FHD 해상도 면적 이상이면 flay 갯수에 비례하여 폰트 크기 설정
-    this.removeResizeListener = addResizeListener(() => {
+    const removeResizeListener = addResizeListener(() => {
       const isHugeScreen = window.innerWidth * window.innerHeight > 1080 * 1920;
       this.querySelectorAll('.flay-tag-info').forEach((element) => {
         const flayTagInfo = element as FlayTagInfo;
         (flayTagInfo.querySelector('.name') as HTMLElement).style.fontSize = isHugeScreen ? `calc(var(--size-normal) + ${Math.floor(Number(flayTagInfo.dataset.flayCount) / 5)}px)` : '';
       });
     }, true);
+    signal.addEventListener('abort', removeResizeListener);
 
     window.dispatchEvent(new Event('resize'));
   }
 
   disconnectedCallback() {
-    this.removeResizeListener?.();
+    this.#abort?.abort();
   }
 
   /**
@@ -125,12 +132,15 @@ export class FlayTagManager extends GroundFlay {
 
   /** 태그 그룹과 태그 목록을 가져와 렌더링한다 */
   private async renderTagList() {
-    this.mainEl.textContent = null;
+    const seq = ++this.#renderSeq;
+    const [tagGroupList, tagList] = await Promise.all([FlayFetch.getTagGroups(), FlayFetch.getTagListWithCount()]);
+    // 적용·삭제가 겹치면 마지막 요청만 그림
+    if (seq !== this.#renderSeq) return;
 
-    const tagGroupList = await FlayFetch.getTagGroups();
+    this.mainEl.textContent = null;
     Array.from(tagGroupList).forEach(({ id, name, desc }) => {
       const groupDiv = this.mainEl.appendChild(document.createElement('fieldset'));
-      groupDiv.innerHTML = `<legend>${id}: ${name} ${desc}</legend><div id="${id}"></div>`;
+      groupDiv.innerHTML = `<legend>${StringUtils.escapeHtml(`${id}: ${name} ${desc}`)}</legend><div id="${StringUtils.escapeHtml(String(id))}"></div>`;
 
       const dropzone = groupDiv.querySelector('div')!;
       dropzone.classList.add('dropzone');
@@ -145,7 +155,6 @@ export class FlayTagManager extends GroundFlay {
       }
     });
 
-    const tagList = await FlayFetch.getTagListWithCount();
     Array.from(tagList)
       .sort((t1, t2) => t1.name.localeCompare(t2.name))
       .forEach((tag) => {

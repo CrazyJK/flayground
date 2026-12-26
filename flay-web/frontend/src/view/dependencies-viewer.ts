@@ -26,7 +26,7 @@ void fetch('./dependencies-viewer.json')
 
         // node에 id 재설정
         document.querySelectorAll('main svg g.node').forEach((node) => {
-          const title = node.querySelector('title')!.textContent!;
+          const title = node.querySelector('title')!.textContent;
 
           node.id = title.replace(/\//g, '_').replace(/\./g, '_');
           node.classList.add(title.substring(title.lastIndexOf('.') + 1));
@@ -45,7 +45,7 @@ void fetch('./dependencies-viewer.json')
           const svgEdge = edge as SVGGElement;
           // edge에 from, to 설정
           const edgeTitle = svgEdge.querySelector('title')!.textContent;
-          const [from, to] = edgeTitle!.split('->');
+          const [from, to] = edgeTitle.split('->');
           svgEdge.dataset.from = from!.replace(/\//g, '_').replace(/\./g, '_');
           svgEdge.dataset.to = to!.replace(/\//g, '_').replace(/\./g, '_');
           // path, polygon #757575

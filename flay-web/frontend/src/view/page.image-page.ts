@@ -17,7 +17,10 @@ void Promise.all([
   const componentInstances = componentClasses.map((Component) => new Component());
   const activeIndex = FlayStorage.local.getNumber('imagePageActiveIndex', 0);
 
-  document.body.innerHTML += `
+  // innerHTML += 는 이미 붙은 요소(SideNavBar)를 다시 만들어 리스너를 잃게 한다
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `
   <header>
     <div role="tablist">
       ${componentClasses
@@ -31,7 +34,8 @@ void Promise.all([
     </div>
   </header>
   <main></main>
-  `;
+  `
+  );
 
   document.body.addEventListener('tabActivated', (event: Event) => {
     const { tab, panel } = (event as CustomEvent).detail;

@@ -1,3 +1,4 @@
+import StringUtils from '@lib/common/StringUtils';
 import ApiClient from '@lib/services/ApiClient';
 import FlayAction from '@lib/services/FlayAction';
 import './inc/Page';
@@ -5,7 +6,7 @@ import './page.image-download.scss';
 
 class Page {
   start() {
-    document.querySelector('#openFolderBtn')!.addEventListener('click', (e) => FlayAction.explore((e.target as HTMLElement).textContent!));
+    document.querySelector('#openFolderBtn')!.addEventListener('click', (e) => FlayAction.explore((e.target as HTMLElement).textContent));
 
     document.querySelector('#pageUrl')!.addEventListener('change', () => this.runDownload());
   }
@@ -20,7 +21,16 @@ class Page {
       minimumKbSize: (document.querySelector('#minimumKbSize') as HTMLInputElement).value,
     });
 
-    const imageInfo = await ApiClient.get('/images/page-download?' + searchParams.toString());
+    const footer = document.querySelector('main > footer')!;
+    let imageInfo: unknown;
+    try {
+      imageInfo = await ApiClient.post('/images/page-download?' + searchParams.toString(), {});
+      if (!imageInfo) throw new Error('응답이 없습니다');
+    } catch (error) {
+      console.error('Error downloading page images:', error);
+      this.#showError(footer, error instanceof Error ? error.message : String(error));
+      return;
+    }
     const { imageFiles, imageUrls, localPath, message, result } = imageInfo as {
       imageFiles: string[];
       imageUrls: string[];
@@ -30,21 +40,31 @@ class Page {
       result: boolean;
     };
     if (result) {
-      document.querySelector('#openFolderBtn')!.innerHTML = localPath;
+      document.querySelector('#openFolderBtn')!.textContent = localPath;
       document.querySelector('#fileList')!.innerHTML = imageFiles
         .map((file) => {
-          return `<li>${file.split('\\').pop()}</li>`;
+          return `<li>${StringUtils.escapeHtml(file.split('\\').pop() ?? '')}</li>`;
         })
         .join('');
       document.querySelector('#images')!.innerHTML = imageUrls
         .map((url) => {
-          return `<li><img src="${url}" title="${url.split('/').pop()}"></li>`;
+          return `<li><img src="${StringUtils.escapeHtml(url)}" title="${StringUtils.escapeHtml(url.split('/').pop() ?? '')}"></li>`;
         })
         .join('');
-      document.querySelector('main > footer')!.innerHTML = `<label>${imageFiles.length} downloaded. ${imageUrls.length} images</label>`;
+      footer.innerHTML = `<label>${imageFiles.length} downloaded. ${imageUrls.length} images</label>`;
     } else {
-      document.querySelector('main > footer')!.innerHTML = `<label style="color:red">${message}</label>`;
+      this.#showError(footer, message);
     }
+  }
+
+  /**
+   * 하단에 오류 문구를 표시한다.
+   *
+   * @param footer - 표시할 영역
+   * @param message - 오류 문구
+   */
+  #showError(footer: Element, message: string): void {
+    footer.innerHTML = `<label style="color:red">${StringUtils.escapeHtml(message)}</label>`;
   }
 }
 

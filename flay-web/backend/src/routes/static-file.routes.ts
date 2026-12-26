@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import fs from 'fs';
 import mime from 'mime-types';
+import { pipeFile } from '../services/stream-file';
 import { getArchiveFlay, getInstanceFlay } from '../sources/flay-source';
-import { imageSource } from '../sources/image-source';
+import { imageSource, parseImageIdx } from '../sources/image-source';
 
 const router = Router();
 
@@ -48,7 +49,7 @@ router.get('/static/cover/:opus', (req, res) => {
 
   const contentType = mime.lookup(coverPath) || 'application/octet-stream';
   res.setHeader('Content-Type', contentType);
-  fs.createReadStream(coverPath).pipe(res);
+  pipeFile(res, coverPath);
 });
 
 /**
@@ -71,7 +72,7 @@ router.get('/static/cover/:opus', (req, res) => {
  *         description: 찾을 수 없음
  */
 router.get('/static/image/:idx', (req, res) => {
-  const idx = parseInt(req.params.idx, 10);
+  const idx = parseImageIdx(req.params.idx);
 
   let image;
   try {
@@ -88,7 +89,7 @@ router.get('/static/image/:idx', (req, res) => {
 
   const contentType = mime.lookup(image.file) || 'application/octet-stream';
   res.setHeader('Content-Type', contentType);
-  fs.createReadStream(image.file).pipe(res);
+  pipeFile(res, image.file);
 });
 
 export default router;

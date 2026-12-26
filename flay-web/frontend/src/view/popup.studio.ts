@@ -2,7 +2,9 @@ import FlayCard from '@flay/domain/FlayCard';
 import flayAction from '@lib/services/FlayAction';
 import FlayFetch, { Flay } from '@lib/services/FlayFetch';
 import GridControl from '@lib/components/GridControl';
+import StringUtils from '@lib/common/StringUtils';
 import './inc/Popup';
+import { appendFlayCards, summarizeRank, tagCheckboxesHTML } from './inc/popupFlayList';
 import './popup.studio.scss';
 
 class PopupStudio {
@@ -118,20 +120,9 @@ class PopupStudio {
       })
       .map((flay) => flay.opus);
 
-    void this.#renderFlayCardList(opusList)
+    void appendFlayCards(opusList, ['FlayStudio'], this.flayCardMap)
       .then(() => this.#renderRankSelectOption())
       .then(() => this.flayRank.dispatchEvent(new Event('change')));
-  }
-
-  async #renderFlayCardList(opusList: string[]) {
-    for (const opus of opusList) {
-      const flayCard = document.querySelector('article')!.appendChild(new FlayCard({ excludes: ['FlayStudio'] }));
-      this.flayCardMap.set(opus, flayCard);
-
-      await flayCard.set(opus).then(() => {
-        return new Promise((resolve) => setTimeout(resolve, 10));
-      });
-    }
   }
 
   #flayCardList() {
@@ -139,33 +130,11 @@ class PopupStudio {
   }
 
   #renderRankSelectOption() {
-    const flayCountMap = new Map();
-    for (let i = -1; i <= 5; i++) {
-      flayCountMap.set(i, { instance: 0, archive: 0 });
-    }
-
-    let [instanceTotal, archiveTotal] = [0, 0];
-    let [sum, count] = [0, 0];
-    this.allFlayList.forEach((flay) => {
-      const rank = flay.video.rank;
-      const countObj = flayCountMap.get(rank);
-      if (flay.archive) {
-        countObj.archive++;
-        archiveTotal++;
-      } else {
-        countObj.instance++;
-        instanceTotal++;
-      }
-      if (rank !== 0) {
-        sum += rank;
-        count++;
-      }
-    });
-    flayCountMap.forEach((countObj, rank) => {
+    const { byRank, instanceTotal, archiveTotal, average } = summarizeRank(this.allFlayList);
+    byRank.forEach((countObj, rank) => {
       document.querySelector(`#flayRank option[value="${rank}"]`)!.innerHTML = `Rank ${rank} : ${countObj.instance} ${countObj.archive > 0 ? ' 🆚 ' + countObj.archive : ''}`; // 🔺🔻⛔⭕🚫🆚
     });
-    const avg = count > 0 ? (sum / count).toFixed(1) : 0;
-    document.querySelector(`#flayRank option:first-child`)!.innerHTML = `Rank ${avg} : ${instanceTotal} 🆚 ${archiveTotal}`;
+    document.querySelector(`#flayRank option:first-child`)!.innerHTML = `Rank ${average} : ${instanceTotal} 🆚 ${archiveTotal}`;
   }
 
   #resetActressList() {
@@ -190,26 +159,14 @@ class PopupStudio {
     });
     document.querySelector('.actress-list')!.innerHTML = list
       .sort((n1, n2) => n1.localeCompare(n2))
+      .map((name) => StringUtils.escapeHtml(name))
       .map((name) => `<input type="checkbox" id="${name}" value="${name}"><label for="${name}">${name}</label>`)
       .join('');
   }
 
   #renderTagList() {
-    const tagMap = new Map();
-    this.#flayCardList().forEach((flayCard) => {
-      if (flayCard.style.display === 'none') {
-        return;
-      }
-      flayCard.flay.video.tags.forEach((tag) => {
-        if (!tagMap.has(tag.id)) {
-          tagMap.set(tag.id, tag);
-        }
-      });
-    });
-    document.querySelector('.tag-list')!.innerHTML = Array.from(tagMap.values())
-      .sort((t1, t2) => t1.name.localeCompare(t2.name))
-      .map((tag) => `<input type="checkbox" id="tagId_${tag.id}" value="${tag.id}"><label for="tagId_${tag.id}" title=${tag.description}>${tag.name}</label>`)
-      .join('');
+    const visible = this.#flayCardList().filter((flayCard) => flayCard.style.display !== 'none');
+    document.querySelector('.tag-list')!.innerHTML = tagCheckboxesHTML(visible);
   }
 
   /**

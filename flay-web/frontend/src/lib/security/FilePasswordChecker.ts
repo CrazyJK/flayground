@@ -24,6 +24,9 @@ export const SUPPORTED_EXTENSIONS = ['hwp', 'hwpx', 'doc', 'docx', 'xls', 'xlsx'
 /** 파일 input accept 속성 문자열 */
 export const FILE_ACCEPT = '.hwp,.hwpx,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.pdf';
 
+/** 판별 상태. 'error' 는 암호 여부를 확인하지 못한 것이다 */
+export type PasswordCheckStatus = 'locked' | 'unlocked' | 'unsupported' | 'error';
+
 /** 비밀번호 확인 결과 */
 export interface PasswordCheckResult {
   /** 파일명 */
@@ -36,6 +39,8 @@ export interface PasswordCheckResult {
   hasPassword: boolean;
   /** 결과 메시지 */
   message: string;
+  /** 판별 상태 */
+  status: PasswordCheckStatus;
 }
 
 /** OLE 디렉토리 엔트리 */
@@ -65,18 +70,18 @@ export default class FilePasswordChecker {
     const base = { fileName: file.name, fileSize: file.size, format };
 
     if (!(SUPPORTED_EXTENSIONS as readonly string[]).includes(ext)) {
-      return { ...base, hasPassword: false, message: '지원하지 않는 파일 형식입니다.' };
+      return { ...base, hasPassword: false, status: 'unsupported', message: '지원하지 않는 파일 형식입니다.' };
     }
 
     let bytes: Uint8Array;
     try {
       bytes = new Uint8Array(await file.arrayBuffer());
     } catch {
-      return { ...base, hasPassword: false, message: '파일을 읽을 수 없습니다.' };
+      return { ...base, hasPassword: false, status: 'error', message: '파일을 읽을 수 없습니다.' };
     }
 
     if (bytes.length < 8) {
-      return { ...base, hasPassword: false, message: '파일이 손상되었거나 너무 작습니다.' };
+      return { ...base, hasPassword: false, status: 'error', message: '파일이 손상되었거나 너무 작습니다.' };
     }
 
     // 파일 형식 판별: OLE (D0 CF 11 E0) vs ZIP (PK)
@@ -92,7 +97,7 @@ export default class FilePasswordChecker {
     } else if (isZIP) {
       return { ...base, ...this.#checkZIP(bytes, ext) };
     }
-    return { ...base, hasPassword: false, message: '알 수 없는 파일 형식 또는 손상된 파일입니다.' };
+    return { ...base, hasPassword: false, status: 'error', message: '알 수 없는 파일 형식 또는 손상된 파일입니다.' };
   }
 
   /**
@@ -103,10 +108,10 @@ export default class FilePasswordChecker {
    * @param bytes - 파일 바이너리
    * @param ext - 소문자 확장자
    */
-  static #checkZIP(bytes: Uint8Array, ext: string): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkZIP(bytes: Uint8Array, ext: string): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     // OOXML/HWPX 파일이 PK(ZIP)로 시작하면 → 암호화 안 됨
     if (['docx', 'xlsx', 'pptx', 'hwpx'].includes(ext)) {
-      return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+      return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
     }
 
     // ZIP 파일: 로컬 파일 헤더(PK\x03\x04) 확인
@@ -115,10 +120,10 @@ export default class FilePasswordChecker {
     if (bytes.length >= 8 && bytes[2] === 0x03 && bytes[3] === 0x04) {
       const flag = (bytes[6] ?? 0) | ((bytes[7] ?? 0) << 8);
       if (flag & 0x01) {
-        return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+        return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
       }
     }
-    return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+    return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
   }
 
   /**
@@ -132,10 +137,10 @@ export default class FilePasswordChecker {
    * @param bytes - 파일 바이너리
    * @param ext - 소문자 확장자
    */
-  static #checkOLE(bytes: Uint8Array, ext: string): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkOLE(bytes: Uint8Array, ext: string): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     // OOXML/HWPX 파일이 OLE 컨테이너에 저장된 경우 → 암호화됨
     if (['docx', 'xlsx', 'pptx', 'hwpx'].includes(ext)) {
-      return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+      return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
     }
 
     try {
@@ -153,7 +158,7 @@ export default class FilePasswordChecker {
       const numMiniFATSectors = view.getUint32(0x40, true);
 
       if (sectorSize < 64 || sectorSize > 65536) {
-        return { hasPassword: false, message: '파일 구조를 파싱할 수 없습니다.' };
+        return { hasPassword: false, status: 'error', message: '파일 구조를 파싱할 수 없습니다.' };
       }
 
       // FAT 구성 및 디렉토리 엔트리 읽기
@@ -162,7 +167,7 @@ export default class FilePasswordChecker {
 
       // "EncryptionInfo" 스트림 존재 시 = 현대 Office 암호화 (Office 2007+)
       if (dirEntries.some((e) => e.name === 'EncryptionInfo')) {
-        return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+        return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
       }
 
       // mini-stream 준비 (루트 엔트리의 데이터가 mini-stream 컨테이너)
@@ -195,10 +200,10 @@ export default class FilePasswordChecker {
         case 'xls':
           return this.#checkXLS(dirEntries, readEntry);
         default:
-          return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+          return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
       }
     } catch {
-      return { hasPassword: false, message: '파일 분석 중 오류가 발생했습니다.' };
+      return { hasPassword: false, status: 'error', message: '파일 분석 중 오류가 발생했습니다.' };
     }
   }
 
@@ -213,7 +218,7 @@ export default class FilePasswordChecker {
    * @param dirEntries - OLE 디렉토리 엔트리 목록
    * @param readEntry - 엔트리 데이터 읽기 함수
    */
-  static #checkHWP(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkHWP(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     const entry = dirEntries.find((e) => e.name === 'FileHeader');
     if (entry && entry.startSector >= 0) {
       const data = readEntry(entry);
@@ -221,11 +226,11 @@ export default class FilePasswordChecker {
         // HWP FileHeader 구조: [0..31] 시그니처, [32..35] 버전, [36..39] 속성 플래그
         const attr = new DataView(data.buffer, data.byteOffset).getUint32(36, true);
         if (attr & 0x02) {
-          return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+          return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
         }
       }
     }
-    return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+    return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
   }
 
   /**
@@ -237,7 +242,7 @@ export default class FilePasswordChecker {
    * @param dirEntries - OLE 디렉토리 엔트리 목록
    * @param readEntry - 엔트리 데이터 읽기 함수
    */
-  static #checkDOC(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkDOC(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     const entry = dirEntries.find((e) => e.name === 'WordDocument');
     if (entry && entry.startSector >= 0) {
       const data = readEntry(entry);
@@ -245,11 +250,11 @@ export default class FilePasswordChecker {
         // FIB flags at offset 10: bit 8 = fEncrypted
         const flags = new DataView(data.buffer, data.byteOffset).getUint16(10, true);
         if (flags & 0x0100) {
-          return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+          return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
         }
       }
     }
-    return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+    return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
   }
 
   /**
@@ -260,7 +265,7 @@ export default class FilePasswordChecker {
    * @param dirEntries - OLE 디렉토리 엔트리 목록
    * @param readEntry - 엔트리 데이터 읽기 함수
    */
-  static #checkXLS(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkXLS(dirEntries: OLEDirEntry[], readEntry: (e: OLEDirEntry) => Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     const entry = dirEntries.find((e) => e.name === 'Workbook') ?? dirEntries.find((e) => e.name === 'Book');
     if (entry && entry.startSector >= 0) {
       const data = readEntry(entry);
@@ -271,14 +276,14 @@ export default class FilePasswordChecker {
         const recLen = dv.getUint16(pos + 2, true);
         // FILEPASS 레코드 발견 시 암호화됨
         if (recType === 0x002f) {
-          return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+          return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
         }
         // Boundsheet 레코드 이후로는 FILEPASS가 나타나지 않으므로 탐색 중단
         if (recType === 0x0085) break;
         pos += 4 + recLen;
       }
     }
-    return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+    return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
   }
 
   /**
@@ -472,7 +477,7 @@ export default class FilePasswordChecker {
    *
    * @param bytes - 파일 바이너리
    */
-  static #checkPDF(bytes: Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'message'> {
+  static #checkPDF(bytes: Uint8Array): Pick<PasswordCheckResult, 'hasPassword' | 'status' | 'message'> {
     const decoder = new TextDecoder('latin1');
 
     // xref/trailer 파싱은 큰 파일에서 비용이 크므로 끝부분(최대 2KB)만 디코딩
@@ -496,7 +501,7 @@ export default class FilePasswordChecker {
       // trailer 딕셔너리에서 /Encrypt 항목 확인
       // 패턴: /Encrypt <숫자 간접참조> 또는 /Encrypt << ... >>
       if (/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(xrefArea)) {
-        return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+        return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
       }
     }
 
@@ -504,10 +509,10 @@ export default class FilePasswordChecker {
     const scanSize = Math.min(524288, bytes.length);
     const fullText = decoder.decode(bytes.subarray(0, scanSize));
     if (/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(fullText)) {
-      return { hasPassword: true, message: '비밀번호가 설정되어 있습니다.' };
+      return { hasPassword: true, status: 'locked', message: '비밀번호가 설정되어 있습니다.' };
     }
 
-    return { hasPassword: false, message: '비밀번호가 설정되어 있지 않습니다.' };
+    return { hasPassword: false, status: 'unlocked', message: '비밀번호가 설정되어 있지 않습니다.' };
   }
 
   /**

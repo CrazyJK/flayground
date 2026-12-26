@@ -1,10 +1,23 @@
 import { Router } from 'express';
+import { Flay } from '../domain/flay';
 import { Studio } from '../domain/studio';
 import { sseSend } from '../services/sse-emitters';
 import { getInstanceFlayList } from '../sources/flay-source';
 import { studioInfoSource } from '../sources/info-sources';
 
 const router = Router();
+
+/**
+ * 품번 접두어(마지막 '-' 앞)가 같은 Flay 중 가장 최근에 수정된 것을 찾는다.
+ * @param flays 검색 대상
+ * @param opus 품번
+ * @returns 찾은 Flay. 접두어가 없거나 일치하는 것이 없으면 undefined
+ */
+export function findLatestByOpusPrefix(flays: Flay[], opus: string): Flay | undefined {
+  const prefix = opus.substring(0, opus.lastIndexOf('-'));
+  if (!prefix) return undefined;
+  return flays.filter((f) => f.opus.startsWith(prefix + '-')).sort((a, b) => b.lastModified - a.lastModified)[0];
+}
 
 /**
  * @openapi
@@ -38,16 +51,9 @@ router.get('/info/studios', (req, res) => {
 
   if (opus) {
     // opus로 Studio 찾기 (Java StudioInfoService.findOneByOpus() 대응)
-    const opusStr = opus as string;
-    const query = opusStr.substring(0, opusStr.lastIndexOf('-'));
-    if (!query) {
-      return res.json({ name: '', homepage: '', lastModified: -1 });
-    }
-    const matched = getInstanceFlayList()
-      .filter((f) => f.opus.includes(query))
-      .sort((a, b) => b.lastModified - a.lastModified);
-    if (matched.length > 0) {
-      return res.json(studioInfoSource.getOrNew(matched[0].studio));
+    const matched = findLatestByOpusPrefix(getInstanceFlayList(), opus as string);
+    if (matched) {
+      return res.json(studioInfoSource.getOrNew(matched.studio));
     }
     return res.json({ name: '', homepage: '', lastModified: -1 });
   }

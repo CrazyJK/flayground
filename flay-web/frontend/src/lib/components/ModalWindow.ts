@@ -112,6 +112,10 @@ export class ModalWindow extends GroundUI {
   #rafId: number | null = null; // requestAnimationFrame ID
   #needsUpdate = false; // 업데이트가 필요한지 여부
 
+  /** document 의 mousemove 리스너. 연결 해제 때 제거하려고 참조를 보관한다 */
+  #onMouseMove = (e: MouseEvent) => this.#moveHandler(e);
+  #removeResizeListener: (() => void) | null = null;
+
   /**
    *
    * @param title 창제목
@@ -220,8 +224,6 @@ export class ModalWindow extends GroundUI {
     this.#edgeBottomLeft_.addEventListener('mouseup', () => this.#stopHandler());
     this.#edgeBottomRight.addEventListener('mouseup', () => this.#stopHandler());
 
-    document.addEventListener('mousemove', (e) => this.#moveHandler(e));
-
     _inner.querySelector('.' + ModalWindow.MODE.MINIMIZE)!.addEventListener('click', () => this.#minimizeHandler());
     _inner.querySelector('.' + ModalWindow.MODE.MAXIMIZE)!.addEventListener('click', () => this.#maximizeHandler());
     _inner.querySelector('.' + ModalWindow.MODE.TERMINATE)!.addEventListener('click', () => this.#terminateHandler());
@@ -233,11 +235,11 @@ export class ModalWindow extends GroundUI {
 
     // 애니메이션 프레임 시작
     this.#startRenderLoop();
-
-    addResizeListener(() => this.#resizeWindowHandler(), true);
   }
 
   connectedCallback() {
+    document.addEventListener('mousemove', this.#onMouseMove);
+    this.#removeResizeListener = addResizeListener(() => this.#resizeWindowHandler());
     this.#decideViewportInWindow();
     this.#needsUpdate = true;
     (this.#buttons.querySelector('.' + this.#initialMode) as HTMLButtonElement)?.click();
@@ -247,6 +249,9 @@ export class ModalWindow extends GroundUI {
    * 컴포넌트가 DOM에서 제거될 때 정리
    */
   disconnectedCallback() {
+    document.removeEventListener('mousemove', this.#onMouseMove);
+    this.#removeResizeListener?.();
+    this.#removeResizeListener = null;
     if (this.#rafId) {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = null;
@@ -267,7 +272,7 @@ export class ModalWindow extends GroundUI {
   }
 
   get windowTitle() {
-    return this.#titleSpan.textContent!;
+    return this.#titleSpan.textContent;
   }
 
   /**

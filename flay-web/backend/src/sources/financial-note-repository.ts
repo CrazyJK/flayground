@@ -1,20 +1,15 @@
 import Database from 'better-sqlite3';
-import fs from 'fs';
-import path from 'path';
 import { Account, Institution, InstitutionType, Snapshot, SnapshotEntry } from '../domain/financial-note';
+import { openDb } from './open-db';
 
 let db: Database.Database;
 
 /**
  * SQLite DB를 초기화하고 테이블을 생성한다.
+ * @param file DB 파일 이름(openDb 규칙)
  */
-function init(): void {
-  const dbPath = path.resolve(process.cwd(), 'data', 'financial-note.db');
-  const dataDir = path.dirname(dbPath);
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-  db = new Database(dbPath);
+function init(file = 'financial-note.db'): void {
+  db = openDb(file);
   db.exec(`
     CREATE TABLE IF NOT EXISTS fn_institution (
       id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,7 +41,7 @@ function init(): void {
     );
   `);
   const instCount = (db.prepare('SELECT COUNT(*) as cnt FROM fn_institution').get() as any).cnt;
-  console.log(`[FinancialNote] 금융기관 ${instCount} 건 - ${dbPath}`);
+  console.log(`[FinancialNote] 금융기관 ${instCount} 건 - ${db.name}`);
 }
 
 /* ── 금융기관 ── */
@@ -128,8 +123,17 @@ function getSnapshotSummaries(): { date: string; instName: string; total: number
     .all() as { date: string; instName: string; total: number }[];
 }
 
-/** 스냅샷 저장 (같은 날짜면 덮어씀) */
+/** 스냅샷 저장 (같은 날짜면 덮어씀). 중간에 실패하면 전체를 되돌린다. */
 function saveSnapshot(date: string, entries: SnapshotEntry[]): void {
+  db.transaction(() => replaceSnapshot(date, entries))();
+}
+
+/**
+ * 해당 날짜의 스냅샷 항목을 새 항목으로 바꾼다. 트랜잭션 안에서 호출한다.
+ * @param date 스냅샷 날짜
+ * @param entries 저장할 항목
+ */
+function replaceSnapshot(date: string, entries: SnapshotEntry[]): void {
   const existing = db.prepare('SELECT id FROM fn_snapshot WHERE date = ?').get(date) as { id: number } | undefined;
   let snapId: number;
   if (existing) {

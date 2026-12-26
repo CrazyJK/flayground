@@ -16,6 +16,20 @@ export interface FlayFileResult {
 const RELEASE_DATE_PATTERN = /^((2000|2400|2800|(19|2[0-9](0[48]|[2468][048]|[13579][26])))\.02\.29)$|^(((19|2[0-9])[0-9]{2})\.02\.(0[1-9]|1[0-9]|2[0-8]))$|^(((19|2[0-9])[0-9]{2})\.(0[13578]|10|12)\.(0[1-9]|[12][0-9]|3[01]))$|^(((19|2[0-9])[0-9]{2})\.(0[469]|11)\.(0[1-9]|[12][0-9]|30))$/;
 
 /**
+ * 두 경로가 디스크의 같은 파일(또는 폴더)을 가리키는지 확인한다.
+ * NTFS 는 대소문자를 구분하지 않아 문자열 비교로는 알 수 없으므로 장치·파일 번호로 비교한다.
+ * @param a 경로
+ * @param b 경로
+ * @returns 둘 다 존재하고 같은 파일이면 true
+ */
+export function isSameFile(a: string, b: string): boolean {
+  // 파일 번호가 64비트라 number 로 받으면 정밀도를 잃는다
+  const statA = fs.statSync(a, { bigint: true, throwIfNoEntry: false });
+  const statB = fs.statSync(b, { bigint: true, throwIfNoEntry: false });
+  return !!statA && !!statB && statA.dev === statB.dev && statA.ino === statB.ino;
+}
+
+/**
  * 파일명을 `[studio][opus][title][actress][release].ext` 패턴으로 파싱한다.
  * Java FlayFileResolver.resolve() 대응
  * @param filePath 파일 절대 경로
@@ -43,11 +57,17 @@ export function resolveFlayFile(filePath: string): FlayFileResult {
 
   // 파일명 정규화 (rename) - Java에서는 자동 rename 하지만, Node에서도 동일하게 처리
   const ext = path.extname(fileName).substring(1).toLowerCase();
-  const extra = parts.length > 5 ? parts[5].trim() : '';
+  // 다섯 번째 대괄호 뒤의 꼬리표(번호, [1080p] 등)는 ']' 까지 그대로 보존한다
+  const extra = parts.slice(5).join(']').trim();
   const normalizedFilename = `[${studio}][${opus}][${title}][${actress}][${release}]${extra}.${ext}`;
 
   if (fileName !== normalizedFilename) {
     const destPath = path.join(path.dirname(filePath), normalizedFilename);
+    // renameSync 는 대상을 덮어쓰므로 다른 파일이 이미 있으면 그대로 둔다(대소문자만 바뀌는 경우는 같은 파일)
+    if (fs.existsSync(destPath) && !isSameFile(filePath, destPath)) {
+      console.warn(`[FlayFileResolver] 대상 파일이 이미 있어 rename 생략: ${fileName} => ${normalizedFilename}`);
+      return { valid: true, studio, opus, title, actress, release, filePath };
+    }
     try {
       fs.renameSync(filePath, destPath);
       console.info(`[FlayFileResolver] rename: ${fileName} => ${normalizedFilename}`);

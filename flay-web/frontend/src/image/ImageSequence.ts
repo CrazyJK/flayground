@@ -2,6 +2,7 @@ import GroundImage from '@base/GroundImage';
 import FlayImage from '@image/part/FlayImage';
 import FlayFetch from '@lib/services/FlayFetch';
 import RandomUtils from '@lib/common/RandomUtils';
+import { addResizeListener } from '@lib/browser/windowAddEventListener';
 import './ImageSequence.scss';
 
 export class ImageSequence extends GroundImage {
@@ -10,7 +11,8 @@ export class ImageSequence extends GroundImage {
   private imageLength: number = 0;
   private startIndex: number = 0;
   private offset: number = 0;
-  private isActive: boolean = true; // 무한 루프 제어용
+  private generation: number = 0; // 반복 루프의 세대 번호. 값이 바뀌면 이전 루프는 종료
+  private removeResizeListener: (() => void) | null = null;
 
   constructor() {
     super();
@@ -26,32 +28,30 @@ export class ImageSequence extends GroundImage {
   }
 
   connectedCallback(): void {
-    this.isActive = true;
     void this.start();
-    window.addEventListener('resize', this.resizeHandler.bind(this));
+    this.removeResizeListener = addResizeListener(() => void this.start());
   }
 
   disconnectedCallback(): void {
     // 정리 작업: 이미지 요소들의 메모리 정리
-    this.isActive = false; // 무한 루프 중지
+    this.generation++; // 무한 루프 중지
     this.cleanupImages();
-    window.removeEventListener('resize', this.resizeHandler.bind(this));
+    this.removeResizeListener?.();
+    this.removeResizeListener = null;
   }
 
   async start(): Promise<void> {
-    this.imageLength = await FlayFetch.getImageSize();
+    const generation = ++this.generation;
+    const imageLength = await FlayFetch.getImageSize();
+    if (generation !== this.generation) return;
+
+    this.imageLength = imageLength;
     this.startIndex = RandomUtils.getRandomInt(0, this.imageLength);
     this.offset = 0;
 
-    await this.addImage();
-    await this.changeImage();
-  }
-
-  async resizeHandler(): Promise<void> {
-    console.log('Resize event triggered in ImageSequence component', this.isActive);
-    // 리사이즈 이벤트 핸들러
-    if (!this.isActive) return; // 컴포넌트가 비활성화되면 중지
-    await this.start();
+    await this.addImage(generation);
+    if (generation !== this.generation) return;
+    await this.changeImage(generation);
   }
 
   private getImage(index: number): FlayImage {
@@ -87,7 +87,7 @@ export class ImageSequence extends GroundImage {
     return ((index % this.imageLength) + this.imageLength) % this.imageLength;
   }
 
-  private async addImage(): Promise<void> {
+  private async addImage(generation: number): Promise<void> {
     // 기존 이미지들 정리 (메모리 누수 방지)
     this.cleanupImages();
 
@@ -103,23 +103,24 @@ export class ImageSequence extends GroundImage {
       this.footer.append(imageOfFooter);
 
       await Promise.all([this.imageAnimate(imageOfHeader, true), this.imageAnimate(imageOfFooter, true)]);
+      if (generation !== this.generation) return;
 
       const { right } = imageOfFooter.getBoundingClientRect();
       showCondition = this.clientWidth > right;
 
       this.offset++;
-    } while (showCondition && this.isActive);
+    } while (showCondition);
   }
 
-  private async changeImage(): Promise<void> {
+  private async changeImage(generation: number): Promise<void> {
     const headerImages = Array.from(this.querySelectorAll('header > flay-image'));
     const footerImages = Array.from(this.querySelectorAll('footer > flay-image'));
     const columnCount = footerImages.length;
     let columnIndex = 0;
 
-    const loopCondition = columnCount > 0 && this.isActive;
+    const loopCondition = columnCount > 0;
     do {
-      if (!this.isActive) break; // 컴포넌트가 비활성화되면 중지
+      if (generation !== this.generation) return; // 새 루프가 시작됐거나 분리되면 중지
 
       const index = columnIndex++ % columnCount;
       const backIndex = columnCount - index - 1;
@@ -131,6 +132,7 @@ export class ImageSequence extends GroundImage {
       imageOfFooter.classList.add('current');
 
       await Promise.all([this.imageAnimate(imageOfHeader, false, 300), this.imageAnimate(imageOfFooter, false, 300)]);
+      if (generation !== this.generation) return;
       imageOfHeader.dataset.idx = this.getValidIndex(this.startIndex - this.offset).toString();
       imageOfFooter.dataset.idx = this.getValidIndex(this.startIndex + this.offset).toString();
       await Promise.all([this.imageAnimate(imageOfHeader, true, 700), this.imageAnimate(imageOfFooter, true, 700)]);
@@ -139,6 +141,7 @@ export class ImageSequence extends GroundImage {
       imageOfFooter.classList.remove('current');
 
       await new Promise((resolve) => setTimeout(resolve, 1000)); // 1000ms 대기
+      if (generation !== this.generation) return;
       this.offset++;
 
       // offset이 너무 커지면 리셋 (메모리 효율성)
@@ -146,7 +149,7 @@ export class ImageSequence extends GroundImage {
         this.offset = 0;
         this.startIndex = RandomUtils.getRandomInt(0, this.imageLength);
       }
-    } while (loopCondition && this.isActive);
+    } while (loopCondition);
   }
 }
 

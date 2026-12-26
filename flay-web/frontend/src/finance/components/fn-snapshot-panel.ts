@@ -1,3 +1,4 @@
+import DateUtils from '@lib/common/DateUtils';
 import { Account, Institution, SnapshotEntry, fetchAllAccounts, fetchInstitutions, fetchSnapshot, fetchSnapshotDates, fmtKrw, saveSnapshot } from '../domain/financial-note';
 
 interface SnapshotGroup {
@@ -33,7 +34,7 @@ export class FnSnapshotPanel extends HTMLElement {
    * @returns {void}
    */
   private render(): void {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = DateUtils.format(new Date(), 'yyyy-MM-dd');
     this.innerHTML = /* html */ `
       <div class="fn-snapshot-save">
         <h4>스냅샷 저장</h4>

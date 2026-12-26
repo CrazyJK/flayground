@@ -1,3 +1,4 @@
+import StringUtils from '@lib/common/StringUtils';
 import FlayFetch, { Flay } from '@lib/services/FlayFetch';
 import FlayStorage from '@lib/storage/FlayStorage';
 import GridControl from '@lib/components/GridControl';
@@ -47,6 +48,8 @@ class FlayTagPage {
   private filteredFlays: Flay[] = [];
   private selectedRank: number = 0;
   private selectedActress: string | null = null;
+  /** updateFlayList 호출 순번. 늦게 끝난 이전 조회를 버리는 데 쓴다 */
+  private filterSeq = 0;
 
   constructor() {
     this.tagContainer = document.querySelector(FlayTagPage.SELECTORS.TAG_CONTAINER) as HTMLDivElement;
@@ -188,6 +191,7 @@ class FlayTagPage {
    * Flay 목록을 필터링하여 표시
    */
   private updateFlayList(): void {
+    const seq = ++this.filterSeq;
     // 모든 존이 비어있으면 초기화
     const hasAnyTags = this.andTypeZones.some((zone) => this.getTagIds(zone).length > 0) || this.orTypeZones.some((zone) => this.getTagIds(zone).length > 0);
 
@@ -205,6 +209,8 @@ class FlayTagPage {
 
     Promise.all(Array.from(allTagIds).map((tagId) => FlayFetch.getFlayListByTagId(tagId)))
       .then((results) => {
+        if (seq !== this.filterSeq) return;
+
         console.log('=== Flay 필터링 시작 ===');
         console.log('로드된 태그 ID:', Array.from(allTagIds));
 
@@ -541,7 +547,7 @@ class FlayTagPage {
     const button = document.createElement('button');
     button.className = FlayTagPage.CLASS_NAMES.STATS_ITEM;
     button.dataset.value = value;
-    button.innerHTML = `${label} <span class="count">${count}</span>`;
+    button.innerHTML = `${StringUtils.escapeHtml(label)} <span class="count">${count}</span>`;
 
     if (isActive) {
       button.classList.add(FlayTagPage.CLASS_NAMES.ACTIVE);

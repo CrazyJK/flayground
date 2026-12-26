@@ -31,6 +31,8 @@ const ifTrue = (condition: boolean, text: string): string => (condition ? text :
 export default class FlayCondition extends GroundFlay {
   /** 조건에 맞는 opus 목록 */
   opusList: string[] = [];
+  /** 가장 최근 조회 순번 */
+  #fetchSeq = 0;
 
   constructor() {
     super();
@@ -60,7 +62,11 @@ export default class FlayCondition extends GroundFlay {
     `;
     const searchInput = this.querySelector('#search') as HTMLInputElement;
     searchInput?.addEventListener('keyup', (e: KeyboardEvent) => e.stopPropagation());
-    this.addEventListener('change', () => this.#fetch());
+    this.addEventListener('change', () => {
+      this.#fetch().catch((error: unknown) => {
+        console.error('Error fetching conditions:', error);
+      });
+    });
   }
 
   connectedCallback() {
@@ -94,7 +100,11 @@ export default class FlayCondition extends GroundFlay {
       sort: sortSelect.value || 'RELEASE',
     };
 
-    this.opusList = await FlayFetch.getOpusList(condition);
+    const seq = ++this.#fetchSeq;
+    const opusList = await FlayFetch.getOpusList(condition);
+    // 조건이 그사이 다시 바뀌었으면 버림
+    if (seq !== this.#fetchSeq) return;
+    this.opusList = opusList;
 
     if (this.opusList.length === 0) {
       // not found flay
@@ -119,8 +129,10 @@ export default class FlayCondition extends GroundFlay {
     if (!searchItems) return;
     searchItems.textContent = '';
 
+    const seq = this.#fetchSeq;
     FlayFetch.getFlayList(...this.opusList)
       .then((flayList) => {
+        if (seq !== this.#fetchSeq) return;
         const actressCount = this.#extractActressCount(flayList);
         const tagCount = this.#extractTagCount(flayList);
 

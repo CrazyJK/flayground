@@ -13,6 +13,7 @@ class Page {
 
     // 날짜 범위 계산
     const dates = Object.keys(dateMap).sort();
+    if (dates.length === 0) return;
     const [minYear, maxYear] = [Number(dates[0]!.substring(0, 4)), Number(dates[dates.length - 1]!.substring(0, 4))];
 
     // DOM 생성 최적화 - DocumentFragment 사용

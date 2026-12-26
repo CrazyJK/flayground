@@ -22,7 +22,7 @@ if (popupNo) {
 
   const popupMarker = document.body.appendChild(document.createElement('label'));
   popupMarker.classList.add('marker');
-  popupMarker.innerHTML = popupNo;
+  popupMarker.textContent = popupNo;
 
   window.addEventListener(
     'message',

@@ -11,15 +11,15 @@ import { sseSend } from './sse-emitters';
  *
  * @param app - 실행할 프로그램
  * @param args - 프로그램 인자
- * @param shell - CMD 경유 여부 (특수문자 경로 처리 등)
+ * @param windowsVerbatimArguments - Windows 에서 인자를 따옴표 처리 없이 그대로 전달할지 여부
  */
-function execAsync(app: string, args: string[], shell = false): void {
+function execAsync(app: string, args: string[], windowsVerbatimArguments = false): void {
   console.log(`[ActionHandler] 실행: ${[app, ...args].join(' ')}`);
 
   const child = spawn(app, args, {
-    detached: !shell,
+    detached: true,
     stdio: 'ignore',
-    shell,
+    windowsVerbatimArguments,
   });
   child.unref();
 
@@ -100,9 +100,11 @@ export function openFolder(folder: string): void {
   }
 
   const targetPath = path.resolve(folder);
-  // Windows: /select, 옵션으로 탐색기에서 해당 파일을 선택 표시. shell: true로 CMD 경유하여 특수문자 경로 처리
+  // Windows: /select, 옵션으로 탐색기에서 해당 파일을 선택 표시.
+  // 탐색기는 `/select,"경로"` 형태를 그대로 받아야 하며, 셸을 거치지 않으므로 경로의 & 등은 명령으로 해석되지 않는다.
+  // Windows 경로에는 따옴표가 올 수 없어 제거한다
   if (platform === 'win32') {
-    execAsync(explorer, [`/select,"${targetPath}"`], true);
+    execAsync(explorer, [`/select,"${targetPath.replaceAll('"', '')}"`], true);
   } else {
     execAsync(explorer, [targetPath]);
   }

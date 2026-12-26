@@ -19,17 +19,33 @@ interface Memo {
  */
 export class FlayMemoEditor extends GroundFlay {
   private htmlEditor: HtmlEditor;
+  /** 전역 리스너 해제용 */
+  #abort: AbortController | null = null;
 
   constructor() {
     super();
 
-    onstorage = async (e) => {
-      // Load memo when memo storage key is changed
-      if (e.key === MEMO_STORAGE_KEY) {
-        await this.load();
-      }
-    };
-    this.htmlEditor = this.appendChild(new HtmlEditor({ load: async () => await this.load(), blur: async () => await this.save() }));
+    this.htmlEditor = this.appendChild(new HtmlEditor({ load: () => void this.load().catch(console.error), blur: () => void this.save().catch(console.error) }));
+  }
+
+  /** 다른 창에서 메모가 저장되면 다시 읽도록 storage 리스너를 겁니다. */
+  connectedCallback(): void {
+    this.#abort = new AbortController();
+    window.addEventListener(
+      'storage',
+      (e) => {
+        // Load memo when memo storage key is changed
+        if (e.key === MEMO_STORAGE_KEY) {
+          void this.load().catch(console.error);
+        }
+      },
+      { signal: this.#abort.signal }
+    );
+  }
+
+  /** storage 리스너를 해제합니다. */
+  disconnectedCallback(): void {
+    this.#abort?.abort();
   }
 
   /**

@@ -1,8 +1,19 @@
 import { Router } from 'express';
 import { InstitutionType, SnapshotEntry } from '../domain/financial-note';
+import { HttpError } from '../middleware/error-handler';
 import { financialNoteRepository as repo } from '../sources/financial-note-repository';
 
 const router = Router();
+
+/**
+ * 요청의 값이 저장할 수 있는 스냅샷 항목인지 확인한다.
+ * @param value 요청 본문의 항목
+ * @returns 필수 필드가 모두 알맞은 타입이면 true
+ */
+function isSnapshotEntry(value: unknown): value is SnapshotEntry {
+  const e = value as Partial<SnapshotEntry> | null;
+  return !!e && Number.isInteger(e.accountId) && typeof e.name === 'string' && Number.isFinite(e.amount) && typeof e.instName === 'string' && ['bank', 'insurance', 'stock'].includes(e.instType as string);
+}
 
 /* ══════════════════════════════════
    금융기관
@@ -182,6 +193,9 @@ router.post('/financial-note/snapshots', (req, res) => {
     res.status(400).json({ error: 'date, entries 필수' });
     return;
   }
+  if (!entries.every(isSnapshotEntry)) {
+    throw new HttpError(400, 'entries 의 accountId, name, amount, instName, instType 이 올바르지 않습니다');
+  }
   repo.saveSnapshot(date, entries);
   res.status(201).json({ date });
 });
@@ -307,16 +321,21 @@ router.post('/financial-note/import/snapshots', (req, res) => {
   const headerCols = parseCsvLine(rawLines[1]); // Date, acct1, acct2, ...
   const accountNames = headerCols.slice(1); // Date 제외
 
-  // 계좌명 → Account 매핑
+  // 1행의 기관명은 다음 기관명이 나올 때까지의 열에 걸친다
+  const instCols = parseCsvLine(rawLines[0]).slice(1);
+  let spanName = '';
+  const instNames = accountNames.map((_, j) => (spanName = instCols[j] || spanName));
+
   const allAccounts = repo.getAllAccounts();
   const allInstitutions = repo.getInstitutions();
   const instMap = new Map(allInstitutions.map((i) => [i.id, i]));
 
-  // 계좌명으로 매칭 (동일한 계좌명이 여러 기관에 있을 수 있으므로 배열)
-  const accountByName = new Map<string, (typeof allAccounts)[0]>();
-  for (const acc of allAccounts) {
-    accountByName.set(acc.name, acc);
-  }
+  // 열마다 (기관, 계좌)로 짝을 맞춘다. 기관명이 맞지 않으면 계좌명이 하나뿐일 때만 그 계좌로 본다
+  const columnAccounts = accountNames.map((accName, j) => {
+    const sameName = allAccounts.filter((a) => a.name === accName);
+    const exact = sameName.filter((a) => instMap.get(a.institutionId)?.name === instNames[j]).at(-1);
+    return exact ?? (sameName.length === 1 ? sameName[0] : undefined);
+  });
 
   let imported = 0;
   let failed = 0;
@@ -337,7 +356,7 @@ router.post('/financial-note/import/snapshots', (req, res) => {
       const amount = parseFloat(rawVal.replace(/,/g, ''));
       if (isNaN(amount)) continue;
 
-      const acc = accountByName.get(accName);
+      const acc = columnAccounts[j];
       if (!acc) continue;
       const inst = instMap.get(acc.institutionId);
       if (!inst) continue;

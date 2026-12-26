@@ -2,11 +2,13 @@ import path from 'path';
 import { config } from '../config';
 import { Flay } from '../domain/flay';
 import { createHistory } from '../domain/history';
+import { HttpError } from '../middleware/error-handler';
 import { getArchiveFlay, getInstanceFlay, getInstanceFlayList, isSubtitlesFile, isVideoFile } from '../sources/flay-source';
 import { historyRepository } from '../sources/history-repository';
 import { tagInfoSource, videoInfoSource } from '../sources/info-sources';
 import * as actionHandler from './flay-action-handler';
-import { collectCandidates, deleteFile, moveFileToDirectory, renameFlay, renameFlayWith } from './flay-file-handler';
+import { collectCandidates, deleteFile, getFullname, moveFileToDirectory, renameFlay, renameFlayWith } from './flay-file-handler';
+import * as flaySearch from './flay-search';
 import { calcScore, listOrderByScoreDesc } from './score-calculator';
 import { sseSend } from './sse-emitters';
 
@@ -68,10 +70,7 @@ export function getListOfLowScore(): Flay[] {
  * Flay의 fullname (studio + opus + title + actress + release)으로 검색
  */
 export function findByQuery(query: string): Flay[] {
-  const q = query.toLowerCase();
-  return getInstanceFlayList()
-    .filter((f) => toQueryString(f).toLowerCase().includes(q))
-    .sort(defaultComparator);
+  return flaySearch.findByQuery(getInstanceFlayList(), query);
 }
 
 /**
@@ -79,34 +78,7 @@ export function findByQuery(query: string): Flay[] {
  * Java FlayServiceAdapter.findByField() 대응
  */
 export function findByField(field: string, value: string): Flay[] {
-  const list = getInstanceFlayList();
-
-  switch (field.toLowerCase()) {
-    case 'studio':
-      return list.filter((f) => f.studio === value).sort(defaultComparator);
-    case 'title':
-      return list.filter((f) => f.title.includes(value)).sort(defaultComparator);
-    case 'actress':
-      return list.filter((f) => f.actressList.some((a) => a === value)).sort(defaultComparator);
-    case 'release':
-      return list.filter((f) => f.release.startsWith(value)).sort(defaultComparator);
-    case 'rank': {
-      const rank = parseInt(value, 10);
-      return list.filter((f) => f.video.rank === rank).sort(defaultComparator);
-    }
-    case 'play': {
-      const play = parseInt(value, 10);
-      return list.filter((f) => f.video.play === play).sort(defaultComparator);
-    }
-    case 'comment':
-      return list.filter((f) => f.video.comment.includes(value)).sort(defaultComparator);
-    case 'tag': {
-      const tagId = parseInt(value, 10);
-      return list.filter((f) => f.video.tags.some((t) => t.id === tagId)).sort(defaultComparator);
-    }
-    default:
-      throw new Error(`알 수 없는 검색 필드: ${field}`);
-  }
+  return flaySearch.findByField(getInstanceFlayList(), field, value);
 }
 
 /**
@@ -124,7 +96,7 @@ export function findByTagLike(tagId: number): Flay[] {
     // 태그 포함 여부
     if (f.video.tags.some((t) => t.id === tagId)) return true;
     // fullname에 태그명/설명 포함 여부
-    const fullname = toQueryString(f);
+    const fullname = flaySearch.toQueryString(f);
     return searchChars.some((c) => fullname.includes(c));
   });
 }
@@ -181,7 +153,7 @@ export function playFlay(opus: string, seekTime: number): void {
   flay.video.play++; // 재생 횟수 증가
   flay.video.lastPlay = Date.now(); // lastPlayed 업데이트
   videoInfoSource.update(flay.video);
-  historyRepository.save(createHistory(opus, 'PLAY', toFullname(flay)));
+  historyRepository.save(createHistory(opus, 'PLAY', getFullname(flay)));
 }
 
 /**
@@ -197,16 +169,19 @@ export function editFlay(opus: string): void {
  */
 export function renameFlaySvc(opus: string, newFlay: Flay): void {
   if (opus !== newFlay.opus) {
-    throw new Error('opus 변경은 허용되지 않습니다');
+    throw new HttpError(400, 'opus 변경은 허용되지 않습니다');
+  }
+  for (const field of ['studio', 'title', 'release'] as const) {
+    if (typeof newFlay[field] !== 'string' || !newFlay[field].trim()) {
+      throw new HttpError(400, `${field} 값이 필요합니다`);
+    }
+  }
+  // 배우가 없는 Flay 는 화면에서 빈 문자열 하나('')로 보내므로 빈 이름은 허용한다
+  if (!Array.isArray(newFlay.actressList) || newFlay.actressList.some((name) => typeof name !== 'string')) {
+    throw new HttpError(400, 'actressList 는 문자열 배열이어야 합니다');
   }
 
-  let flay: Flay;
-  try {
-    flay = getInstanceFlay(opus);
-  } catch {
-    flay = getArchiveFlay(opus);
-  }
-
+  const flay = getFlay(opus);
   renameFlayWith(flay, newFlay.studio, newFlay.title, newFlay.actressList, newFlay.release);
   sseSend(flay);
 }
@@ -294,25 +269,4 @@ export function getFlay(opus: string): Flay {
   } catch {
     return getArchiveFlay(opus);
   }
-}
-
-// ── 유틸 ─────────────────────────────────────────────
-
-/** Flay의 fullname 생성 */
-function toFullname(flay: Flay): string {
-  return `[${flay.studio}][${flay.opus}][${flay.title}][${flay.actressList.join(',')}][${flay.release}]`;
-}
-
-/** Flay를 query용 문자열로 변환 */
-function toQueryString(flay: Flay): string {
-  return `${flay.studio} ${flay.opus} ${flay.title} ${flay.actressList.join(' ')} ${flay.release} ${flay.video.comment || ''}`;
-}
-
-/** 기본 정렬: release 내림, studio 내림, opus 내림 */
-function defaultComparator(a: Flay, b: Flay): number {
-  const relCmp = b.release.localeCompare(a.release);
-  if (relCmp !== 0) return relCmp;
-  const stCmp = b.studio.localeCompare(a.studio);
-  if (stCmp !== 0) return stCmp;
-  return b.opus.localeCompare(a.opus);
 }

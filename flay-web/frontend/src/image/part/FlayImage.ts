@@ -23,7 +23,8 @@ export default class FlayImage extends GroundImage {
   #rafId: number | null = null;
   #isEnlarged: boolean = false;
   #lastCheckTime: number = 0;
-  #resizeHandler: ((event: Event) => void) | null = null;
+  #abortController: AbortController | null = null; // 돋보기 리스너 해제용
+  #loadSequence: number = 0; // 정보 요청 순번. 늦게 온 응답을 버리는 데 사용
   #opts: FlayImageOptions = {
     magnifier: true,
   };
@@ -66,19 +67,13 @@ export default class FlayImage extends GroundImage {
       this.#magnifier = null;
     }
 
-    // 리사이즈 이벤트 리스너 제거 (올바른 방법)
-    this.#cleanupResizeListener();
-  }
-
-  #cleanupResizeListener(): void {
-    // 기존 바인딩된 핸들러가 있다면 제거
-    if (this.#resizeHandler) {
-      window.removeEventListener('resize', this.#resizeHandler);
-      this.#resizeHandler = null;
-    }
+    // 돋보기 이벤트 리스너 제거
+    this.#abortController?.abort();
+    this.#abortController = null;
   }
 
   #loadInfo(): void {
+    const sequence = ++this.#loadSequence;
     const idx = this.dataset.idx ? parseInt(this.dataset.idx, 10) : -1;
     if (idx < 0) {
       this.removeAttribute('alt');
@@ -90,6 +85,7 @@ export default class FlayImage extends GroundImage {
       .then(() => {
         FlayFetch.getImage(idx)
           .then((domain) => {
+            if (sequence !== this.#loadSequence) return;
             if (domain === null) {
               this.removeAttribute('alt');
               return;
@@ -109,11 +105,13 @@ export default class FlayImage extends GroundImage {
             this.dispatchEvent(new CustomEvent<{ info: ImageDomain }>('loaded', { detail: { info: domain } }));
           })
           .catch((error: unknown) => {
+            if (sequence !== this.#loadSequence) return;
             console.error('Error loading image info:', error);
             this.removeAttribute('alt');
           });
       })
       .catch((error: unknown) => {
+        if (sequence !== this.#loadSequence) return; // 그림이 바뀌어 취소된 decode
         console.error('Error loading image info:', error);
         this.removeAttribute('alt');
       });
@@ -122,13 +120,13 @@ export default class FlayImage extends GroundImage {
   #initMagnifier(): void {
     this.style.position = 'relative';
 
-    this.addEventListener('mouseenter', this.#handleMouseEnter.bind(this));
-    this.addEventListener('mouseleave', this.#hideMagnifier.bind(this));
-    this.addEventListener('mousemove', this.#handleMouseMove.bind(this));
+    this.#abortController = new AbortController();
+    const { signal } = this.#abortController;
 
-    // 핸들러를 저장하여 나중에 제거할 수 있게 함
-    this.#resizeHandler = this.#handleResize.bind(this);
-    window.addEventListener('resize', this.#resizeHandler);
+    this.addEventListener('mouseenter', this.#handleMouseEnter.bind(this), { signal });
+    this.addEventListener('mouseleave', this.#hideMagnifier.bind(this), { signal });
+    this.addEventListener('mousemove', this.#handleMouseMove.bind(this), { signal });
+    window.addEventListener('resize', this.#handleResize.bind(this), { signal });
   }
 
   #handleMouseMove(e: MouseEvent): void {

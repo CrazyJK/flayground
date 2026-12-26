@@ -1,11 +1,21 @@
 import { Router } from 'express';
-import { Tag } from '../domain/tag';
+import { createTag, Tag } from '../domain/tag';
 import * as flayService from '../services/flay.service';
 import { sseSend } from '../services/sse-emitters';
 import * as videoService from '../services/video-info.service';
 import { tagInfoSource } from '../sources/info-sources';
 
 const router = Router();
+
+/**
+ * 새 ID 를 할당해 태그를 만든다. 요청에 없는 값은 기본값으로 채운다.
+ * @param body 요청 본문의 태그(id 는 무시)
+ * @returns 저장된 태그
+ */
+function createNewTag(body: Partial<Tag>): Tag {
+  const id = tagInfoSource.getList().reduce((max, t) => Math.max(max, t.id), 0) + 1;
+  return tagInfoSource.create({ ...createTag(id), ...body, id });
+}
 
 /**
  * @openapi
@@ -34,12 +44,19 @@ router.get('/info/tags', (req, res) => {
   const { include, search } = req.query;
 
   if (include === 'count') {
+    // 태그별 사용 Flay 수를 한 번의 순회로 센다
+    const counts = new Map<number, number>();
+    for (const flay of flayService.list()) {
+      for (const id of new Set(flay.video.tags.map((t) => t.id))) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
     const result = tagInfoSource.getList().map((tag) => ({
       id: tag.id,
       name: tag.name,
       group: tag.group,
       description: tag.description,
-      count: flayService.findByField('tag', String(tag.id)).length,
+      count: counts.get(tag.id) ?? 0,
     }));
     return res.json(result);
   }
@@ -98,22 +115,16 @@ router.get('/info/tags/:id', (req, res) => {
  *               $ref: '#/components/schemas/Tag'
  */
 router.post('/info/tags', (req, res) => {
-  const tag: Tag = req.body;
-  // 새 ID 할당
-  const maxId = tagInfoSource.getList().reduce((max, t) => Math.max(max, t.id), 0);
-  tag.id = maxId + 1;
-  const created = tagInfoSource.create(tag);
-
-  // opus 쿼리 파라미터가 있으면 해당 flay의 video에 태그 추가
   const opus = req.query.opus as string | undefined;
-  if (opus) {
-    const flay = flayService.get(opus);
-    if (!flay.video.tags.some((t) => t.id === created.id)) {
-      flay.video.tags.push(created);
-    }
-  }
+  // 없는 opus 면 태그를 만들기 전에 404
+  if (opus) videoService.get(opus);
 
+  const created = createNewTag(req.body);
   sseSend(created);
+
+  // opus 쿼리 파라미터가 있으면 해당 video에 태그 추가 후 저장
+  if (opus) videoService.toggleTag(opus, created, true);
+
   res.json(created);
 });
 
@@ -160,12 +171,10 @@ router.put('/info/tags', (req, res) => {
   const tag: Tag = req.body;
   if (tag.id > 0) {
     tagInfoSource.update(tag);
+    sseSend(tag);
   } else {
-    const maxId = tagInfoSource.getList().reduce((max, t) => Math.max(max, t.id), 0);
-    tag.id = maxId + 1;
-    tagInfoSource.create(tag);
+    sseSend(createNewTag(tag));
   }
-  sseSend(tag);
   res.sendStatus(204);
 });
 
@@ -186,10 +195,13 @@ router.put('/info/tags', (req, res) => {
  */
 router.delete('/info/tags', (req, res) => {
   const tag: Tag = req.body;
+  // 없는 태그면 아무것도 바꾸기 전에 404
+  const stored = tagInfoSource.get(tag.id);
   // 모든 Video에서 해당 태그 제거
-  videoService.removeTag(tag);
-  tagInfoSource.delete(tag.id);
-  sseSend(tag);
+  videoService.removeTag(stored);
+  tagInfoSource.delete(stored.id);
+  // group 이 없으면 SSE 가 TAG 이벤트로 보내지 않는다
+  sseSend({ ...createTag(stored.id), ...stored });
   res.sendStatus(204);
 });
 

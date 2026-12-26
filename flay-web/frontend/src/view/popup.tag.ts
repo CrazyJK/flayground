@@ -4,6 +4,7 @@ import { showConfirm } from '@lib/components/showConfirm';
 import FlayAction from '@lib/services/FlayAction';
 import FlayFetch, { Actress, Tag } from '@lib/services/FlayFetch';
 import './inc/Popup';
+import { appendFlayCards, summarizeRank } from './inc/popupFlayList';
 import './popup.tag.scss';
 
 // Window 객체 확장
@@ -22,7 +23,9 @@ const param = urlParams.get('id');
 
 const id = parseInt(param!);
 
-const flayMap = new Map();
+const flayMap = new Map<string, FlayCard>();
+/** fetchTag 호출 순번. 늦게 끝난 이전 렌더링을 버리는 데 쓴다 */
+let renderSeq = 0;
 
 const tagId = document.querySelector('#tagId') as HTMLSpanElement;
 const tagGroup = document.querySelector('#tagGroup') as HTMLInputElement;
@@ -35,6 +38,9 @@ const flayRank = document.querySelector('#flayRank') as HTMLSelectElement;
 document.querySelector('body > footer')!.appendChild(new GridControl('body > article'));
 
 function fetchTag() {
+  const seq = ++renderSeq;
+  const isStale = () => seq !== renderSeq;
+
   void FlayFetch.getTag(id).then((tag) => {
     if (!tag) {
       console.warn(`Tag with ID ${id} not found`);
@@ -49,9 +55,12 @@ function fetchTag() {
   });
 
   void FlayFetch.getFlayListByTagId(id).then((list) => {
+    if (isStale()) return;
     const opusList = Array.from(list).map((flay) => flay.opus);
-    void renderFlayCardList(opusList).then(() => {
-      countFlaySizeByRank();
+    document.querySelector('article')!.textContent = null;
+    flayMap.clear();
+    void appendFlayCards(opusList, [], flayMap, isStale).then(() => {
+      if (!isStale()) countFlaySizeByRank();
     });
   });
 }
@@ -63,27 +72,14 @@ flayRank.addEventListener('change', (e) => {
 });
 
 saveBtn.addEventListener('click', () => {
-  void FlayAction.putTag(parseInt(tagId.textContent!), tagGroup.value, tagName.value, tagDesc.value);
+  void FlayAction.putTag(parseInt(tagId.textContent), tagGroup.value, tagName.value, tagDesc.value);
 });
 
 delBtn.addEventListener('click', async () => {
   if (await showConfirm('A U sure?')) {
-    void FlayAction.deleteTag(parseInt(tagId.textContent!), tagName.value, tagDesc.value);
+    void FlayAction.deleteTag(parseInt(tagId.textContent), tagName.value, tagDesc.value);
   }
 });
-
-async function renderFlayCardList(opusList: string[]) {
-  document.querySelector('article')!.textContent = null;
-  flayMap.clear();
-  for (const opus of opusList) {
-    const flayCard = new FlayCard({ excludes: [] });
-    flayMap.set(opus, flayCard);
-    document.querySelector('article')!.appendChild(flayCard);
-    await flayCard.set(opus);
-
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
 
 function toggleByRank(selectedRank: string) {
   document.querySelectorAll('flay-card').forEach((element) => {
@@ -102,23 +98,18 @@ function toggleByRank(selectedRank: string) {
   });
 }
 
+/** rank 선택 목록에 rank 별 건수와 평균 rank 를 표시한다 */
 function countFlaySizeByRank() {
-  const flaySizeByRank = [0, 0, 0, 0, 0, 0];
-  let sumRank = 0;
-  let totalFlay = 0;
-  document.querySelectorAll('flay-card').forEach((element) => {
-    const flayCard = element as FlayCard;
-    const rank = parseInt(flayCard.getAttribute('rank')!);
-    flaySizeByRank[rank]! += 1;
-    if (rank !== 0) {
-      sumRank += rank;
-      totalFlay++;
-    }
-    flaySizeByRank.forEach((flaySize, r) => {
-      document.querySelector(`#flayRank option[value="${r}"]`)!.innerHTML = `Rank ${r} : ${flaySize}`;
-    });
-    document.querySelector(`#flayRank option:first-child`)!.innerHTML = `Rank ${(sumRank / totalFlay).toFixed(1)} : ${totalFlay} F`;
+  // 조회에 실패한 카드(rank 속성 없음)는 세지 않는다
+  const flayList = Array.from(flayMap.values())
+    .filter((flayCard) => flayCard.hasAttribute('rank'))
+    .map((flayCard) => flayCard.flay);
+  const { byRank, ratedCount, average } = summarizeRank(flayList);
+  byRank.forEach(({ instance, archive }, rank) => {
+    const option = document.querySelector(`#flayRank option[value="${rank}"]`);
+    if (option) option.textContent = `Rank ${rank} : ${instance + archive}`;
   });
+  document.querySelector(`#flayRank option:first-child`)!.textContent = `Rank ${average} : ${ratedCount} F`;
 }
 
 // sse 수신 이벤트

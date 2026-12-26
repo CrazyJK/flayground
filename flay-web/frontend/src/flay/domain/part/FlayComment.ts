@@ -46,9 +46,9 @@ export default class FlayComment extends FlayPartElement {
 
     const comment = StringUtils.toBlank(flay.video.comment, COMMENT);
 
-    this.#input.value = comment;
+    this.#input.value = StringUtils.toBlank(flay.video.comment);
     this.#comment.title = comment;
-    this.#comment.innerHTML = comment;
+    this.#comment.textContent = comment;
     this.#comment.classList.toggle('placeholder', StringUtils.isBlank(flay.video.comment));
     this.#japanese.classList.toggle('hide', StringUtils.isBlank(flay.video.title));
   }
@@ -72,7 +72,8 @@ export default class FlayComment extends FlayPartElement {
 
     console.log('commentInputKeyup', this.flay.opus, '[' + this.#input.value + ']');
     FlayAction.setComment(this.flay.opus, this.#input.value, () => {
-      this.#comment.innerHTML = this.#input.value;
+      this.#comment.textContent = StringUtils.toBlank(this.#input.value, COMMENT);
+      this.#comment.classList.toggle('placeholder', StringUtils.isBlank(this.#input.value));
       this.#comment.parentElement!.style.display = 'block';
       this.#input.style.display = 'none';
     }).catch((error: unknown) => {

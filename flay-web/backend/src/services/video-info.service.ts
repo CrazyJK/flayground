@@ -127,14 +127,19 @@ export function setComment(opus: string, comment: string): void {
 }
 
 /**
- * 특정 태그를 모든 Video에서 제거한다.
+ * 특정 태그를 모든 Video에서 제거하고 한 번만 저장한다.
+ * 태그 정리는 접근이 아니므로 lastAccess·History·Video 별 SSE 는 남기지 않는다.
  * Java VideoInfoService.removeTag() 대응
+ *
+ * @param deleteTag 제거할 태그
+ * @param source 대상 Video 목록
  */
-export function removeTag(deleteTag: Tag): void {
-  for (const video of videoInfoSource.getList()) {
-    if (video.tags.some((t) => t.id === deleteTag.id)) {
-      video.tags = video.tags.filter((t) => t.id !== deleteTag.id);
-      update(video);
-    }
+export function removeTag(deleteTag: Tag, source = videoInfoSource): void {
+  const tagged = source.getList().filter((v) => v.tags.some((t) => t.id === deleteTag.id));
+  if (tagged.length === 0) return;
+  for (const video of tagged) {
+    video.tags = video.tags.filter((t) => t.id !== deleteTag.id);
+    video.lastModified = Date.now();
   }
+  source.save();
 }

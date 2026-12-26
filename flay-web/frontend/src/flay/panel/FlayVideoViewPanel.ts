@@ -30,6 +30,8 @@ const MaxPlayTime = 60 * 5;
 export class FlayVideoViewPanel extends GroundFlay {
   /** 타이머 ID */
   #timer: ReturnType<typeof setInterval> | undefined;
+  /** 재생 요청 순번. 늦게 끝난 이전 요청을 버리는 데 사용 */
+  #playSeq = 0;
   /** Flay 데이터 제공자 */
   flayProvider: FlayProvider;
   /** 비디오 플레이어 컴포넌트 */
@@ -142,6 +144,7 @@ export class FlayVideoViewPanel extends GroundFlay {
     if (this.#timer) {
       clearInterval(this.#timer);
     }
+    this.#playSeq++; // 진행 중인 재생 요청을 무효화
   }
 
   /** 비디오 컨트롤 표시 여부를 초기화합니다. */
@@ -195,7 +198,10 @@ export class FlayVideoViewPanel extends GroundFlay {
 
   /** 비디오 일시정지 기능을 초기화합니다. */
   #initPause() {
-    this.pauseVideo.addEventListener('change', (e) => ((e.target as HTMLInputElement).checked ? this.videoPlayer.pause() : this.videoPlayer.play()));
+    this.pauseVideo.addEventListener('change', (e) => {
+      const changed = (e.target as HTMLInputElement).checked ? this.videoPlayer.pause() : this.videoPlayer.play();
+      changed.catch((err: unknown) => console.error('재생 상태 변경 실패', err));
+    });
   }
 
   /** 볼륨 조절 기능을 초기화합니다. */
@@ -226,15 +232,23 @@ export class FlayVideoViewPanel extends GroundFlay {
 
   /** 랜덤한 Flay를 선택하여 재생을 시작합니다. */
   async play() {
-    const { opus, flay, actress } = await this.flayProvider.random();
-    this.dispatchEvent(new CustomEvent(ModalWindow.EVENT_CHANGE_TITLE, { detail: { title: `[${flay.opus}] ${flay.actressList.join(',')} - ${flay.title}` } }));
-    this.dispatchEvent(new CustomEvent('flay-load', { detail: { opus, flay, actress } }));
+    const seq = ++this.#playSeq;
+    // 로드하는 동안 남은 시간이 다 되어 재생 요청이 겹치지 않도록 최대값에서 시작
+    this.sec = MaxPlayTime;
+    this.#displayTime();
 
     try {
+      const { opus, flay, actress } = await this.flayProvider.random();
+      if (seq !== this.#playSeq) return;
+      this.dispatchEvent(new CustomEvent(ModalWindow.EVENT_CHANGE_TITLE, { detail: { title: `[${flay.opus}] ${flay.actressList.join(',')} - ${flay.title}` } }));
+      this.dispatchEvent(new CustomEvent('flay-load', { detail: { opus, flay, actress } }));
+
       await this.videoPlayer.load(opus, flay, actress);
+      if (seq !== this.#playSeq) return;
       console.log('videoPlayer is loaded', opus);
 
       const seekTime = await this.videoPlayer.playRandomSeekOrContinuously(MaxPlayTime);
+      if (seq !== this.#playSeq) return;
       console.log('videoPlayer is seeked', TimeUtils.toTime(this.videoPlayer.currentTime));
 
       this.sec = RandomUtils.getRandomInt(MinPlayTime, Math.min(this.videoPlayer.duration - seekTime, MaxPlayTime));
@@ -246,6 +260,7 @@ export class FlayVideoViewPanel extends GroundFlay {
       this.remainingTimeCheck.checked = true;
       this.pauseVideo.checked = false;
     } catch (e: unknown) {
+      if (seq !== this.#playSeq) return;
       this.sec = 10;
       const message = `play Error ${(e as Error).message}. retry in ${this.sec}s`;
       console.error(message, e);
@@ -257,21 +272,16 @@ export class FlayVideoViewPanel extends GroundFlay {
 
   /** 비디오 재생을 시작하고 타이머를 설정합니다. */
   async start() {
-    await this.play();
-
-    this.#timer = setInterval(async () => {
+    this.#timer = setInterval(() => {
       if (this.isPaused) return;
 
       --this.sec;
       this.#displayTime();
 
-      if (this.sec === 0) {
-        this.sec = MaxPlayTime;
-        this.#displayTime();
-
-        await this.play();
-      }
+      if (this.sec <= 0) void this.play();
     }, 1000);
+
+    await this.play();
   }
 }
 

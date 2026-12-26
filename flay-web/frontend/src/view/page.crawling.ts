@@ -4,71 +4,17 @@ import { showConfirm } from '@lib/components/showConfirm';
 import ApiClient from '@lib/services/ApiClient';
 import FlayFetch from '@lib/services/FlayFetch';
 import FlaySearch, { popupActress, popupFlay } from '@lib/services/FlaySearch';
+import CacheManager from './crawling/CacheManager';
+import { CONFIG } from './crawling/config';
+import DOMManager from './crawling/DOMManager';
+import { generateItemHTML } from './crawling/itemTemplate';
+import { selectPostList, toCrawlingItem } from './crawling/parser';
+import type { CrawlingItem, LinkItem, VideoInfo } from './crawling/types';
 import './inc/Page';
 import './page.crawling.scss';
 
-interface LinkItem {
-  text: string;
-  href: string;
-}
-
-interface DownloadItem extends LinkItem {
-  type: string;
-}
-
-interface VideoInfo {
-  error?: boolean;
-  rank?: number;
-  play?: number;
-  lastModified?: number;
-}
-
-interface ActressItem extends LinkItem {
-  eng?: string;
-  jap?: string;
-  fav?: string;
-}
-
-interface CrawlingItem {
-  opus: LinkItem;
-  cover: string;
-  release: string;
-  posted: LinkItem;
-  title: string;
-  actressList: ActressItem[];
-  downloadList: DownloadItem[];
-  tagList: LinkItem[];
-  srcPageNo: number; // 이 아이템을 가져온 소스 페이지 번호(다시 요청 시 교체 범위 식별용)
-}
-
-/**
- * 크롤링 페이지 설정 상수
- */
-const CONFIG = {
-  DOMAIN: 'https://www.nanojav.com',
-  PAGE_INTERVAL: 2000, // 연속 크롤링 시 페이지 사이 대기(ms) — 원본 사이트의 연속 요청 차단 방지
-  STOP_VIEWED_COUNT: 10, // 멈춤 조건: 한 페이지에 본 영상이 이 값 이상이면 연속 크롤링을 끝낸다(검색 모드 제외)
-  ASK_PAGE_COUNT: 30, // 멈춤 조건을 만나지 못한 채 이 페이지 수만큼 구할 때마다 일단 멈추고 계속 여부를 묻는다
-  ITEMS_PER_PAGE: 15,
-  CACHE_SIZE_LIMIT: 1000,
-  ANIMATION_DURATION: 500,
-  MAX_RETRY: 3, // 크롤링 실패 시 자동 재시도 최대 횟수
-  RETRY_DELAYS: [1000, 2000, 4000], // 재시도 백오프 지연(ms)
-  SELECTORS: {
-    CONTENT: '#content > div > div > div:nth-child(2) > div > div',
-    COVER_IMG: 'img.cover',
-    OPUS_LINK: '.card-content h3.title a',
-    POST_LINK: '.card-content p.subtitle a',
-    TAGS: '.tags a',
-    TAG_ELEMENT: '.tag',
-    ACTRESS_LINKS: '.card-content > div.mb-2.buttons.are-small > a',
-    DOWNLOAD_LINKS: '.card-content > div.is-uppercase.has-text-weight-bold.buttons > a',
-  },
-} as const;
-
 const LIST_URL = CONFIG.DOMAIN + '/jav/?order=new&type=jav&page=';
 const SEARCH_URL = CONFIG.DOMAIN + '/jav/search/?opr=AND&sort=release_date&q='; // release_date | new
-const domParser = new DOMParser();
 
 /**
  * 이 브라우저의 IndexedDB(`nano-db` / `Nano`)에 남아 있는 본 기록을 서버 저장소로 옮긴다.
@@ -107,128 +53,6 @@ async function migrateNanoRecords(): Promise<void> {
 const nanoMigrated = migrateNanoRecords();
 
 /**
- * DOM 요소 관리 및 유틸리티 클래스
- */
-class DOMManager {
-  private elementCache = new Map<string, HTMLElement>();
-
-  /**
-   * 요소를 캐시하여 반복적인 DOM 쿼리를 최적화
-   */
-  getElement<T extends HTMLElement>(selector: string): T | null {
-    if (!this.elementCache.has(selector)) {
-      const element = document.querySelector(selector) as T;
-      if (element) {
-        this.elementCache.set(selector, element);
-      }
-      return element;
-    }
-    return this.elementCache.get(selector) as T;
-  }
-
-  /**
-   * 안전한 텍스트 추출
-   */
-  getText(element: HTMLElement | null): string {
-    return element?.textContent?.trim() ?? '';
-  }
-
-  /**
-   * 안전한 href 속성 추출
-   */
-  getHref(element: HTMLElement | null): string {
-    return element?.getAttribute('href') ?? '';
-  }
-
-  /**
-   * 요소 애니메이션
-   */
-  animate(element: HTMLElement | null, keyframes: Keyframe[], options: KeyframeAnimationOptions): void {
-    element?.animate(keyframes, options);
-  }
-
-  /**
-   * 클립보드 복사
-   */
-  async copyToClipboard(text: string, targetElement?: HTMLElement): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text);
-      if (targetElement) {
-        this.animate(targetElement, [{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: CONFIG.ANIMATION_DURATION, iterations: 1 });
-      }
-    } catch (error) {
-      console.error('클립보드 복사 실패:', error);
-    }
-  }
-}
-
-/**
- * 캐시 관리 클래스
- */
-class CacheManager {
-  private videoCache = new Map<string, VideoInfo>();
-  private actressCache = new Map<string, ActressItem[]>();
-  private recordCache = new Map<string, { date: number } | null>();
-
-  /**
-   * 비디오 캐시 관리
-   */
-  getVideo(opus: string): VideoInfo | null {
-    return this.videoCache.get(opus) ?? null;
-  }
-
-  setVideo(opus: string, video: VideoInfo): void {
-    this.videoCache.set(opus, video);
-    this.#limitCacheSize(this.videoCache);
-  }
-
-  /**
-   * 배우 캐시 관리
-   */
-  getActress(name: string): ActressItem[] {
-    return this.actressCache.get(name) ?? [];
-  }
-
-  setActress(name: string, actress: ActressItem[]): void {
-    this.actressCache.set(name, actress);
-    this.#limitCacheSize(this.actressCache);
-  }
-
-  /**
-   * 레코드 캐시 관리
-   */
-  getRecord(opus: string): { date: number } | null {
-    return this.recordCache.get(opus) ?? null;
-  }
-
-  setRecord(opus: string, record: { date: number } | null): void {
-    this.recordCache.set(opus, record);
-    this.#limitCacheSize(this.recordCache);
-  }
-
-  /**
-   * 캐시 크기 제한
-   */
-  #limitCacheSize<T>(cache: Map<string, T>): void {
-    if (cache.size > CONFIG.CACHE_SIZE_LIMIT) {
-      const firstKey = cache.keys().next().value;
-      if (firstKey) {
-        cache.delete(firstKey);
-      }
-    }
-  }
-
-  /**
-   * 모든 캐시 정리
-   */
-  clearAll(): void {
-    this.videoCache.clear();
-    this.actressCache.clear();
-    this.recordCache.clear();
-  }
-}
-
-/**
  * 크롤링 페이지 메인 클래스
  * nanojav.com 사이트 크롤링 및 데이터 표시 기능을 제공
  */
@@ -246,6 +70,7 @@ class Page {
 
   // 크롤링 요청 상태 관리
   #isFetching = false; // 크롤링 요청 진행 중 여부(중복 요청 방지)
+  #requestUrl: string | null = null; // 결과를 기다리는 크롤링 대상 주소(SSE 결과는 모든 클라이언트에 방송되므로 주소로 가려낸다)
   #autoCrawl = false; // 연속 크롤링 진행 중(멈춤 조건까지 다음 페이지를 이어서 구함)
   #retryCount = 0; // 현재 페이지 자동 재시도 횟수
   #crawlTimer: ReturnType<typeof setTimeout> | null = null; // 재시도 지연·다음 페이지 대기 타이머
@@ -407,7 +232,7 @@ class Page {
       this.#download(label, CONFIG.DOMAIN + label.dataset.href);
     } else if (target.closest('.actress-list label .eng')) {
       // 영어 이름: 배우 검색 팝업
-      popupActress(target.textContent!);
+      popupActress(target.textContent);
     } else if (target.closest('.actress-list label .jap')) {
       // 일어 이름: 클립보드 복사
       this.#copyToClipboard(target);
@@ -597,7 +422,7 @@ class Page {
     }
 
     // Get the new item
-    const currentDiv = this.itemRepository.querySelector(`div[data-opus="${data.opus.text}"]`);
+    const currentDiv = this.itemRepository.querySelector(`div[data-opus="${CSS.escape(data.opus.text)}"]`);
     if (currentDiv) {
       console.log(`✅ [Display] 현재 아이템을 화면에 표시: ${data.opus.text}`);
       this.article.appendChild(currentDiv);
@@ -754,7 +579,7 @@ class Page {
       div.classList.toggle('has-video', !video.error);
 
       // 템플릿을 사용한 HTML 생성
-      div.innerHTML = this.#generateItemHTML(data, video);
+      div.innerHTML = generateItemHTML(data, video);
 
       // 캐시된 레코드 데이터 사용
       const record = this.cacheManager.getRecord(data.opus.text);
@@ -774,50 +599,6 @@ class Page {
 
     // 모든 아이템을 한 번에 추가
     this.itemRepository.appendChild(fragment);
-  }
-
-  /**
-   * HTML 템플릿 생성 메서드
-   * @param data - 크롤링된 아이템 데이터
-   * @param video - 비디오 정보 (null이면 비디오 없음)
-   * @returns 생성된 HTML 문자열
-   */
-  #generateItemHTML(data: CrawlingItem, video: VideoInfo): string {
-    return `
-      <div class="cover">
-        <img src="${data.cover}">
-      </div>
-      <div class="opus" title="opus">
-        <label data-href="${data.opus.href}">${data.opus.text}</label>
-      </div>
-      <div class="video" title="video info">
-        ${
-          !video || video.error
-            ? ''
-            : ` <label>${video.rank}<sub>rank</sub></label>
-                <label>${video.play}<sub>play</sub></label>
-                <label>${DateUtils.format(video.lastModified ?? '', 'yyyy-MM-dd')}<sub>modi.</sub></label>`
-        }
-      </div>
-      <div class="release" title="release">
-        <label>${data.release}</label>
-      </div>
-      <div class="title" title="title">
-        <label>${data.title}</label>
-      </div>
-      <div class="tags" title="tags">
-        ${data.tagList.map((tag: LinkItem) => `<label data-href="${tag.href}">${tag.text}</label>`).join('')}
-      </div>
-      <div class="actress-list" title="actress">
-        ${data.actressList.map((actress: ActressItem) => `<label data-href="${actress.href}" title="${actress.text}">${actress.fav}<span class="eng" title="english name. click to search">${actress.eng}</span> <span class="jap" title="japanese name. click to copy">${actress.jap}</span></label>`).join('')}
-      </div>
-      <div class="download-list" title="download. click to copy">
-        ${data.downloadList.map((download: DownloadItem) => `<label data-href="${download.href}">${download.type} ${download.text}</label>`).join('')}
-      </div>
-      <div class="posted" title="posted">
-        <label data-href="${data.posted.href}">${data.posted.text} <sub>posted</sub></label>
-      </div>
-    `;
   }
 
   /**
@@ -887,12 +668,18 @@ class Page {
   /**
    * 파싱 완료 후 DOM 업데이트 및 상태 관리
    */
-  async parseOfNanojav(data: { message?: string; error?: unknown }): Promise<void> {
+  async parseOfNanojav(data: { message?: string; url?: unknown; error?: unknown }): Promise<void> {
     // 진행 중인 요청이 없으면(중복 결과/다른 탭 브로드캐스트) 무시
     if (!this.#isFetching) {
       console.debug(`🚫 [Parse] 진행 중인 요청 없음 - 결과 무시`);
       return;
     }
+    // 다른 탭·클라이언트가 요청한 주소의 결과는 무시
+    if (data.url !== this.#requestUrl) {
+      console.debug(`🚫 [Parse] 요청한 주소가 아님 - 결과 무시`);
+      return;
+    }
+    this.#requestUrl = null; // 요청 하나에 결과는 한 번만 처리(다음 페이지 대기 중 같은 주소의 방송 무시)
 
     console.log(`📥 [Parse] 크롤링 데이터 수신 시작`);
 
@@ -918,9 +705,7 @@ class Page {
     this.#setLoading(null);
 
     console.log(`🔍 [Parse] HTML 파싱 시작 - 데이터 크기: ${data.message.length}자`);
-    const doc = domParser.parseFromString(data.message, 'text/html');
-
-    const postList = Array.from(doc.querySelectorAll('#content > div > div > div:nth-child(2) > div > div'));
+    const postList = selectPostList(data.message);
     console.log(`📊 [Parse] 파싱된 아이템 수: ${postList.length}개`);
 
     // 유효한 HTML이지만 결과 0건 → 마지막 페이지/검색 결과 없음(전송 오류가 아니므로 재시도하지 않음)
@@ -958,44 +743,7 @@ class Page {
     }
     this.#notice(postList.length + '개 아이템 구함');
 
-    const itemList = postList.map((div) => {
-      const elementOfImg = div.querySelector('img.cover') as HTMLImageElement;
-      const elementOfOpus = div.querySelector('.card-content h3.title a') as HTMLAnchorElement;
-      const elementOfPost = div.querySelector('.card-content p.subtitle a') as HTMLAnchorElement;
-      const nodeListOfTags = div.querySelectorAll('.tags a');
-      const existsTag = div.querySelector('.tag') !== null;
-      const elementOfSubtitle = div.querySelector(`.card-content > p:nth-child(${existsTag ? 4 : 3})`) as HTMLAnchorElement;
-      const elementOfRelease = div.querySelector(`.card-content > p:nth-child(${existsTag ? 5 : 4})`) as HTMLParagraphElement;
-      const nodeListOfActress = div.querySelectorAll('.card-content > div.mb-2.buttons.are-small > a');
-      const nodeListOfDownload = div.querySelectorAll('.card-content > div.is-uppercase.has-text-weight-bold.buttons > a');
-
-      return {
-        opus: { text: this.domManager.getText(elementOfOpus), href: this.domManager.getHref(elementOfOpus) },
-        cover: elementOfImg?.src ?? '',
-        release: DateUtils.format(this.domManager.getText(elementOfRelease)?.replace('Release date:', '') ?? '', 'yyyy.MM.dd'),
-        posted: { text: DateUtils.format(this.domManager.getText(elementOfPost), 'yyyy-MM-dd'), href: this.domManager.getHref(elementOfPost) },
-        title: this.domManager.getText(elementOfSubtitle),
-        actressList: Array.from(nodeListOfActress).map((element) => {
-          const a = element as HTMLAnchorElement;
-          return { text: this.domManager.getText(a), href: this.domManager.getHref(a) };
-        }),
-        downloadList: Array.from(nodeListOfDownload).map((element) => {
-          const a = element as HTMLAnchorElement;
-          return {
-            text: this.domManager.getText(a),
-            href: this.domManager.getHref(a),
-            type: Array.from(a.querySelectorAll('.tooltip'))
-              ?.map((tip) => (tip as HTMLElement).dataset.tooltip)
-              .join(','),
-          };
-        }),
-        tagList: Array.from(nodeListOfTags).map((a: Element) => ({
-          text: this.domManager.getText(a as HTMLElement),
-          href: this.domManager.getHref(a as HTMLElement),
-        })),
-        srcPageNo,
-      };
-    });
+    const itemList = postList.map((div) => toCrawlingItem(div, srcPageNo));
 
     // 아직 보지 않은 대기 카드의 커버(포스터) 이미지를 즉시 백그라운드 다운로드 시작
     this.#prefetchCovers(itemList);
@@ -1068,7 +816,7 @@ class Page {
 
     // 기존 카드 DOM 제거(화면에 표시 중인 카드 포함)
     for (const item of oldItems) {
-      document.querySelector(`div[data-opus="${item.opus.text}"]`)?.remove();
+      document.querySelector(`div[data-opus="${CSS.escape(item.opus.text)}"]`)?.remove();
     }
 
     this.#itemList.splice(startIdx, oldItems.length, ...newItems);
@@ -1132,6 +880,8 @@ class Page {
 
     console.log(`🌐 [URL] 크롤링 대상: ${url}`);
 
+    this.#requestUrl = url;
+
     /*
       /crawling/curl은 async로 동작함.
       크롤링 결과는 SSE를 통해 받아서 emitCurl로 전달됨.
@@ -1161,7 +911,7 @@ class Page {
 
   #notice(message: string, hide = false, isError = false) {
     const noticeEl = document.querySelector('#notice')!;
-    noticeEl.querySelector('#noticeMessage')!.innerHTML = message;
+    noticeEl.querySelector('#noticeMessage')!.textContent = message;
     noticeEl.classList.toggle('hide', hide);
     noticeEl.classList.toggle('error', isError);
     this.noticeRetryBtn.classList.add('hide'); // 재시도 버튼은 기본 숨김(실패 시에만 노출)
@@ -1174,7 +924,7 @@ class Page {
   #setLoading(message: string | null): void {
     const el = document.querySelector('#footerLoading')!;
     if (message) {
-      el.querySelector('#footerLoadingMsg')!.innerHTML = message;
+      el.querySelector('#footerLoadingMsg')!.textContent = message;
       el.classList.remove('hide');
     } else {
       el.classList.add('hide');

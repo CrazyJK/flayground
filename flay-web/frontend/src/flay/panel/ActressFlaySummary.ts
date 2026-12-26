@@ -5,6 +5,7 @@ import FlayFetch, { type Actress, type Flay } from '@lib/services/FlayFetch';
 import { popupActress, popupFlay } from '@lib/services/FlaySearch';
 import FlayStorage from '@lib/storage/FlayStorage';
 import NumberUtils from '@lib/common/NumberUtils';
+import StringUtils from '@lib/common/StringUtils';
 import favoriteSVG from '@svg/favorite';
 import './ActressFlaySummary.scss';
 
@@ -338,8 +339,8 @@ export class ActressFlaySummary extends GroundFlay {
       const row = document.createElement('li');
       row.innerHTML = `
         <span class="name">
-          <span class="name-text">${name}</span>
-          <img class="actress-cover" src="${ApiClient.buildUrl('/static/cover/' + firstFlay.opus)}" alt="${name} Cover" loading="lazy" />
+          <span class="name-text">${StringUtils.escapeHtml(name)}</span>
+          <img class="actress-cover" src="${StringUtils.escapeHtml(ApiClient.buildUrl('/static/cover/' + firstFlay.opus))}" alt="${StringUtils.escapeHtml(name)} Cover" loading="lazy" />
         </span>
         <span class="favorite ${favorite ? 'favorite-true' : ''}">${favoriteSVG}</span>
         <span class="age">${age || ''}</span>

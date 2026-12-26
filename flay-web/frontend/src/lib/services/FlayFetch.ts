@@ -121,7 +121,7 @@ function deepMerge<T>(target: T, source: Partial<T>): T {
 
 export default class FlayFetch {
   static async getFullyFlay(opus: string): Promise<FullyFlay | null> {
-    const fullyFlay = await ApiClient.get<FullyFlay>(`/flays/${opus}?expand=actress`);
+    const fullyFlay = await ApiClient.get<FullyFlay>(`/flays/${encodeURIComponent(opus)}?expand=actress`);
     if (fullyFlay) {
       fullyFlay.flay = deepMerge(BlankFlay, fullyFlay.flay);
     }
@@ -142,7 +142,7 @@ export default class FlayFetch {
    * @returns Flay 객체 또는 null
    */
   static async getFlay(opus: string): Promise<Flay | null> {
-    const flay = await ApiClient.get<Flay>(`/flays/${opus}`);
+    const flay = await ApiClient.get<Flay>(`/flays/${encodeURIComponent(opus)}`);
     return flay ? deepMerge(BlankFlay, flay) : null;
   }
 
@@ -181,7 +181,7 @@ export default class FlayFetch {
 
   static async existsFlay(opus: string): Promise<boolean> {
     try {
-      const res = await ApiClient.head(`/flays/${opus}`);
+      const res = await ApiClient.head(`/flays/${encodeURIComponent(opus)}`);
       return res.status === 200;
     } catch (error) {
       return false;
@@ -193,7 +193,7 @@ export default class FlayFetch {
   }
 
   static async getScore(opus: string): Promise<number> {
-    return Number((await ApiClient.get<number | string>(`/flays/${opus}/score`)) ?? 0);
+    return Number((await ApiClient.get<number | string>(`/flays/${encodeURIComponent(opus)}/score`)) ?? 0);
   }
 
   /**
@@ -202,7 +202,7 @@ export default class FlayFetch {
    * @returns 플레이 수량
    */
   static async getCountOfFlay(name: string): Promise<number> {
-    return (await ApiClient.get<number>(`/flays?field=actress&value=${name}&count=true`)) ?? 0;
+    return (await ApiClient.get<number>(`/flays?field=actress&value=${encodeURIComponent(name)}&count=true`)) ?? 0;
   }
   /**
    * 태그 ID로 Flay 목록 조회 (캐싱)
@@ -221,19 +221,19 @@ export default class FlayFetch {
   }
 
   static async getFlayListByStudio(name: string): Promise<Flay[]> {
-    const flays = (await ApiClient.get<Flay[]>(`/flays?field=studio&value=${name}`)) ?? [];
+    const flays = (await ApiClient.get<Flay[]>(`/flays?field=studio&value=${encodeURIComponent(name)}`)) ?? [];
     return flays.map((flay) => deepMerge(BlankFlay, flay));
   }
 
   static async getFlayListByActress(name: string): Promise<Flay[]> {
-    const flays = (await ApiClient.get<Flay[]>(`/flays?field=actress&value=${name}`)) ?? [];
+    const flays = (await ApiClient.get<Flay[]>(`/flays?field=actress&value=${encodeURIComponent(name)}`)) ?? [];
     return flays.map((flay) => deepMerge(BlankFlay, flay));
   }
 
   /* ######################## Archive ######################## */
 
   static async getArchive(opus: string): Promise<Archive | null> {
-    const archive = await ApiClient.get<Archive>(`/archives/${opus}`);
+    const archive = await ApiClient.get<Archive>(`/archives/${encodeURIComponent(opus)}`);
     return archive ? deepMerge(BlankFlay, archive) : null;
   }
 
@@ -247,12 +247,12 @@ export default class FlayFetch {
   }
 
   static async getArchiveListByStudio(name: string): Promise<Archive[]> {
-    const archives = (await ApiClient.get<Archive[]>(`/archives?key=studio&value=${name}`)) ?? [];
+    const archives = (await ApiClient.get<Archive[]>(`/archives?key=studio&value=${encodeURIComponent(name)}`)) ?? [];
     return archives.map((archive) => deepMerge(BlankFlay, archive));
   }
 
   static async getArchiveListByActress(name: string): Promise<Archive[]> {
-    const archives = (await ApiClient.get<Archive[]>(`/archives?key=actress&value=${name}`)) ?? [];
+    const archives = (await ApiClient.get<Archive[]>(`/archives?key=actress&value=${encodeURIComponent(name)}`)) ?? [];
     return archives.map((archive) => deepMerge(BlankFlay, archive));
   }
 
@@ -263,11 +263,11 @@ export default class FlayFetch {
   }
 
   static async getStudio(name: string): Promise<Studio | null> {
-    return await ApiClient.get<Studio>(`/info/studios/${name}`);
+    return await ApiClient.get<Studio>(`/info/studios/${encodeURIComponent(name)}`);
   }
 
   static async getStudioFindOneByOpus(opus: string): Promise<Studio | null> {
-    return await ApiClient.get<Studio>(`/info/studios?opus=${opus}`);
+    return await ApiClient.get<Studio>(`/info/studios?opus=${encodeURIComponent(opus)}`);
   }
 
   /* ######################## Actress ######################## */
@@ -282,11 +282,11 @@ export default class FlayFetch {
    * @returns 배우 정보 또는 null
    */
   static async getActress(name: string): Promise<Actress | null> {
-    return await ApiClient.get<Actress>(`/info/actresses/${name}`);
+    return await ApiClient.get<Actress>(`/info/actresses/${encodeURIComponent(name)}`);
   }
 
   static async getActressListByLocalname(localName: string): Promise<Actress[]> {
-    return (await ApiClient.get<Actress[]>(`/info/actresses?localname=${localName}`)) ?? [];
+    return (await ApiClient.get<Actress[]>(`/info/actresses?localname=${encodeURIComponent(localName)}`)) ?? [];
   }
 
   /* ######################## History ######################## */
@@ -297,7 +297,7 @@ export default class FlayFetch {
    * @returns 히스토리 목록
    */
   static async getHistories(opus: string): Promise<FlayHistory[]> {
-    return (await ApiClient.get<FlayHistory[]>(`/info/histories?search=${opus}`)) ?? [];
+    return (await ApiClient.get<FlayHistory[]>(`/info/histories?search=${encodeURIComponent(opus)}`)) ?? [];
   }
 
   /**
@@ -307,13 +307,13 @@ export default class FlayFetch {
    * @returns 히스토리 목록
    */
   static async getHistoryListByAction(action: string, days: number = 0): Promise<FlayHistory[]> {
-    return (await ApiClient.get<FlayHistory[]>(`/info/histories?action=${action}${days === 0 ? '' : `&days=${days}`}`)) ?? [];
+    return (await ApiClient.get<FlayHistory[]>(`/info/histories?action=${encodeURIComponent(action)}${days === 0 ? '' : `&days=${days}`}`)) ?? [];
   }
 
   /* ######################## Video ######################## */
 
   static async getVideo(opus: string): Promise<Video | null> {
-    return await ApiClient.get<Video>(`/info/videos/${opus}`);
+    return await ApiClient.get<Video>(`/info/videos/${encodeURIComponent(opus)}`);
   }
 
   /* ######################## Tag ######################## */
@@ -356,7 +356,7 @@ export default class FlayFetch {
    * @returns 커버 이미지 Blob 또는 null
    */
   static async getCoverBlob(opus: string): Promise<Blob | null> {
-    return await ApiClient.get<Blob>(`/static/cover/${opus}`, { responseType: 'blob' });
+    return await ApiClient.get<Blob>(`/static/cover/${encodeURIComponent(opus)}`, { responseType: 'blob' });
   }
 
   /**

@@ -1,4 +1,5 @@
 import GroundFlay from '@base/GroundFlay';
+import StringUtils from '@lib/common/StringUtils';
 import FlayMarker from '@flay/domain/FlayMarker';
 import ApiClient from '@lib/services/ApiClient';
 import FlayAction from '@lib/services/FlayAction';
@@ -46,6 +47,24 @@ export default class FlayBatch extends GroundFlay {
     super();
 
     this.innerHTML = HTML;
+
+    // 목록 클릭은 한 번만 등록 (토글할 때마다 팝업이 겹치지 않게)
+    this.querySelector('#lowerScoreFlayList ol')?.addEventListener('click', (e: Event) => {
+      const mouseEvent = e as MouseEvent;
+      const target = mouseEvent.target as HTMLElement;
+      if (target.tagName !== 'A') return;
+
+      const closestLabel = target.closest('label');
+      if (!closestLabel) return;
+
+      if (closestLabel.classList.contains('opus')) {
+        const opus = target.textContent ?? '';
+        popupFlay(opus);
+      } else if (closestLabel.classList.contains('actress')) {
+        const name = target.textContent ?? '';
+        popupActress(name);
+      }
+    });
   }
 
   connectedCallback() {
@@ -89,7 +108,7 @@ export default class FlayBatch extends GroundFlay {
     (window as unknown as { emitBatch?: (data: { message?: string }) => void }).emitBatch = (data: { message?: string }) => {
       if (!batchLog) return;
       const div = batchLog.appendChild(document.createElement('div'));
-      div.innerHTML = data.message ?? '';
+      div.textContent = data.message ?? '';
       div.scrollIntoView(true);
     };
   }
@@ -98,40 +117,23 @@ export default class FlayBatch extends GroundFlay {
     const ol = this.querySelector('#lowerScoreFlayList ol');
     if (!ol) return;
 
-    ol.addEventListener('click', (e: Event) => {
-      const mouseEvent = e as MouseEvent;
-      const target = mouseEvent.target as HTMLElement;
-      if (target.tagName !== 'A') return;
-
-      const closestLabel = target.closest('label');
-      if (!closestLabel) return;
-
-      if (closestLabel.classList.contains('opus')) {
-        const opus = target.innerHTML;
-        popupFlay(opus);
-      } else if (closestLabel.classList.contains('actress')) {
-        const name = target.innerHTML;
-        popupActress(name);
-      }
-    });
-
     // orderbyScoreDesc, lowScore
     void FlayFetch.getFlayListLowScore().then((list) => {
       if (!ol) return;
       ol.querySelectorAll('li:not(.head)').forEach((li) => li.remove());
       list.reverse().forEach((flay) => {
         ol.appendChild(document.createElement('li')).innerHTML = `
-            <label class="studio" >${flay.studio}</label>
-            <label class="opus"   ><a>${flay.opus}</a></label>
-            <label class="title"  >${flay.title}</label>
-            <label class="actress">${flay.actressList.map((name) => `<a>${name}</a>`).join(', ')}</label>
-            <label class="release">${flay.release}</label>
+            <label class="studio" >${StringUtils.escapeHtml(flay.studio)}</label>
+            <label class="opus"   ><a>${StringUtils.escapeHtml(flay.opus)}</a></label>
+            <label class="title"  >${StringUtils.escapeHtml(flay.title)}</label>
+            <label class="actress">${flay.actressList.map((name) => `<a>${StringUtils.escapeHtml(name)}</a>`).join(', ')}</label>
+            <label class="release">${StringUtils.escapeHtml(flay.release)}</label>
             <label class="like"   >${flay.video.likes?.length || 0}</label>
             <label class="rank"   >${flay.video.rank}</label>
             <label class="sub"    >${flay.files.subtitles.length}</label>
             <label class="score"  >${flay.score}</label>
           `;
-        ol.appendChild(document.createElement('li')).innerHTML = `<img loading="lazy" src="${ApiClient.buildUrl(`/static/cover/${flay.opus}`)}" style="width:600px">`;
+        ol.appendChild(document.createElement('li')).innerHTML = `<img loading="lazy" src="${StringUtils.escapeHtml(ApiClient.buildUrl(`/static/cover/${flay.opus}`))}" style="width:600px">`;
       });
     });
 

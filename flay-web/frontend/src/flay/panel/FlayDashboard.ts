@@ -1,4 +1,6 @@
 import GroundFlay from '@base/GroundFlay';
+import { addResizeListener } from '@lib/browser/windowAddEventListener';
+import StringUtils from '@lib/common/StringUtils';
 import FlayFetch, { type Actress, type Archive, type Flay } from '@lib/services/FlayFetch';
 import { popupActress, popupStudio } from '@lib/services/FlaySearch';
 import { BarChart, PieChart, TreemapChart } from 'echarts/charts';
@@ -20,15 +22,21 @@ export default class FlayDashboard extends GroundFlay {
   #archiveList: Archive[] | null = null;
   #actressList: Actress[] | null = null;
   /** ECharts 인스턴스 관리 (리사이즈 대응용) */
-  #charts: echarts.ECharts[] = [];
+  #charts: { chart: echarts.ECharts; buildOption: () => echarts.EChartsCoreOption }[] = [];
+  /** 리스너 해제 및 분리 뒤 렌더링 차단용 */
+  #abort = new AbortController();
 
   /**
-   * ECharts 인스턴스 등록 + 다음 프레임에 리사이즈 예약
+   * 옵션을 적용하고 ECharts 인스턴스 등록 + 다음 프레임에 리사이즈 예약
    * @param chart - 등록할 ECharts 인스턴스
+   * @param buildOption - 현재 테마 기준의 옵션을 만드는 함수 (테마 변경 시 다시 호출)
    */
-  #registerChart(chart: echarts.ECharts): void {
-    this.#charts.push(chart);
-    requestAnimationFrame(() => chart.resize());
+  #registerChart(chart: echarts.ECharts, buildOption: () => echarts.EChartsCoreOption): void {
+    chart.setOption(buildOption());
+    this.#charts.push({ chart, buildOption });
+    requestAnimationFrame(() => {
+      if (!chart.isDisposed()) chart.resize();
+    });
   }
 
   /**
@@ -51,7 +59,7 @@ export default class FlayDashboard extends GroundFlay {
    * @returns 폰트 크기 (px)
    */
   #getChartFontSize(el?: HTMLElement | null): number {
-    const target = el ?? (this.querySelector('.echart-container') as HTMLElement | null);
+    const target = el ?? this.querySelector('.echart-container');
     return target ? parseFloat(getComputedStyle(target).fontSize) : 12;
   }
 
@@ -113,11 +121,42 @@ export default class FlayDashboard extends GroundFlay {
       </div>
     `;
 
+    this.#abort = new AbortController();
+    const { signal } = this.#abort;
+    const removeResizeListener = addResizeListener(() => this.#charts.forEach(({ chart }) => chart.resize()));
+    signal.addEventListener('abort', removeResizeListener);
+    document.addEventListener('themeChange', () => this.#charts.forEach(({ chart, buildOption }) => chart.setOption(buildOption())), { signal });
+
     // 개별 비동기 호출 — 도착 즉시 렌더링
-    void this.#loadInstanceCard();
-    void this.#loadArchiveCard();
-    void this.#loadActressCard();
-    void this.#loadHistoryCard();
+    this.#loadInstanceCard().catch((error: unknown) => this.#showLoadError(error, 'card-instance', 'card-actress', 'card-release'));
+    this.#loadArchiveCard().catch((error: unknown) => this.#showLoadError(error, 'card-archive', 'card-actress', 'card-release'));
+    this.#loadActressCard().catch((error: unknown) => this.#showLoadError(error, 'card-actress'));
+    this.#loadHistoryCard().catch((error: unknown) => this.#showLoadError(error, 'card-history'));
+  }
+
+  /** 리스너를 해제하고 차트를 정리합니다. */
+  disconnectedCallback(): void {
+    this.#abort.abort();
+    this.#charts.forEach(({ chart }) => chart.dispose());
+    this.#charts = [];
+    this.#instanceList = null;
+    this.#archiveList = null;
+    this.#actressList = null;
+  }
+
+  /**
+   * 로딩에 실패한 카드의 로딩 표시를 지우고 안내 문구를 넣습니다.
+   * @param error - 실패 원인
+   * @param cardIds - 함께 실패 처리할 카드 id 목록
+   */
+  #showLoadError(error: unknown, ...cardIds: string[]): void {
+    console.error('Failed to load dashboard:', error);
+    for (const id of cardIds) {
+      const card = this.querySelector('#' + id);
+      if (!card) continue;
+      card.classList.remove('loading');
+      card.querySelector('.card-body')!.textContent = '데이터를 불러오지 못했습니다';
+    }
   }
 
   // ─── Instance 카드 ──────────────────────────────────────
@@ -126,7 +165,9 @@ export default class FlayDashboard extends GroundFlay {
    * Instance 데이터를 로드하고 카드를 렌더링한다.
    */
   async #loadInstanceCard(): Promise<void> {
+    const { signal } = this.#abort;
     const list = await FlayFetch.getFlayAll();
+    if (signal.aborted) return;
     this.#instanceList = list;
 
     // 통계 계산
@@ -147,7 +188,7 @@ export default class FlayDashboard extends GroundFlay {
 
     // 상위 스튜디오 (비율 2% 이상, 최대 20개, 그외 제외)
     const studioMap = new Map<string, number>();
-    for (const f of list) studioMap.set(f.studio, (studioMap.get(f.studio) || 0) + 1);
+    for (const f of list) studioMap.set(f.studio, (studioMap.get(f.studio) ?? 0) + 1);
     const studioPie = this.#buildPieData(studioMap, 0.02, 20, false);
 
     // 상위 배우 (이름 없거나 Amateur 제외, 비율 2% 이상, 최대 20개, 그외 제외)
@@ -155,7 +196,7 @@ export default class FlayDashboard extends GroundFlay {
     for (const f of list) {
       for (const name of f.actressList) {
         if (!name || name === 'Amateur') continue;
-        actressMap.set(name, (actressMap.get(name) || 0) + 1);
+        actressMap.set(name, (actressMap.get(name) ?? 0) + 1);
       }
     }
     const actressPie = this.#buildPieData(actressMap, 0.02, 20, false);
@@ -190,7 +231,9 @@ export default class FlayDashboard extends GroundFlay {
    * Archive 데이터를 로드하고 카드를 렌더링한다.
    */
   async #loadArchiveCard(): Promise<void> {
+    const { signal } = this.#abort;
     const list = await FlayFetch.getArchiveAll();
+    if (signal.aborted) return;
     this.#archiveList = list;
 
     const total = list.length;
@@ -201,7 +244,7 @@ export default class FlayDashboard extends GroundFlay {
 
     // 상위 스튜디오 (비율 2% 이상, 최대 20개, 그외 제외)
     const studioMap = new Map<string, number>();
-    for (const f of list) studioMap.set(f.studio, (studioMap.get(f.studio) || 0) + 1);
+    for (const f of list) studioMap.set(f.studio, (studioMap.get(f.studio) ?? 0) + 1);
     const studioPie = this.#buildPieData(studioMap, 0.02, 20, false);
 
     // 평균 플레이 횟수 (아카이브 전 얼마나 재생했는지)
@@ -212,7 +255,7 @@ export default class FlayDashboard extends GroundFlay {
     for (const f of list) {
       for (const name of f.actressList) {
         if (!name || name === 'Amateur') continue;
-        actressMap.set(name, (actressMap.get(name) || 0) + 1);
+        actressMap.set(name, (actressMap.get(name) ?? 0) + 1);
       }
     }
     const actressPie = this.#buildPieData(actressMap, 0.02, 20, false);
@@ -252,7 +295,10 @@ export default class FlayDashboard extends GroundFlay {
    * Instance + Archive가 모두 도착해야 카드를 렌더링할 수 있다.
    */
   async #loadActressCard(): Promise<void> {
-    this.#actressList = await FlayFetch.getActressAll();
+    const { signal } = this.#abort;
+    const actressList = await FlayFetch.getActressAll();
+    if (signal.aborted) return;
+    this.#actressList = actressList;
     this.#tryRenderActressCard();
   }
 
@@ -284,7 +330,9 @@ export default class FlayDashboard extends GroundFlay {
    * History 데이터를 로드하고 카드를 렌더링한다.
    */
   async #loadHistoryCard(): Promise<void> {
+    const { signal } = this.#abort;
     const list = await FlayFetch.getHistoryListByAction('PLAY', 0);
+    if (signal.aborted) return;
 
     /**
      * 날짜 문자열(yyyy-MM-dd HH:mm:ss)을 epoch ms로 변환
@@ -338,7 +386,7 @@ export default class FlayDashboard extends GroundFlay {
     for (const flay of allFlays) {
       const ym = flay.release.substring(0, 7); // "YYYY.MM"
       if (ym.length === 7 && /^\d{4}.\d{2}$/.test(ym)) {
-        monthCounts.set(ym, (monthCounts.get(ym) || 0) + 1);
+        monthCounts.set(ym, (monthCounts.get(ym) ?? 0) + 1);
       }
     }
     if (monthCounts.size === 0) return;
@@ -357,7 +405,7 @@ export default class FlayDashboard extends GroundFlay {
       }
       const key = `${y}.${String(m).padStart(2, '0')}`;
       categories.push(key);
-      values.push(monthCounts.get(key) || 0);
+      values.push(monthCounts.get(key) ?? 0);
     }
 
     // 카드 내부 렌더링
@@ -367,37 +415,38 @@ export default class FlayDashboard extends GroundFlay {
       <div class="echart-bar echart-container"></div>
     `;
 
-    const textColor = getComputedStyle(this).getPropertyValue('--color-text').trim() || '#333';
     const chartEl = card.querySelector('.echart-bar') as HTMLElement;
     const chart = echarts.init(chartEl);
-    this.#registerChart(chart);
-    chart.setOption({
-      tooltip: { trigger: 'axis', formatter: (params: any) => `${params[0].name}: ${params[0].value}건`, ...this.#getTooltipStyle(chartEl) },
-      grid: { left: 5, right: 5, top: 10, bottom: 10 },
-      xAxis: {
-        type: 'category',
-        data: categories,
-        axisLabel: {
-          fontSize: this.#getChartFontSize(chartEl),
-          color: textColor,
-          interval: (index: number) => categories[index]!.endsWith('.01'),
-          formatter: (v: string) => v.substring(0, 4),
+    this.#registerChart(chart, () => {
+      const textColor = getComputedStyle(this).getPropertyValue('--color-text').trim() || '#333';
+      return {
+        tooltip: { trigger: 'axis', formatter: (params: { name: string; value: number }[]) => `${params[0]!.name}: ${params[0]!.value}건`, ...this.#getTooltipStyle(chartEl) },
+        grid: { left: 5, right: 5, top: 10, bottom: 10 },
+        xAxis: {
+          type: 'category',
+          data: categories,
+          axisLabel: {
+            fontSize: this.#getChartFontSize(chartEl),
+            color: textColor,
+            interval: (index: number) => categories[index]!.endsWith('.01'),
+            formatter: (v: string) => v.substring(0, 4),
+          },
+          axisTick: { show: false },
+          axisLine: { show: false },
         },
-        axisTick: { show: false },
-        axisLine: { show: false },
-      },
-      yAxis: { type: 'value', max: 100, show: false },
-      series: [
-        {
-          type: 'bar',
-          data: values.map((v) => ({
-            value: v,
-            itemStyle: v > 100 ? { color: '#e15759' } : {},
-          })),
-          barMaxWidth: 4,
-          itemStyle: { color: '#4e79a7' },
-        },
-      ],
+        yAxis: { type: 'value', max: 100, show: false },
+        series: [
+          {
+            type: 'bar',
+            data: values.map((v) => ({
+              value: v,
+              itemStyle: v > 100 ? { color: '#e15759' } : {},
+            })),
+            barMaxWidth: 4,
+            itemStyle: { color: '#4e79a7' },
+          },
+        ],
+      };
     });
   }
 
@@ -456,8 +505,7 @@ export default class FlayDashboard extends GroundFlay {
 
     const chartEl = wrapper.querySelector('.echart-container') as HTMLElement;
     const chart = echarts.init(chartEl);
-    this.#registerChart(chart);
-    chart.setOption({
+    this.#registerChart(chart, () => ({
       tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)', ...this.#getTooltipStyle(chartEl) },
       series: [
         {
@@ -473,7 +521,7 @@ export default class FlayDashboard extends GroundFlay {
           emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.3)' } },
         },
       ],
-    });
+    }));
   }
 
   /**
@@ -492,14 +540,13 @@ export default class FlayDashboard extends GroundFlay {
 
     const chartEl = wrapper.querySelector('.echart-container') as HTMLElement;
     const chart = echarts.init(chartEl);
-    this.#registerChart(chart);
-    chart.setOption({
+    this.#registerChart(chart, () => ({
       tooltip: {
         trigger: 'item',
-        formatter: (params: any) => {
+        formatter: (params: { name: string; value: number }) => {
           const total = data.reduce((s, d) => s + d.value, 0);
           const pct = ((params.value / total) * 100).toFixed(1);
-          return `${params.name}: ${params.value.toLocaleString()} (${pct}%)`;
+          return `${StringUtils.escapeHtml(params.name)}: ${params.value.toLocaleString()} (${pct}%)`;
         },
         ...this.#getTooltipStyle(chartEl),
       },
@@ -523,9 +570,9 @@ export default class FlayDashboard extends GroundFlay {
           ],
         },
       ],
-    });
+    }));
     if (onClick) {
-      chart.on('click', (params: any) => {
+      chart.on('click', (params) => {
         if (params.name) onClick(params.name);
       });
     }

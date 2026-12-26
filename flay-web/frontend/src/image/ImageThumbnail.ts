@@ -21,9 +21,8 @@ export class ImageThumbnail extends GroundImage {
   private rowCount: number = 0;
   private maximumThumbnailCount: number = 0;
   private currentImageIndex: number = 0;
-  private keydownListener!: (event: Event) => void;
-  private removeResizeListener!: () => void;
-  private clickListener!: (event: Event) => void;
+  private abortController: AbortController | null = null; // 연결 동안의 리스너 해제용
+  private removeResizeListener: () => void = () => {};
   private slideshowInterval: number | null = null;
   private isSlideshowActive: boolean = false;
 
@@ -164,42 +163,49 @@ export class ImageThumbnail extends GroundImage {
   }
 
   connectedCallback() {
-    void this.start();
+    this.abortController = new AbortController();
+    void this.start(this.abortController.signal);
   }
 
   disconnectedCallback() {
-    window.removeEventListener('keydown', this.keydownListener);
-    this.shadowRoot!.removeEventListener('click', this.clickListener);
+    this.abortController?.abort();
     this.removeResizeListener();
     this.stopSlideshow();
   }
 
-  private async start() {
-    this.imageLength = await FlayFetch.getImageSize();
+  private async start(signal: AbortSignal) {
+    const imageLength = await FlayFetch.getImageSize();
+    if (signal.aborted) return; // 목록을 받기 전에 분리되면 리스너·슬라이드쇼를 설치하지 않음
+
+    this.imageLength = imageLength;
     this.currentImageIndex = RandomUtils.getRandomInt(0, this.imageLength);
-    this.initializeEventListeners();
+    this.initializeEventListeners(signal);
     this.setupThumbnailGallery();
     this.startSlideshow();
   }
 
-  private initializeEventListeners() {
+  private initializeEventListeners(signal: AbortSignal) {
     this.removeResizeListener = addResizeListener(() => {
       this.setupThumbnailGallery();
       this.renderGalleryThumbnails('next');
     });
 
-    this.parentElement!.addEventListener('wheel', (event: WheelEvent) => {
-      event.preventDefault();
+    this.parentElement!.addEventListener(
+      'wheel',
+      (event: WheelEvent) => {
+        event.preventDefault();
 
-      // 휠 이벤트가 발생하면 슬라이드쇼를 중지
-      if (this.isSlideshowActive) {
-        this.stopSlideshow();
-      }
+        // 휠 이벤트가 발생하면 슬라이드쇼를 중지
+        if (this.isSlideshowActive) {
+          this.stopSlideshow();
+        }
 
-      event.deltaY < 0 ? this.previous() : this.next();
-    });
+        event.deltaY < 0 ? this.previous() : this.next();
+      },
+      { signal }
+    );
 
-    this.keydownListener = (event: Event) => {
+    const keydownListener = (event: Event) => {
       const keyboardEvent = event as KeyboardEvent;
       console.debug(`Key pressed: ${keyboardEvent.key} ${keyboardEvent.code}`);
 
@@ -226,9 +232,9 @@ export class ImageThumbnail extends GroundImage {
           break;
       }
     };
-    window.addEventListener('keydown', this.keydownListener);
+    window.addEventListener('keydown', keydownListener, { signal });
 
-    this.clickListener = (event: Event) => {
+    const clickListener = (event: Event) => {
       const mouseEvent = event as MouseEvent;
       const target = mouseEvent.target as HTMLElement;
       console.debug(`Click event on: ${target.tagName}`);
@@ -240,7 +246,7 @@ export class ImageThumbnail extends GroundImage {
         window.open(`popup.image.html#${imageIndex}`, `image${imageIndex}`, `top=${centerY},left=${centerX},width=${w}px,height=${h}px`);
       }
     };
-    this.shadowRoot!.addEventListener('click', this.clickListener);
+    this.shadowRoot!.addEventListener('click', clickListener, { signal });
   }
 
   private next() {
@@ -249,7 +255,7 @@ export class ImageThumbnail extends GroundImage {
   }
 
   private previous() {
-    this.currentImageIndex = (this.currentImageIndex - this.maximumThumbnailCount) % this.imageLength;
+    this.currentImageIndex = (((this.currentImageIndex - this.maximumThumbnailCount) % this.imageLength) + this.imageLength) % this.imageLength;
     this.renderGalleryThumbnails('previous');
   }
 

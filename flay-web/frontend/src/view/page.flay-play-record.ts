@@ -1,6 +1,7 @@
 import PlayTimeDB, { PlayTimeRecord } from '@flay/idb/PlayTimeDB';
 import DateUtils from '@lib/common/DateUtils';
 import FlayFetch from '@lib/services/FlayFetch';
+import { popupFlay } from '@lib/services/FlaySearch';
 import TimeUtils from '@lib/common/TimeUtils';
 import './inc/Page';
 import './page.flay-play-record.scss';
@@ -35,6 +36,8 @@ class Page {
         console.log('not exists', record.opus);
         continue;
       }
+      // 영상 길이를 모르는 채 저장된 기록은 진행률을 계산할 수 없어 표시하지 않는다
+      if (!Number.isFinite(record.time) || !Number.isFinite(record.duration)) continue;
       validRecords.push(record);
     }
 
@@ -157,7 +160,7 @@ class Page {
 
     items.forEach((item) => {
       const itemElement = item as HTMLElement;
-      const opus = itemElement.querySelector('.opus')!.textContent!.toLowerCase();
+      const opus = itemElement.querySelector('.opus')!.textContent.toLowerCase();
       if (opus.includes(searchTerm)) {
         itemElement.style.display = '';
       } else {
@@ -201,8 +204,8 @@ class Page {
     setTimeout(() => {
       clickedItem.style.transform = '';
 
-      // 상세 정보 페이지로 이동
-      window.location.href = `/app/flay/info?opus=${record.opus}`;
+      // 상세 정보 팝업 열기
+      popupFlay(record.opus);
     }, 150);
   }
 

@@ -8,6 +8,7 @@ import swaggerUi from 'swagger-ui-express';
 import { fileURLToPath } from 'url';
 
 import { config } from './config';
+import { isAllowedOrigin } from './middleware/cors-origin';
 import { HttpError, errorHandler } from './middleware/error-handler';
 import { createFileLogger } from './middleware/logger';
 import { startDirectoryWatcher } from './services/directory-watcher';
@@ -60,12 +61,13 @@ function createApp(): express.Application {
   app.use(
     compression({
       filter: (req, res) => {
-        if (req.path === '/api/v1/sse') return false;
+        // 필터는 응답 헤더를 쓸 때 실행되어 req.path 가 라우터 기준이므로 originalUrl 로 비교한다
+        if (req.originalUrl.split('?')[0] === `${API_PREFIX}/sse`) return false;
         return compression.filter(req, res);
       },
     }) as unknown as express.RequestHandler
   );
-  app.use(cors());
+  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
   app.use(createFileLogger());

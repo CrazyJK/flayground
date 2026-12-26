@@ -47,6 +47,8 @@ export class FlayMarkerSky extends GroundFlay {
   #markerGeneratorInterval: ReturnType<typeof setInterval> | undefined = undefined;
   /** 서버에서 가져온 모든 Flay 데이터 캐시 */
   #allFlayData: Flay[] = [];
+  /** 연결 동안만 유효한 작업(로딩·resize) 해제용 */
+  #abort: AbortController | null = null;
   /** this가 바인딩된 togglePause 메서드 */
   boundTogglePause: (e: MouseEvent) => void = this.#togglePause.bind(this);
 
@@ -57,17 +59,21 @@ export class FlayMarkerSky extends GroundFlay {
     this.#resizeState.originalWidth = this.offsetWidth;
     this.#resizeState.originalHeight = this.offsetHeight;
 
+    const { signal } = (this.#abort = new AbortController());
+
     // 리사이즈 이벤트 처리
-    this.#setupResizeHandler();
+    this.#setupResizeHandler(signal);
 
     // 별(마커) 로드 및 표시
-    void this.#loadAndStartContinuousGeneration();
+    void this.#loadAndStartContinuousGeneration(signal);
 
     // 클릭 이벤트 리스너 추가 (일시정지/재개)
     this.addEventListener('click', this.boundTogglePause);
   }
 
   disconnectedCallback() {
+    this.#abort?.abort();
+    this.#isLoading = false;
     this.#existingMarkers = [];
     this.#resizeState.markerPositions.clear();
     this.#markerQueue = [];
@@ -94,18 +100,23 @@ export class FlayMarkerSky extends GroundFlay {
    * 초기 마커를 로드하고, 이후 지속적으로 마커를 생성하기 시작합니다.
    * 모든 Flay 데이터를 가져와 캐시하고, 초기 마커들을 화면에 배치한 후,
    * 일정 간격으로 새 마커를 추가하는 인터벌을 설정합니다.
+   * @param signal 분리되면 중단하는 신호
    */
-  async #loadAndStartContinuousGeneration() {
+  async #loadAndStartContinuousGeneration(signal: AbortSignal): Promise<void> {
     if (this.#isLoading) return;
     this.#isLoading = true;
     try {
-      this.#allFlayData = await FlayFetch.getFlayAll();
+      const flayList = await FlayFetch.getFlayAll();
+      if (signal.aborted) return;
+      this.#allFlayData = flayList;
       if (!this.#allFlayData?.length) return;
       const { default: FlayMarker } = await import('@flay/domain/FlayMarker');
+      if (signal.aborted) return;
       for (let i = 0, n = Math.min(this.#calculateInitialMarkerCount(), this.#allFlayData.length); i < n; i++) {
         if (!this.#allFlayData.length) break;
         await this.#addSingleMarker(this.#allFlayData[RandomUtils.getRandomInt(0, this.#allFlayData.length)], FlayMarker);
         await new Promise((r) => setTimeout(r, RandomUtils.getRandomInt(50, 250)));
+        if (signal.aborted) return;
       }
       if (this.#markerGeneratorInterval) clearInterval(this.#markerGeneratorInterval);
       this.#markerGeneratorInterval = setInterval(
@@ -117,6 +128,7 @@ export class FlayMarkerSky extends GroundFlay {
         RandomUtils.getRandomInt(300, 800)
       );
     } catch (e) {
+      if (signal.aborted) return;
       const errorMsg = document.createElement('div');
       errorMsg.className = 'error-message';
       errorMsg.textContent = '별(FlayMarker) 데이터를 불러오는 중 문제가 발생했습니다';
@@ -134,7 +146,8 @@ export class FlayMarkerSky extends GroundFlay {
       });
       this.appendChild(errorMsg);
     } finally {
-      this.#isLoading = false;
+      // 분리된 뒤의 이전 로딩이 새 로딩 상태를 바꾸지 않도록 함
+      if (!signal.aborted) this.#isLoading = false;
     }
   }
 
@@ -202,18 +215,23 @@ export class FlayMarkerSky extends GroundFlay {
    * 창 크기 변경 이벤트를 감지하고 처리하는 핸들러를 설정합니다.
    * 디바운싱을 적용하여 성능을 최적화하고, 화면 크기가 크게 변경될 경우
    * 마커 위치를 재조정합니다.
+   * @param signal 분리되면 리스너를 해제하는 신호
    */
-  #setupResizeHandler() {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const debounce = (f: (...args: any[]) => void, d: number) => {
+  #setupResizeHandler(signal: AbortSignal): void {
+    /**
+     * 마지막 호출 뒤 d 밀리초가 지나면 f 를 실행합니다.
+     * @param f 실행할 함수
+     * @param d 지연 시간(ms)
+     * @returns 디바운스된 함수
+     */
+    const debounce = (f: () => void, d: number): (() => void) => {
       let t: ReturnType<typeof setTimeout> | undefined;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (...a: any[]) => {
+      return () => {
         if (t) clearTimeout(t);
-        t = setTimeout(() => f.apply(this, a), d);
+        t = setTimeout(f, d);
       };
     };
-    addResizeListener(
+    const removeResizeListener = addResizeListener(
       debounce(() => {
         const oldW = this.#resizeState.originalWidth,
           oldH = this.#resizeState.originalHeight;
@@ -231,6 +249,7 @@ export class FlayMarkerSky extends GroundFlay {
       }, 250),
       true
     );
+    signal.addEventListener('abort', removeResizeListener);
   }
 
   /**

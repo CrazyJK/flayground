@@ -17,7 +17,8 @@
     "build": "tsup",
     "build:tsc": "tsc",
     "build:schema": "tsx --tsconfig scripts/tsconfig.json scripts/generate-swagger-schemas.ts",
-    "crawl:collect": "tsx --tsconfig scripts/tsconfig.json scripts/crawl-collect.ts"
+    "crawl:collect": "tsx --tsconfig scripts/tsconfig.json scripts/crawl-collect.ts",
+    "test": "node --import tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "archiver": "^7.0.1",

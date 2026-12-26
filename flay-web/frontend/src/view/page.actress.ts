@@ -111,10 +111,10 @@ class Page {
         item.dataset.name = actress.name;
         item.innerHTML = `
           <label class="favorite"   >${actress.favorite ? favoriteSVG : noFavoriteSVG}</label>
-          <label class="name"       title="${actress.comment}">${actress.name}</label>
-          <label class="local-name" >${actress.localName}</label>
-          <label class="birth"      >${actress.birth}</label>
-          <label class="body"       >${actress.body.replace(/ /g, '')}</label>
+          <label class="name"       title="${StringUtils.escapeHtml(actress.comment ?? '')}">${StringUtils.escapeHtml(actress.name)}</label>
+          <label class="local-name" >${StringUtils.escapeHtml(actress.localName ?? '')}</label>
+          <label class="birth"      >${StringUtils.escapeHtml(actress.birth ?? '')}</label>
+          <label class="body"       >${StringUtils.escapeHtml(actress.body.replace(/ /g, ''))}</label>
           <label class="height"     >${actress.height > 0 ? actress.height : ''}</label>
           <label class="debut"      >${actress.debut > 0 ? actress.debut : ''}</label>
         `;

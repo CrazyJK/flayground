@@ -6,7 +6,7 @@ import { ColorFrequency, getDominatedColors } from '@lib/media/dominatedColor';
 import FlayFetch, { ImageData } from '@lib/services/FlayFetch';
 import RandomUtils from '@lib/common/RandomUtils';
 import StyleUtils from '@lib/ui/StyleUtils';
-import './imageCircle.scss';
+import './ImageCircle.scss';
 
 // 타입 정의
 export type ShapeType = 'circle' | 'square' | 'rounded';
@@ -71,6 +71,8 @@ export class ImageCircle extends GroundImage {
 
   /** 옵션 설정 */
   #opts!: ImageCircleOptions;
+  /** 연결 동안의 리스너 해제용 */
+  #abortController: AbortController | null = null;
   /** 컴포넌트 활성 상태 */
   #isActive: boolean = false;
   /** 타이머 ID */
@@ -103,11 +105,14 @@ export class ImageCircle extends GroundImage {
   }
 
   connectedCallback(): void {
-    this.#initializeEventHandlers();
+    this.#abortController = new AbortController();
+    this.#initializeEventHandlers(this.#abortController.signal);
     void this.start();
   }
 
   disconnectedCallback(): void {
+    this.#abortController?.abort();
+
     // 타이머 정리
     if (this.#timeoutId) {
       clearTimeout(this.#timeoutId);
@@ -153,26 +158,38 @@ export class ImageCircle extends GroundImage {
     console.debug('[ImageCircle] Component disconnected and cleaned up');
   }
 
-  #initializeEventHandlers(): void {
-    this.image.addEventListener('click', (e: MouseEvent) => {
-      e.stopPropagation(); // 이벤트 전파 방지
-      const [w, h] = [100, 100]; // 팝업 크기 (100px x 100px)
-      const centerX = window.screenX + window.innerWidth / 2 - w / 2;
-      const centerY = window.screenY + window.innerHeight / 2 - h / 2;
-      const idx = parseInt(this.dataset.idx ?? '0', 10); // 현재 이미지 인덱스
-      window.open(`popup.image.html#${idx}`, `image${idx}`, `top=${centerY},left=${centerX},width=${w}px,height=${h}px`);
-      this.#resumeAnimation();
-    });
+  #initializeEventHandlers(signal: AbortSignal): void {
+    this.image.addEventListener(
+      'click',
+      (e: MouseEvent) => {
+        e.stopPropagation(); // 이벤트 전파 방지
+        const [w, h] = [100, 100]; // 팝업 크기 (100px x 100px)
+        const centerX = window.screenX + window.innerWidth / 2 - w / 2;
+        const centerY = window.screenY + window.innerHeight / 2 - h / 2;
+        const idx = parseInt(this.dataset.idx ?? '0', 10); // 현재 이미지 인덱스
+        window.open(`popup.image.html#${idx}`, `image${idx}`, `top=${centerY},left=${centerX},width=${w}px,height=${h}px`);
+        this.#resumeAnimation();
+      },
+      { signal }
+    );
 
-    this.image.addEventListener('mouseenter', () => {
-      if (!this.#isActive || this.#isPaused) return;
-      this.#pauseAnimation();
-    });
+    this.image.addEventListener(
+      'mouseenter',
+      () => {
+        if (!this.#isActive || this.#isPaused) return;
+        this.#pauseAnimation();
+      },
+      { signal }
+    );
 
-    this.image.addEventListener('mouseleave', () => {
-      if (!this.#isActive || !this.#isPaused) return;
-      this.#resumeAnimation();
-    });
+    this.image.addEventListener(
+      'mouseleave',
+      () => {
+        if (!this.#isActive || !this.#isPaused) return;
+        this.#resumeAnimation();
+      },
+      { signal }
+    );
   }
 
   /**

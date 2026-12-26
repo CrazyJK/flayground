@@ -38,6 +38,12 @@ let filteredList: Flay[] = [];
 let startDate: string;
 let endDate: string;
 
+/** 화면별 테이블 정렬 Worker 해제 함수 */
+const sortCleanups = new Map<string, () => void>();
+/** 비동기 그리기 호출 순번. 늦게 끝난 이전 호출을 버리는 데 쓴다 */
+let actressAgeSeq = 0;
+let shotFlaySeq = 0;
+
 void Promise.all([FlayFetch.getFlayAll(), FlayFetch.getArchiveAll()]).then(([instances, archives]) => {
   instanceList = instances;
   archiveList = archives;
@@ -162,6 +168,13 @@ function startStudioActress() {
     }
     document.querySelectorAll(`${selector} li:not(.thead)`).forEach((li) => li.remove());
 
+    // sortable 은 헤더에 리스너를 더하기만 하므로, 다시 그릴 때는 이전 Worker 를 끝내고 리스너 없는 새 헤더로 바꾼다
+    sortCleanups.get(selector)?.();
+    const head = wrap.querySelector<HTMLElement>('.thead')!;
+    const freshHead = head.cloneNode(true) as HTMLElement;
+    freshHead.querySelectorAll<HTMLElement>('[data-sort]').forEach((th) => delete th.dataset['sort']);
+    head.replaceWith(freshHead);
+
     // sort
     const mapToArray = [...rawMap];
     mapToArray.sort((a, b) => {
@@ -178,7 +191,7 @@ function startStudioActress() {
       const name = item.appendChild(document.createElement('label'));
       name.classList.add('name');
       const link = name.appendChild(document.createElement('a'));
-      link.innerHTML = key;
+      link.textContent = key;
       link.addEventListener('click', () => {
         if (selector === '#studio') {
           popupStudio(key, startDate, endDate);
@@ -203,7 +216,7 @@ function startStudioActress() {
       avg.classList.add('avg');
       avg.innerHTML = String(value.rank.avg.toFixed(2));
     });
-    sortable(wrap, { initSortIndex: 2 });
+    sortCleanups.set(selector, sortable(wrap, { initSortIndex: 2 }).cleanup);
   }
 
   analyzeStudio();
@@ -238,6 +251,10 @@ function startRankGroup() {
 }
 
 function startTimeline() {
+  const wrapper = document.querySelector('.timeline-grid')!;
+  wrapper.querySelectorAll('div:not(.grid-head)').forEach((div) => div.remove());
+  if (filteredList.length === 0) return;
+
   const firstDate = new Date(filteredList[0]!.release);
   const lastDate = new Date(filteredList[filteredList.length - 1]!.release);
   lastDate.setMonth(lastDate.getMonth() + 1);
@@ -266,9 +283,6 @@ function startTimeline() {
   });
   console.debug(timelineMap);
 
-  const wrapper = document.querySelector('.timeline-grid')!;
-  wrapper.querySelectorAll('div:not(.grid-head)').forEach((div) => div.remove());
-
   timelineMap.forEach((flayList, key) => {
     const rankMap: Map<number, Flay[]> = new Map();
     Array.from({ length: 7 }, (_, i) => i).forEach((r) => rankMap.set(r - 1, []));
@@ -276,7 +290,7 @@ function startTimeline() {
 
     const time = wrapper.appendChild(document.createElement('div'));
     time.classList.add('grid-data', 'time');
-    time.innerHTML = key;
+    time.textContent = key;
     let flayCount = 0;
     let shotCount = 0;
     for (let i = -1; i <= 5; i++) {
@@ -308,10 +322,11 @@ function startTimeline() {
  * 발매일자의 배우 나이별 순위
  */
 async function startActressAge() {
+  const seq = ++actressAgeSeq;
   const actressMap = new Map();
   const ageFlayMap = new Map();
 
-  async function getActressInfo(name: string): Promise<Actress> {
+  async function getActressInfo(name: string): Promise<Actress | null> {
     if (!actressMap.has(name)) {
       const actress = await FlayFetch.getActress(name);
       actressMap.set(name, actress);
@@ -323,7 +338,8 @@ async function startActressAge() {
     const releaseYear = flay.release.substring(0, 4);
     for (const actressName of flay.actressList) {
       const actress = await getActressInfo(actressName);
-      const actressBirthYear = actress.birth?.substring(0, 4);
+      if (seq !== actressAgeSeq) return;
+      const actressBirthYear = actress?.birth?.substring(0, 4) ?? '';
       let actressAgeAtRelease = parseInt(releaseYear) - parseInt(actressBirthYear) + 1;
       if (isNaN(actressAgeAtRelease)) {
         actressAgeAtRelease = 0;
@@ -334,6 +350,7 @@ async function startActressAge() {
       ageFlayMap.get(actressAgeAtRelease).push(flay);
     }
   }
+  if (seq !== actressAgeSeq) return;
 
   const wrapper = document.querySelector('.actressAge-grid')!;
   wrapper.querySelectorAll('div:not(.grid-head)').forEach((div) => div.remove());
@@ -377,6 +394,7 @@ async function startActressAge() {
 }
 
 async function startShotFlay() {
+  const seq = ++shotFlaySeq;
   const studioMap = new Map();
   const actressMap = new Map();
   const releaseMap = new Map();
@@ -414,16 +432,19 @@ async function startShotFlay() {
   wrapper.textContent = null;
 
   for (const flay of shotFlayList) {
+    const coverURL = await FlayFetch.getCoverURL(flay.opus);
+    if (seq !== shotFlaySeq) return;
+
     const item = wrapper.appendChild(document.createElement('li'));
     item.dataset.filter = `${flay.studio} ${flay.actressList.join(' ')} ${flay.release.substring(0, 4)}`;
     item.innerHTML = `
-      <div style="background-image: url(${await FlayFetch.getCoverURL(flay.opus)})">
-        <label class="title"><span>${flay.title}</span></label>
-        <label class="actress"><span>${flay.actressList.join(', ')}</span></label>
+      <div style="background-image: url(${coverURL})">
+        <label class="title"><span>${StringUtils.escapeHtml(flay.title)}</span></label>
+        <label class="actress"><span>${StringUtils.escapeHtml(flay.actressList.join(', '))}</span></label>
         <label class="shot"><span>${flay.video.likes.length}</span></label>
-        <label class="studio"><span>${flay.studio}</span></label>
-        <label class="opus"><span>${flay.opus}</span></label>
-        <label class="release"><span>${flay.release}</span></label>
+        <label class="studio"><span>${StringUtils.escapeHtml(flay.studio)}</span></label>
+        <label class="opus"><span>${StringUtils.escapeHtml(flay.opus)}</span></label>
+        <label class="release"><span>${StringUtils.escapeHtml(flay.release)}</span></label>
       </div>
     `;
     item.querySelector('.title')!.addEventListener('click', () => popupFlay(flay.opus));
@@ -443,7 +464,7 @@ async function startShotFlay() {
 
       const label = document.createElement('label');
       label.setAttribute('for', 'studio' + i);
-      label.innerHTML = `<span>${key}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
+      label.innerHTML = `<span>${StringUtils.escapeHtml(key)}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
 
       document.querySelector('.statistics-studio')!.append(input, label);
     });
@@ -460,7 +481,7 @@ async function startShotFlay() {
 
       const label = document.createElement('label');
       label.setAttribute('for', 'actress' + i);
-      label.innerHTML = `<span>${key}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
+      label.innerHTML = `<span>${StringUtils.escapeHtml(key)}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
 
       document.querySelector('.statistics-actress')!.append(input, label);
     });
@@ -475,7 +496,7 @@ async function startShotFlay() {
 
     const label = document.createElement('label');
     label.setAttribute('for', 'release' + key);
-    label.innerHTML = `<span>${key}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
+    label.innerHTML = `<span>${StringUtils.escapeHtml(key)}</span> <span>${value.shotSum}</span> <span>${value.shotLength}</span>`;
 
     document.querySelector('.statistics-release')!.append(input, label);
   });
@@ -501,9 +522,9 @@ async function startShotFlay() {
         wrapper.querySelectorAll('li:not(.hide)').forEach((li) => {
           filteredStudio.add(li.querySelector('.studio')!.textContent);
           li.querySelector('.actress')!
-            .textContent!.split(', ')
+            .textContent.split(', ')
             .forEach((name) => filteredActress.add(name));
-          filteredRelease.add(li.querySelector('.release')!.textContent!.substring(0, 4));
+          filteredRelease.add(li.querySelector('.release')!.textContent.substring(0, 4));
         });
         console.log(filteredStudio, filteredActress, filteredRelease);
 
@@ -533,6 +554,8 @@ function startLastDate() {
 
 function startChart() {
   void FlayFetch.getFlayAll().then((flayList) => {
+    // 조건을 바꿔 다시 그릴 때 차트가 쌓이지 않게 비운다(아래 추가는 동기 실행이라 겹치지 않는다)
+    document.querySelector('#chart')!.textContent = null;
     /**
      * 통계 계산 및 차트 생성 공통 함수
      */

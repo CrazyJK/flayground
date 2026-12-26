@@ -33,7 +33,7 @@ flayPagination.addEventListener('change', async () => {
  * `flayPagination`에 opus를 설정하여 페이지를 업데이트합니다.
  * @param opusList - 전체 opus 목록
  */
-async function suggestOpusByAI(opusList: string[]) {
+function suggestOpusByAI(opusList: string[]) {
   const prompt = `다음 목록에서 하나를 선택하세요. opus 코드만 답하세요. ${opusList.join(',')}`;
 
   generate(prompt, { maxTokens: 20, temperature: 0.7 })

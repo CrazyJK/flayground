@@ -1,8 +1,5 @@
 import { showConfirm } from '@lib/components/showConfirm';
-import { Account, Institution, InstitutionType, deleteAccount, deleteInstitution, fetchAllAccounts, fetchInstitutions, fmtKrw, updateAccountAmount } from '../domain/financial-note';
-
-const INST_ICON: Record<InstitutionType, string> = { bank: '🏦', insurance: '🛡', stock: '📈' };
-const INST_LABEL: Record<InstitutionType, string> = { bank: '은행', insurance: '보험', stock: '증권' };
+import { Account, INST_ICON, INST_LABEL, Institution, deleteAccount, deleteInstitution, fetchAllAccounts, fetchInstitutions, fmtKrw, groupAccountsByInstitution, updateAccountAmount } from '../domain/financial-note';
 
 /**
  * 금융기관 목록 + 계좌 목록 커스텀 엘리먼트.
@@ -40,7 +37,7 @@ export class FnInstitutionList extends HTMLElement {
    * @returns {void}
    */
   private render(): void {
-    const grouped = this.#groupAccountsByInstitution();
+    const grouped = groupAccountsByInstitution(this.#institutions, this.#accounts);
 
     const totalAsset = this.#accounts.reduce((sum, account) => sum + account.amount, 0);
 
@@ -82,21 +79,6 @@ export class FnInstitutionList extends HTMLElement {
       <div class="fn-institutions">${instHtml}</div>`;
 
     this.#bindEvents();
-  }
-
-  /**
-   * 기관별 계좌 그룹 맵을 생성한다.
-   * @returns {Map<number, Account[]>} 기관 ID 기준 계좌 목록
-   */
-  #groupAccountsByInstitution(): Map<number, Account[]> {
-    const grouped = new Map<number, Account[]>();
-    for (const inst of this.#institutions) {
-      grouped.set(
-        inst.id,
-        this.#accounts.filter((account) => account.institutionId === inst.id)
-      );
-    }
-    return grouped;
   }
 
   /**

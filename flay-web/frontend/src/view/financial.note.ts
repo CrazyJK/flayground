@@ -60,7 +60,9 @@ document.addEventListener('DOMContentLoaded', () => {
     dialog.addEventListener('close', () => dialog.remove());
 
     // 폼에서 데이터 변경 시 테이블 새로고침
-    dialog.querySelector<FnInstitutionForm>('fn-institution-form')?.addEventListener('fn:data-changed', () => {
+    dialog.querySelector<FnInstitutionForm>('fn-institution-form')?.addEventListener('fn:data-changed', (e) => {
+      // 여기서 차트까지 갱신하므로 document 리스너로는 전달하지 않는다
+      e.stopPropagation();
       table?.refresh();
       void snapChart?.load();
     });

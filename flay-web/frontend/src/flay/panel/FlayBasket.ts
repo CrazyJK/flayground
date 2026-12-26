@@ -1,5 +1,6 @@
 import GroundFlay from '@base/GroundFlay';
 import RandomUtils from '@lib/common/RandomUtils';
+import StringUtils from '@lib/common/StringUtils';
 import GridControl from '@lib/components/GridControl';
 import { showConfirm } from '@lib/components/showConfirm';
 import FlayFetch, { Flay } from '@lib/services/FlayFetch';
@@ -22,6 +23,8 @@ export class FlayBasket extends GroundFlay {
   pickUpRandomFlayEl: HTMLElement;
   toggleActressNameEl: HTMLElement;
   emptyAllEl: HTMLElement;
+  /** 리스너 해제용 */
+  #abort: AbortController | null = null;
 
   constructor() {
     super();
@@ -53,36 +56,51 @@ export class FlayBasket extends GroundFlay {
   }
 
   connectedCallback() {
+    const { signal } = (this.#abort = new AbortController());
+
     // localStorage 변경 감지
-    window.addEventListener('storage', async (e) => {
-      if (e.key !== BASKET_KEY) return;
-      await this.render();
-    });
+    window.addEventListener(
+      'storage',
+      async (e) => {
+        if (e.key !== BASKET_KEY) return;
+        await this.render();
+      },
+      { signal }
+    );
 
     // 바스켓 아이템 추가 이벤트 리스너
-    document.addEventListener(FlayBasket.EVENT_BASKET_ADD, () => this.render());
+    document.addEventListener(FlayBasket.EVENT_BASKET_ADD, () => this.render(), { signal });
 
     // 배우 필터링 이벤트
-    this.actressListEl.addEventListener('change', this.#handleActressFilter.bind(this));
+    this.actressListEl.addEventListener('change', this.#handleActressFilter.bind(this), { signal });
 
     // 랜덤 플레이 이벤트
-    this.pickUpRandomFlayEl.addEventListener('click', this.#pickRandomFlay.bind(this));
+    this.pickUpRandomFlayEl.addEventListener('click', this.#pickRandomFlay.bind(this), { signal });
 
     // 배우 목록 토글 이벤트
-    this.toggleActressNameEl.addEventListener('click', () => this.actressListEl.classList.toggle('hide'));
+    this.toggleActressNameEl.addEventListener('click', () => this.actressListEl.classList.toggle('hide'), { signal });
 
     // 모두 비우기 이벤트
-    this.emptyAllEl.addEventListener('click', async () => {
-      if (await showConfirm('A U Sure?')) {
-        FlayBasket.clear();
-        await this.render();
-      }
-    });
+    this.emptyAllEl.addEventListener(
+      'click',
+      async () => {
+        if (await showConfirm('A U Sure?')) {
+          FlayBasket.clear();
+          await this.render();
+        }
+      },
+      { signal }
+    );
 
     // 초기 렌더링
     this.render().catch((error) => {
       console.error('Error during initial render:', error);
     });
+  }
+
+  /** 리스너를 해제합니다. */
+  disconnectedCallback() {
+    this.#abort?.abort();
   }
 
   #handleActressFilter() {
@@ -116,6 +134,7 @@ export class FlayBasket extends GroundFlay {
       // 바스켓이 비어있으면 리스트 비우기
       if (basket.size === 0) {
         this.flayListEl.textContent = null;
+        this.actressListEl.textContent = null;
         this.updateCounters();
         return;
       }
@@ -206,9 +225,10 @@ export class FlayBasket extends GroundFlay {
     actressMap.forEach((obj: { size: number }, name: string) => {
       const key = name.replace(/ /g, '');
       const span = document.createElement('span');
+      const [safeKey, safeName] = [StringUtils.escapeHtml(key), StringUtils.escapeHtml(name)];
       span.innerHTML = `
-        <input type="checkbox" id="${key}" value="${name}">
-        <label class="border" for="${key}">${name} <small style="font-size: calc(var(--size-small) + ${obj.size}px)">${obj.size}</small></label>
+        <input type="checkbox" id="${safeKey}" value="${safeName}">
+        <label class="border" for="${safeKey}">${safeName} <small style="font-size: calc(var(--size-small) + ${obj.size}px)">${obj.size}</small></label>
       `;
       this.actressListEl.appendChild(span);
     });

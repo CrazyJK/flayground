@@ -30,6 +30,7 @@ export class ImageFall extends GroundImage {
   // 이벤트 리스너와 리소스 정리를 위한 변수들
   private keyupHandler: ((e: KeyboardEvent) => void) | null = null;
   private removeResizeListener: (() => void) | null = null;
+  private abortController: AbortController | null = null; // 분리된 뒤의 비동기 작업 중단용
   private imageUrls: Set<string> = new Set(); // 생성된 이미지 URL들을 추적
 
   constructor(opts: Partial<ImageFallOptions> = DEFAULT_OPTS) {
@@ -41,6 +42,9 @@ export class ImageFall extends GroundImage {
   }
 
   connectedCallback(): void {
+    this.abortController = new AbortController();
+    const { signal } = this.abortController;
+
     this.removeResizeListener = addResizeListener(() => this.#resizeDiv(), true);
 
     this.keyupHandler = (e: KeyboardEvent) => {
@@ -58,13 +62,17 @@ export class ImageFall extends GroundImage {
     };
     window.addEventListener('keyup', this.keyupHandler);
 
-    void FlayFetch.getImageSize()
-      .then((size: number) => (this.imageLength = size))
-      .then(() => this.#resizeDiv())
-      .then(() => this.#render());
+    void FlayFetch.getImageSize().then((size: number) => {
+      if (signal.aborted) return; // 분리된 뒤에는 interval 을 만들지 않음
+      this.imageLength = size;
+      this.#resizeDiv();
+      this.#render();
+    });
   }
 
   disconnectedCallback(): void {
+    this.abortController?.abort();
+
     // 타이머 정리
     if (this.timer !== -1) {
       clearInterval(this.timer);
@@ -97,7 +105,6 @@ export class ImageFall extends GroundImage {
     });
 
     // 상태 초기화
-    this.continue = false;
     this.imageLength = -1;
     this.imageIndexArray = [];
     this.imageIndex = -1;

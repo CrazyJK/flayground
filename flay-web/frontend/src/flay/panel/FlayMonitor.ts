@@ -26,7 +26,7 @@ interface ScreenDetailed extends Screen {
 /** Window Management API 타입 선언 */
 interface ScreenDetails extends EventTarget {
   screens: ScreenDetailed[];
-  addEventListener(type: 'screenschange', listener: () => void): void;
+  addEventListener(type: 'screenschange', listener: () => void, options?: AddEventListenerOptions): void;
 }
 
 declare global {
@@ -60,6 +60,8 @@ interface FlayPosition {
 export default class FlayMonitor extends GroundFlay {
   /** 현재 모니터 목록 */
   #monitors: MonitorInfo[] = FallbackMonitors;
+  /** 리스너 해제용 */
+  #abort: AbortController | null = null;
 
   /** 전체 화면 영역의 왼쪽 좌표 */
   get left() {
@@ -92,6 +94,8 @@ export default class FlayMonitor extends GroundFlay {
   }
 
   connectedCallback() {
+    const { signal } = (this.#abort = new AbortController());
+
     // Permissions API로 현재 권한 상태 확인
     // - granted: 이미 허용 → 바로 실시간 모니터 조회
     // - prompt: 미허용 → 클릭 시 권한 요청 (Transient activation 필요)
@@ -101,7 +105,7 @@ export default class FlayMonitor extends GroundFlay {
         .query({ name: 'window-management' as PermissionName })
         .then((status) => {
           if (status.state === 'granted') {
-            this.#initScreenDetails();
+            this.#initScreenDetails(signal);
           } else if (status.state === 'prompt') {
             // 클릭 이벤트로 권한 요청 유도
             this.title = '클릭하여 실시간 모니터 정보 권한 요청';
@@ -111,9 +115,9 @@ export default class FlayMonitor extends GroundFlay {
               () => {
                 this.title = '';
                 this.style.cursor = '';
-                this.#initScreenDetails();
+                this.#initScreenDetails(signal);
               },
-              { once: true }
+              { once: true, signal }
             );
             this.#applyMonitors(this.#monitors);
           } else {
@@ -123,7 +127,7 @@ export default class FlayMonitor extends GroundFlay {
         })
         .catch(() => {
           // Permissions API 미지원 시 클릭으로 시도
-          this.addEventListener('click', () => this.#initScreenDetails(), { once: true });
+          this.addEventListener('click', () => this.#initScreenDetails(signal), { once: true, signal });
           this.#applyMonitors(this.#monitors);
         });
     } else {
@@ -132,23 +136,40 @@ export default class FlayMonitor extends GroundFlay {
     }
 
     /** 스토리지를 통해서 창들의 위치를 그린다 */
-    window.addEventListener('storage', (e: StorageEvent) => {
-      if (e.key !== STORAGE_KEY) return;
-      this.#renderPosition(JSON.parse(e.newValue!));
-    });
+    window.addEventListener(
+      'storage',
+      (e: StorageEvent) => {
+        if (e.key !== STORAGE_KEY) return;
+        // 키가 삭제되면 newValue 가 null
+        this.#renderPosition(JSON.parse(e.newValue ?? '{}'));
+      },
+      { signal }
+    );
   }
 
-  /** getScreenDetails를 호출하고 screenschange 이벤트를 등록합니다. */
-  #initScreenDetails() {
+  /** 리스너를 해제합니다. */
+  disconnectedCallback() {
+    this.#abort?.abort();
+  }
+
+  /**
+   * getScreenDetails를 호출하고 screenschange 이벤트를 등록합니다.
+   * @param signal 리스너 해제용 신호
+   */
+  #initScreenDetails(signal: AbortSignal): void {
     window.getScreenDetails!()
       .then((screenDetails) => {
         const monitors = screenDetails.screens.map((s) => ({ left: s.left, top: s.top, right: s.left + s.width - 1, bottom: s.top + s.height - 1, width: s.width, height: s.height })).sort((a, b) => a.left - b.left);
         this.#applyMonitors(monitors);
 
-        screenDetails.addEventListener('screenschange', () => {
-          const updated = screenDetails.screens.map((s) => ({ left: s.left, top: s.top, right: s.left + s.width - 1, bottom: s.top + s.height - 1, width: s.width, height: s.height })).sort((a, b) => a.left - b.left);
-          this.#applyMonitors(updated);
-        });
+        screenDetails.addEventListener(
+          'screenschange',
+          () => {
+            const updated = screenDetails.screens.map((s) => ({ left: s.left, top: s.top, right: s.left + s.width - 1, bottom: s.top + s.height - 1, width: s.width, height: s.height })).sort((a, b) => a.left - b.left);
+            this.#applyMonitors(updated);
+          },
+          { signal }
+        );
       })
       .catch((error) => console.warn('getScreenDetails 실패:', error));
   }

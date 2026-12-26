@@ -1,4 +1,5 @@
 import ApiClient from '@lib/services/ApiClient';
+import StringUtils from '@lib/common/StringUtils';
 import FlayFetch, { type Flay } from '@lib/services/FlayFetch';
 import { popupActress, popupFlay, popupStudio, popupTag } from '@lib/services/FlaySearch';
 import { packEnclose, packSiblings } from 'd3-hierarchy';
@@ -117,7 +118,8 @@ async function start() {
 
     // 패킹 결과의 바운딩 원 → 뷰포트에 맞게 스케일링
     const enclosing = packEnclose(circles as any);
-    const scale = (Math.min(w, h) / (enclosing.r * 2)) * 0.92;
+    // 검색 결과가 0건이면 packEnclose 가 undefined 를 돌려준다
+    const scale = (Math.min(w, h) / ((enclosing?.r ?? 1) * 2)) * 0.92;
     const cx = w / 2;
     const cy = h / 2;
 
@@ -150,21 +152,21 @@ async function start() {
               `<div style="position:relative;width:${tw}px;height:${th}px;overflow:hidden">` +
               `<img src="${coverUrl}" style="display:block;width:100%;height:100%;object-fit:cover" />` +
               `<div style="position:absolute;bottom:0;left:0;right:0;padding:24px 8px 8px;background:linear-gradient(transparent,rgba(0,0,0,0.85));color:#fff;line-height:1.4;word-break:break-all;overflow-wrap:break-word">` +
-              `<div style="font-weight:bold;font-size:14px">${f.opus} ${f.title}</div>` +
-              `<div style="font-size:12px;opacity:0.85;margin-top:2px">${f.studio} · ${f.actressList.join(', ')} · ${f.release}</div>` +
+              `<div style="font-weight:bold;font-size:14px">${StringUtils.escapeHtml(`${f.opus} ${f.title}`)}</div>` +
+              `<div style="font-size:12px;opacity:0.85;margin-top:2px">${StringUtils.escapeHtml(`${f.studio} · ${f.actressList.join(', ')} · ${f.release}`)}</div>` +
               `</div></div>`
             );
           }
           // 나머지 탭: 집계 목록
           const flays: Flay[] = params.data?.flays ?? [];
-          const cell = (f: Flay) => `<td style="padding-right:1em;font-family:monospace;white-space:nowrap">${f.opus}&nbsp;${f.title.length > 10 ? f.title.slice(0, 10) + '…' : f.title}</td>`;
+          const cell = (f: Flay) => `<td style="padding-right:1em;font-family:monospace;white-space:nowrap">${StringUtils.escapeHtml(f.opus)}&nbsp;${StringUtils.escapeHtml(f.title.length > 10 ? f.title.slice(0, 10) + '…' : f.title)}</td>`;
           const rows: string[] = [];
           for (let i = 0; i < Math.min(flays.length, 20); i += 2) {
             const right = flays[i + 1] ? cell(flays[i + 1]!) : '<td></td>';
             rows.push(`<tr>${cell(flays[i]!)}${right}</tr>`);
           }
           const more = flays.length > 20 ? `<tr><td colspan="2"><i>...외 ${flays.length - 20}개</i></td></tr>` : '';
-          return `<div style="padding:8px"><b>${params.data?.name}: ${params.data?.value}</b><table style="border-collapse:collapse;margin-top:4px">${rows.join('')}${more}</table></div>`;
+          return `<div style="padding:8px"><b>${StringUtils.escapeHtml(String(params.data?.name))}: ${params.data?.value}</b><table style="border-collapse:collapse;margin-top:4px">${rows.join('')}${more}</table></div>`;
         },
         backgroundColor: tooltipBg,
         borderColor: tooltipBorder,

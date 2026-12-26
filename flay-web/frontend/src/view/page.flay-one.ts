@@ -6,7 +6,7 @@ import './inc/Page';
 import './page.flay-one.scss';
 
 class Page {
-  opusList!: string[];
+  opusList: string[] = [];
   opusIndexes!: number[];
 
   start() {
@@ -29,6 +29,8 @@ class Page {
    * @param flayArticle
    */
   async #show(flayArticle: FlayArticle) {
+    if (this.opusList.length === 0) return; // 조건 조회 전이거나 결과가 없다
+
     await document.startViewTransition(async () => {
       const opus = this.#getRandomOpus();
       const flay = await FlayFetch.getFlay(opus!);

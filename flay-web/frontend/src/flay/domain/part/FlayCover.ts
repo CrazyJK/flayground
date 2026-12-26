@@ -45,9 +45,14 @@ export default class FlayCover extends FlayPartElement {
 
     this.classList.remove('visible');
 
-    this.#coverImage.onload = () => this.#handlerOnloadCover();
-    FlayFetch.getCoverURL(this.flay.opus)
-      .then((objectURL) => (this.#coverImage.src = objectURL))
+    const { opus } = flay;
+    this.#coverImage.onload = null; // 이전 커버의 로드가 뒤늦게 끝나도 반응하지 않는다
+    FlayFetch.getCoverURL(opus)
+      .then((objectURL) => {
+        if (this.flay.opus !== opus) return; // 그 사이 다른 flay 로 바뀜
+        this.#coverImage.onload = () => this.#handlerOnloadCover();
+        this.#coverImage.src = objectURL;
+      })
       .catch((error: unknown) => {
         console.error('Error fetching cover URL:', error);
       });
@@ -58,12 +63,14 @@ export default class FlayCover extends FlayPartElement {
     if (this.inCard) return;
 
     // 대표색상 추출
-    const KEY_DOMINATED_COLOR = `dominatedColor_${this.flay.opus}`;
+    const { opus } = this.flay;
+    const KEY_DOMINATED_COLOR = `dominatedColor_${opus}`;
     const savedDominatedColors = FlayStorage.session.getObject(KEY_DOMINATED_COLOR, null) as ColorFrequency[] | null;
     if (savedDominatedColors === null) {
       getDominatedColors(this.#coverImage, { scale: 0.2, offset: 16, limit: colorLabelLength })
         .then((dominatedColors) => {
           FlayStorage.session.set(KEY_DOMINATED_COLOR, JSON.stringify(dominatedColors));
+          if (this.flay.opus !== opus) return;
           this.#applyDominatedColor(dominatedColors);
         })
         .catch((error: unknown) => {

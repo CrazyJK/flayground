@@ -32,15 +32,19 @@ export class FlayMarkerFloat extends GroundFlay {
   }
 
   #updateMarker(): void {
-    void this.#getRandomInfo().then(({ randomFlay, randomRem, randomX, randomY }) => {
-      this.style.setProperty('--marker-size', `${randomRem}rem`);
-      this.style.setProperty('--marker-x', `${randomX}%`);
-      this.style.setProperty('--marker-y', `${randomY}%`);
+    this.#getRandomInfo()
+      .then(({ randomFlay, randomRem, randomX, randomY }) => {
+        this.style.setProperty('--marker-size', `${randomRem}rem`);
+        this.style.setProperty('--marker-x', `${randomX}%`);
+        this.style.setProperty('--marker-y', `${randomY}%`);
 
-      this.#flayMarker.set(randomFlay, { tooltip: true, shape: FlayMarker.SHAPE.SQUARE, cover: true });
+        this.#flayMarker.set(randomFlay, { tooltip: true, shape: FlayMarker.SHAPE.SQUARE, cover: true });
 
-      this.dispatchEvent(new CustomEvent('changeFlay', { detail: { randomFlay, randomRem, randomX, randomY }, composed: true }));
-    });
+        this.dispatchEvent(new CustomEvent('changeFlay', { detail: { randomFlay, randomRem, randomX, randomY }, composed: true }));
+      })
+      .catch((error: unknown) => {
+        console.error('Failed to update marker:', error);
+      });
   }
 
   async #getRandomInfo(): Promise<{ randomFlay: Flay; randomRem: number; randomX: number; randomY: number }> {

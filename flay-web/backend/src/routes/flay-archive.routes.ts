@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as archiveService from '../services/flay-archive.service';
+import { parseFieldQuery } from '../services/flay-search';
 
 const router = Router();
 
@@ -31,19 +32,9 @@ router.get('/archives', (req, res) => {
   }
 
   // 필드별 검색: ?field=actress&value=xxx 또는 ?key=actress&value=xxx 또는 ?actress=xxx 형식 지원
-  const reservedKeys = new Set(['fields', 'search']);
-
-  const fieldParam = (req.query.field || req.query.key) as string | undefined;
-  const valueParam = req.query.value as string | undefined;
-
-  if (fieldParam && valueParam) {
-    return res.json(archiveService.findByField(fieldParam, valueParam));
-  }
-
-  const fieldEntry = Object.entries(req.query).find(([k]) => !reservedKeys.has(k) && k !== 'field' && k !== 'key' && k !== 'value');
-  if (fieldEntry) {
-    const [key, value] = fieldEntry;
-    return res.json(archiveService.findByField(key, value as string));
+  const fieldQuery = parseFieldQuery(req.query, ['fields', 'search']);
+  if (fieldQuery) {
+    return res.json(archiveService.findByField(fieldQuery.field, fieldQuery.value));
   }
 
   res.json(archiveService.list());

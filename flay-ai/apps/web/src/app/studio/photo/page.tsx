@@ -139,6 +139,7 @@ function wholeCutout(url: string, [w, h]: [number, number]): Cutout {
 
 /** 확대 영역의 보기 상태 — s 는 배율, x·y 는 내용이 옮겨진 거리(px). */
 type View = { s: number; x: number; y: number };
+const NO_VIEW: View = { s: 1, x: 0, y: 0 };
 
 const ZOOM_MAX = 8;
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -180,22 +181,28 @@ function cropRect([x, y, w, h]: Cutout["box"], crop: Crop) {
  * 확대한 채로도 안의 사진을 누를 수 있다(끌고 난 뒤의 클릭은 막는다).
  * 오른쪽 버튼으로 끌어도 옮겨진다 — 왼쪽 끌기를 안쪽 요소가 쓰는 동안(leftPan=false)의 이동 수단.
  * 안쪽 요소는 CSS 변수 `--zoom`(현재 배율)으로 자기 크기를 배율과 무관하게 유지할 수 있다.
+ * 배율과 위치는 화면이 들고 있어, 같은 값을 받는 영역끼리(원본·결과) 함께 확대되고 함께 옮겨진다.
  * @param className 바깥 틀(넘치는 부분을 가리는 쪽)의 클래스
  * @param innerClassName 확대되는 안쪽 틀의 클래스
+ * @param view 지금의 배율과 위치
+ * @param setView 배율과 위치를 바꾸는 함수
  * @param leftPan 왼쪽 버튼 끌기로 옮길지(기본 true)
  */
 function ZoomPane({
   className,
   innerClassName,
+  view,
+  setView,
   leftPan = true,
   children,
 }: {
   className: string;
   innerClassName: string;
+  view: View;
+  setView: React.Dispatch<React.SetStateAction<View>>;
   leftPan?: boolean;
   children: React.ReactNode;
 }) {
-  const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 });
   const outerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ px: number; py: number } | null>(null);
   const movedRef = useRef(false); // 이번 누름이 끌기였는지 — 끌기 뒤의 클릭을 막는 데 쓴다
@@ -213,7 +220,7 @@ function ZoomPane({
       const s = clamp(view.s * (e.deltaY < 0 ? 1.25 : 0.8), 1, ZOOM_MAX);
       setView(
         s === 1
-          ? { s: 1, x: 0, y: 0 }
+          ? NO_VIEW
           : {
               s,
               // 커서 아래의 내용이 제자리에 있도록 옮기되, 틀 밖으로 빈 곳이 드러나지 않게 한다
@@ -224,7 +231,7 @@ function ZoomPane({
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [view]);
+  }, [view, setView]);
 
   return (
     <div
@@ -336,6 +343,7 @@ export default function PhotoPage() {
   const [hover, setHover] = useState<[number, number] | null>(null); // 붓 위치(0~1 정규화)
   const [natural, setNatural] = useState<[number, number] | null>(null); // 사진 크기 [w, h]
   const [crop, setCrop] = useState<Crop>(NO_CROP); // 결과 자르기 테두리
+  const [view, setView] = useState<View>(NO_VIEW); // 원본·결과가 함께 쓰는 확대 배율과 위치
   const [corners, setCorners] = useState(false); // 흰 모서리 채우기
   const [bright, setBright] = useState<Bright>(0); // 밝게
   const [enhance, setEnhance] = useState<Enhance>(0); // 화질 개선
@@ -380,10 +388,9 @@ export default function PhotoPage() {
     setStrokes([]);
     setLive(null);
     setCrop(NO_CROP);
+    setView(NO_VIEW);
     setCorners(false);
-    setBright(0);
-    setEnhance(0);
-    setFace("");
+    // 화질 개선 설정(밝게·선명하게·얼굴 복원)은 그대로 둔다 — 새 사진이 뜨면 그 설정으로 바로 개선한다
     setTool("click");
     setBusy(null);
     setFile(f);
@@ -407,9 +414,10 @@ export default function PhotoPage() {
    * 누른 곳도 더하는 칠도 없으면 사진 전체가 결과다(서버에 뽑아 달라고 하지 않는다).
    * 뽑기에 실패하면 이전 선택으로, 개선에 실패하면 이전 설정으로 되돌린다.
    * @param change 바꿀 값 — 생략한 것은 현재 값 그대로
+   * @param size 사진 크기 — 사진이 막 떠서 natural 이 아직 반영되기 전에 부를 때만 넘긴다
    */
-  async function select(change: Partial<Job> = {}) {
-    if (!file || !imgUrl || !natural) return;
+  async function select(change: Partial<Job> = {}, size = natural) {
+    if (!file || !imgUrl || !size) return;
     const prev = { points, strokes, corners, bright, enhance, face };
     const next: Job = { ...prev, step: margin, ...change };
     // 누른 곳도 더하는 칠도 없으면 사진 전체 — 남은 빼는 칠은 함께 비운다
@@ -452,7 +460,7 @@ export default function PhotoPage() {
     try {
       if (!reuse) {
         keptRef.current.clear();
-        let base = wholeCutout(imgUrl, natural);
+        let base = wholeCutout(imgUrl, size);
         if (!whole) {
           setBusy("cut");
           base = await request(false, 0, 0, "");
@@ -755,6 +763,8 @@ export default function PhotoPage() {
                   key={imgUrl}
                   className="rounded-[18px] bg-muted landscape:xl:col-start-2 landscape:xl:row-start-1 landscape:xl:row-span-2"
                   innerClassName="flex justify-center p-4"
+                  view={view}
+                  setView={setView}
                   leftPan={tool === "click"}
                 >
                   {/* 결과와 같은 여백·높이 한도 — 사진 전체일 때 두 사진이 같은 크기로 보인다.
@@ -784,6 +794,8 @@ export default function PhotoPage() {
                         ];
                         setNatural(size);
                         setCut(wholeCutout(imgUrl, size));
+                        // 켜 둔 화질 개선이 있으면 새 사진에도 바로 돌린다
+                        if (bright > 0 || enhance > 0 || face) select({}, size);
                       }}
                       draggable={false}
                       className={`block w-full h-auto cursor-crosshair transition-opacity ${
@@ -887,6 +899,8 @@ export default function PhotoPage() {
                         key={imgUrl}
                         className="h-full rounded-[18px] bg-muted"
                         innerClassName="flex justify-center p-4"
+                        view={view}
+                        setView={setView}
                       >
                         <div
                           ref={cropRef}

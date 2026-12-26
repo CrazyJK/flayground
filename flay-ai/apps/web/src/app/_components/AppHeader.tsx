@@ -43,7 +43,7 @@ export type NavKey = (typeof NAV)[number]["key"] | (typeof PRIVATE_NAV)[number][
 /**
  * 모든 페이지 공통 상단 헤더.
  * 검색 화면과 동일하게 상단 중앙에 900px 고정폭으로 고정(shrink-0).
- * actions: 제목과 네비게이션 사이에 들어가는 페이지별 추가 버튼(예: 관리자 새로고침).
+ * actions: 제목과 네비게이션 사이에 들어가는 페이지별 추가 버튼(예: 일기의 태그 버튼).
  */
 export default function AppHeader({
   active,
@@ -56,7 +56,7 @@ export default function AppHeader({
     <header className="shrink-0 mx-auto w-full max-w-[900px] px-4 py-4 border-b border-border flex items-baseline gap-2 font-sans">
       <h1 className="text-lg font-semibold">flayAI</h1>
       {actions}
-      <nav className="ml-auto flex items-center gap-3 text-xs">
+      <nav className="ml-auto flex items-center gap-2 text-xs">
         {NAV.map((n) => (
           <Link
             key={n.key}

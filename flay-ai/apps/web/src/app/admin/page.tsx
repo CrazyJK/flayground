@@ -1403,15 +1403,13 @@ type AdminEvent =
 export default function AdminPage() {
   const [data, setData] = useState<Dashboard | null>(null);
   const [monitor, setMonitor] = useState<MonitorData | null>(null);
-  // SSE services 이벤트의 인덱서·작업 상태 — dashboard(수동 로드)와 독립으로 갱신
+  // SSE services 이벤트의 인덱서·작업 상태 — dashboard(진입 시 로드)와 독립으로 갱신
   const [svc, setSvc] = useState<{ indexer?: IndexerData; jobs?: Record<string, JobInfo> }>({});
   const [history, setHistory] = useState<MetricHistory>({ cpu: [], ram: [], gpu: [], vram: [] });
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const r = await fetch(`${API_BASE}/api/admin/dashboard`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -1421,12 +1419,10 @@ export default function AdminPage() {
       setError(null);
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setLoading(false);
     }
   }, []);
 
-  // 진입 시 자동으로 한 번 로드 (새로고침 버튼을 누르지 않아도 데이터 표시)
+  // 진입 시 한 번 로드 — 그 뒤의 갱신은 SSE 가 맡는다
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
@@ -1470,7 +1466,7 @@ export default function AdminPage() {
   const pauseJob = (job: string) => postJob(job, "/pause");
   const resumeJob = (job: string) => postJob(job, "/resume");
 
-  // 인덱서·작업 상태 — SSE(services)가 최신, 없으면 dashboard(수동 로드) 값으로 표시.
+  // 인덱서·작업 상태 — SSE(services)가 최신, 없으면 dashboard(진입 시 로드) 값으로 표시.
   // SSE 가 dashboard 선행 로드에 의존하지 않도록 독립 state(svc)를 우선한다.
   const indexerData = svc.indexer ?? data?.indexer;
   const jobsData = svc.jobs ?? data?.jobs ?? {};
@@ -1478,19 +1474,7 @@ export default function AdminPage() {
   return (
     <main className="flex-1 flex flex-col w-full min-h-0">
       {/* 상단 고정 헤더 (검색과 동일한 공용 헤더) */}
-      <AppHeader
-        active="admin"
-        actions={
-          <button
-            type="button"
-            onClick={() => void load()}
-            disabled={loading}
-            className="ml-1 px-2.5 py-1 text-xs rounded border border-border hover:bg-accent disabled:opacity-50"
-          >
-            {loading ? "로딩…" : "↻ 새로고침"}
-          </button>
-        }
-      />
+      <AppHeader active="admin" />
 
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-8">
         {error && (

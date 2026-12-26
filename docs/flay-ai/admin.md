@@ -13,7 +13,7 @@ flayAI 시스템 상태를 한눈에 확인하고 인덱서 배치 작업을 시
 
 - 페이지가 `GET /api/admin/events` 스트림 하나를 구독하면, 서버가 `monitor`(시스템 지표, 1초 격자)와 `services`(Qdrant·Ollama·GPU 모델·인덱서·작업, 평소 5초/작업중 2초/작업 제어 직후 즉시) 이벤트를 push 합니다. 브라우저 주기 폴링은 없습니다.
 - 서버 샘플러는 **구독자(탭)가 있을 때만** 동작하고, 탭이 여러 개여도 수집은 1회만 하여 팬아웃합니다. 탭이 숨겨지면(`document.hidden`) 클라이언트가 연결을 닫아 수집이 완전히 멈춥니다.
-- 무거운 SQLite 전체 집계는 `GET /api/admin/dashboard`(초기 1회 + 수동 새로고침 버튼) 전용으로 유지됩니다.
+- 무거운 SQLite 전체 집계는 `GET /api/admin/dashboard`(화면에 들어올 때 1회) 전용으로 유지됩니다.
 
 ---
 
@@ -125,7 +125,7 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 | 메서드 | 경로                           | 설명                                                |
 | ------ | ------------------------------ | --------------------------------------------------- |
 | `GET`  | `/api/admin/events`            | **SSE 스트림** — `monitor`(1초)·`services`(5초/작업중 2초) 이벤트 push. 화면 갱신의 기본 경로 |
-| `GET`  | `/api/admin/dashboard`         | 전체 시스템 현황 (Qdrant·SQLite·Ollama·GPU 모델·인덱서) — 초기·수동 전용 |
+| `GET`  | `/api/admin/dashboard`         | 전체 시스템 현황 (Qdrant·SQLite·Ollama·GPU 모델·인덱서) — 화면에 들어올 때 1회 |
 | `GET`  | `/api/admin/monitor`           | 시스템 지표만 (SSE 의 monitor 와 동일 — curl 디버깅·폴백용) |
 | `GET`  | `/api/admin/services`          | Qdrant·Ollama·GPU 모델·인덱서·작업 (SSE 의 services 와 동일 — 폴백용) |
 | `GET`  | `/api/admin/jobs`              | 실행 중·완료 작업 목록                              |

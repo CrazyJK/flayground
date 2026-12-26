@@ -51,8 +51,8 @@ export default function SectionCard({
           className={
             "ml-auto text-xs px-1.5 py-0.5 rounded font-mono " +
             (available
-              ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-              : "bg-red-500/15 text-red-400 border border-red-500/30")
+              ? "bg-success/15 text-success border border-success/30"
+              : "bg-destructive/15 text-destructive border border-destructive/30")
           }
         >
           {available ? "UP" : "DOWN"}

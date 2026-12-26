@@ -10,6 +10,8 @@ import yaml
 
 # repo root = packages/.. 의 부모
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# 워커 서브프로세스를 띄울 때 쓰는 가상환경 파이썬(PATH 의 python 은 쓰지 않는다)
+VENV_PYTHON = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
 
 
 @lru_cache(maxsize=1)

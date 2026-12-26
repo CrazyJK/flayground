@@ -14,7 +14,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from qdrant_client.http import models as qm
 
@@ -88,7 +88,7 @@ def create_session(
         (started, ended_at or started, title, weather, summary, source_key),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return cast(int, cur.lastrowid)  # INSERT 직후라 None 이 아니다
 
 
 def reset_diary(conn: sqlite3.Connection) -> None:
@@ -168,7 +168,7 @@ def add_message(
         "VALUES(?,?,?,?,?,?,?)",
         (session_id, role, content, raw_html, ts, source, 1 if indexable else 0),
     )
-    msg_id = int(cur.lastrowid)
+    msg_id = cast(int, cur.lastrowid)  # INSERT 직후라 None 이 아니다
     conn.execute(
         "UPDATE diary_sessions SET ended_at = ? WHERE id = ?",
         (ts, session_id),

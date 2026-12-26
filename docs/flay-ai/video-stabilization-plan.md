@@ -35,7 +35,7 @@
 
 ### 구현됨 ✅
 **잡/인프라** (`packages/stabilizer`, `apps/api/routers/stabilize.py`, `apps/api/main.py`)
-- 잡 모델(`job.py`, status.json 원자적 기록·재시작 복구), 서브프로세스 워커(`cli.py`), 파이프라인 디스패치
+- 잡 모델(`job.py` — 저장소는 공용 `packages/jobstore.py`, status.json 원자적 기록·재시작 복구), 서브프로세스 워커(`cli.py`, 띄우기·종료 감시는 `apps/api/routers/_jobs.py`), 파이프라인 디스패치
 - API: POST/GET `jobs`, `result`(GET+HEAD·Range), `cancel`, `DELETE` · localhost-only + 동시 1잡 + 인덱싱 상호배제 · CORS(GET/POST/DELETE)
 - **보존기간 정리**: `cleanup_old_jobs()`(retain_hours 경과 잡 삭제, 새 잡 시 + CLI `cleanup`)
 - config `stabilize:` 블록 · 단위 테스트(`tests/test_stabilizer.py`)
@@ -143,7 +143,7 @@ flayAI 는 이미 **단계마다 서브프로세스를 띄워 VRAM 을 해제**�
 모델을 언로드하는 `ollama_vram` 훅을 갖고 있다. 안정화를 같은 레포·같은 잡 모델에 두면 **이 조율을 그대로
 재사용**하고 "인덱싱 중엔 안정화 금지" 같은 상호배제도 한 곳에서 건다. 별도 서비스로 떼면 조율 불가능한 3중 경합이 된다.
 
-**재사용**: FastAPI 앱·라우터, typer CLI, 서브프로세스 잡 추적(`admin.py`), `ollama_vram.unload_all_models()`,
+**재사용**: FastAPI 앱·라우터, typer CLI, 서브프로세스 잡 추적(`apps/api/indexer_jobs.py`), `ollama_vram.unload_all_models()`,
 localhost-only + 자체 TLS, `packages/settings`(config 로더), SQLite(WAL)·`data/` 레이아웃, Next.js 웹·`docs/` 컨벤션.
 
 **격리**: 안정화는 **K:\Crazy 컬렉션과 무관**한 임시 업로드 영상을 다룬다. 인덱서/RAG/Qdrant 컬렉션·`flay.db`
@@ -186,7 +186,7 @@ packages/stabilizer/
   __init__.py
   cli.py            # typer — 각 단계가 서브커맨드 (decode/segment/flow/smooth/warp/encode), 'run' = 전체
   config.py         # config.yaml 의 stabilize 블록 파싱(기본값 포함)
-  job.py            # 잡 디렉토리 레이아웃 + status.json 원자적 읽기/쓰기 + 상태 머신
+  job.py            # 잡 스키마·상태 머신(저장·목록·정리는 공용 packages/jobstore.py)
   decode.py         # FFmpeg: in.mp4 → frames/%06d.png (+ fps·회전·해상도 probe)
   segment.py        # 인물 마스크 + ID 일관 트래킹 → masks/%06d.png, track.json(프레임별 인물 bbox)
   flow.py           # 기준별 프레임간 변환 산출 → transforms.json
@@ -283,7 +283,7 @@ RAFT·torch·numpy 는 이미 있음.
 | GET | `/api/stabilize/jobs/{id}` | 단일 잡 상태 조회 — status.json + metrics + 산출물 목록 |
 | GET | `/api/stabilize/jobs/{id}/events` | **SSE 스트림**(웹 화면의 기본 갱신 경로) — 변화 시만 `{"type":"status","job":{…}}` push, 종료 상태 후 스트림 종료. 잡 삭제 시 `{"type":"gone"}`. 공용 유틸 `apps/api/sse.py` |
 | GET | `/api/stabilize/jobs/{id}/result?variant=background\|person` | 완료 시 결과 mp4 다운로드/재생(`FileResponse`, Range 지원). 단일 모드는 variant 생략 |
-| POST | `/api/stabilize/jobs/{id}/cancel` | 현재 단계 서브프로세스 terminate(인덱서 pause 와 동일 기법) |
+| POST | `/api/stabilize/jobs/{id}/cancel` | 대기·실행 중인 잡의 워커 프로세스 트리 종료 후 `canceled`(끝난 잡은 지금 상태를 돌려줌) |
 | DELETE | `/api/stabilize/jobs/{id}` | 잡 디렉토리 삭제 |
 
 **POST 파라미터(안)**: `mode`(background|person|both), `smoothing_strength`(low|medium|high → sigma 프리셋),
@@ -292,7 +292,7 @@ RAFT·torch·numpy 는 이미 있음.
 **상태 머신**: `queued → running(stage=decode|segment|flow|smooth|warp|encode) → done | failed | canceled`.
 영상당 수 초~수 분 → **동기 HTTP 금지, 폴링**. 진행률 = (완료 단계 + 현재 단계 프레임 진행)/총. "둘 다"는 변형별 진행 합산.
 
-**잡 추적 모델**: 인덱서는 `_running_jobs`(메모리, 재시작 시 소실). 안정화 잡은 더 길고 **다운로드 산출물**이 있어
+**잡 추적 모델**: 인덱서는 `indexer_jobs.running_jobs`(메모리, 재시작 시 소실). 안정화 잡은 더 길고 **다운로드 산출물**이 있어
 **잡당 `status.json`(워커가 원자적 갱신) = 단일 진실 소스**로 두고 API 가 그걸 읽는다(재시작 후에도 폴링·결과 복구).
 선택적으로 `data/stabilize/index.json` 으로 목록 가속.
 
@@ -395,7 +395,7 @@ stabilize:
 
 - **localhost-only + 자체 TLS**: 기존 라우터와 동일 가드(`_localhost_only`). 인터넷 노출 금지.
 - **업로드 검증**: 확장자/시그니처/길이/해상도 화이트리스트, 경로 탈출 방지(job_id 는 서버 생성 UUID).
-- **상호배제**: 인덱싱 파이프라인 실행 중 안정화 거부(역도) — `admin._running_jobs` 와 교차 확인.
+- **상호배제**: 인덱싱 파이프라인 실행 중 안정화 거부(역도) — `_gpu.gpu_busy` 가 `indexer_jobs.running_jobs` 와 교차 확인.
 - **자원 정리**: `retain_hours` 경과 잡 자동 삭제(인덱서 `cleanup.py` 스타일). `frames/`·`warped/` 는 완료 즉시 삭제.
   무크롭 출력은 원본보다 커질 수 있으니 디스크 여유·정리 주기를 보수적으로.
 - **API 재시작 수동**(기존 규칙): 라우터/패키지 변경 후 8000 포트 프로세스 재기동. `--reload` 금지.

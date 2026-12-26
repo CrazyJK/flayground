@@ -1,4 +1,4 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
+import { API_BASE } from "../_components/api";
 
 /** 대화 목록 항목 — set_id 는 이 대화에 적용한 설정 세트 */
 export type SessionItem = {
@@ -40,30 +40,4 @@ export type ViewMessage = {
  */
 export function assetSrc(url: string): string {
   return url.startsWith("/") ? API_BASE + url : url;
-}
-
-/**
- * JSON API 호출. 응답이 실패면 서버 `detail`(없으면 HTTP 코드)을 담은 Error 를 던진다.
- * @param path `/api/talk/...` 경로
- * @param method HTTP 메서드(기본 GET)
- * @param body JSON 으로 보낼 본문(선택)
- * @returns 파싱된 JSON 응답
- */
-export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const r = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!r.ok) {
-    let msg = `HTTP ${r.status}`;
-    try {
-      const j = await r.json();
-      if (typeof j?.detail === "string") msg = j.detail;
-    } catch {
-      // 본문이 JSON 이 아니면 HTTP 코드만 표시
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as T;
 }

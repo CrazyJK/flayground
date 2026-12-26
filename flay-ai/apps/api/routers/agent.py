@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.deps import require_local
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
 from packages.settings import load_config, repo_path
 
@@ -59,9 +60,8 @@ class ApprovalRequest(BaseModel):
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "this agent endpoint is localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "this agent endpoint is localhost-only")
 
 
 def _cfg() -> dict[str, Any]:

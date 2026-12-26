@@ -12,7 +12,7 @@
 각 케이스는 검색 API(/api/search) SSE 호출 후 tool_result.items 를 hits 로 모은다.
 케이스의 limit/kind 는 요청에 그대로 실린다(없으면 API 기본값).
 ocr_search=true 케이스는 /api/search/poster-ocr 호출.
-face_search 케이스는 이미지 존재 여부 확인 후 /api/search/face 호출 (없으면 skip).
+face_search 케이스는 이미지 존재 여부 확인 후 /api/face/search 호출 (없으면 skip).
 
 결과는 stdout 에 표 형태로 출력하고, JSON 으로 eval/results/{ts}.json 저장.
 """
@@ -114,20 +114,21 @@ def _ocr_hits(query: str, limit: int = 10) -> list[dict]:
 
 
 def _face_hits(image_path: str, limit: int = 5) -> list[dict] | None:
+    """POST /api/face/search → 배우 순위를 [{actresses: [이름]}] 목록으로. 이미지가 없으면 None."""
     p = ROOT / image_path
     if not p.exists():
         return None
     try:
         with p.open("rb") as f:
             r = httpx.post(
-                f"{BASE}/api/search/face",
-                files={"image": (p.name, f, "image/jpeg")},
-                data={"limit": str(limit)},
+                f"{BASE}/api/face/search",
+                files={"file": (p.name, f, "image/jpeg")},
+                params={"top_k": limit},
                 timeout=60,
                 verify=False,
             )
         r.raise_for_status()
-        return r.json().get("items", [])
+        return [{"actresses": [a["name"]]} for a in r.json().get("actresses", [])]
     except Exception as e:
         log.warning("face call failed: %s", e)
         return []

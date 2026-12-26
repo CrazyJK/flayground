@@ -1,10 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { API_BASE, failure } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 const ALL_SIZES = [256, 128, 64, 48, 32, 16] as const;
 const PREVIEW = 256; // 미리보기 캔버스 한 변(px)
@@ -216,7 +215,7 @@ export default function IcoPage() {
       fd.append("offy", String(offy));
       fd.append("sizes", sizes.join(","));
       const r = await fetch(`${API_BASE}/api/ico/convert`, { method: "POST", body: fd });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await failure(r);
       const blob = await r.blob();
       const base = file.name.replace(/\.[^.]+$/, "") || "icon";
       const url = URL.createObjectURL(blob);

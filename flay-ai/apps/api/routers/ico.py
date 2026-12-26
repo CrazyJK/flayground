@@ -16,6 +16,7 @@ import logging
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
+from apps.api.deps import require_local
 from packages.icogen.core import MAX_BYTES, IcoError, convert_to_ico
 
 router = APIRouter(prefix="/api/ico", tags=["ico"])
@@ -23,9 +24,8 @@ log = logging.getLogger(__name__)
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "ico endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "ico endpoints are localhost-only")
 
 
 def _parse_sizes(raw: str | None) -> list[int] | None:

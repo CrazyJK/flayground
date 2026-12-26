@@ -105,6 +105,12 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 
+[tool.mypy]
+python_version = "3.11"
+explicit_package_bases = true
+ignore_missing_imports = true
+follow_imports = "silent"
+
 [tool.black]
 line-length = 100
 target-version = ["py311"]

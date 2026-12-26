@@ -3,14 +3,16 @@
 AI_PLAN.md §8.1, §9.1.
 - 127.0.0.1 only (binding 검증)
 - CORS 화이트리스트
-- 엔드포인트:
-    POST /api/search             (SSE 스트리밍)
-    POST /api/search/videos      (필터 + 검색)
-    POST /api/translate          (단일 텍스트)
+- 이 파일의 엔드포인트(나머지는 routers/ 의 각 라우터):
+    POST /api/search                  (SSE 스트리밍)
+    POST /api/search/videos           (필터 + 검색)
+    POST /api/translate               (단일 텍스트)
     GET  /api/videos/{opus}
     GET  /api/actresses/{name}
-    GET  /static/posters/{opus}  (포스터 파일 서빙)
-    GET  /api/admin/stats        (운영 요약)
+    GET  /api/similar/{opus}          (비슷한 영상)
+    GET  /api/admin/stats             (운영 요약)
+    GET  /static/posters/{opus}       (포스터 파일 서빙)
+    GET  /static/diary-assets/{name}  (일기 첨부 파일 서빙)
     GET  /healthz
 """
 
@@ -24,6 +26,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -31,7 +34,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.deps import LOCAL_HOSTS, require_local
 from apps.api.routers._gpu import keep_only
+from apps.api.sse import SSE_HEADERS, sse_frame
 from packages.indexer.db import connect
 from packages.indexer.translate import translate_text
 from packages.rag.router import route_search
@@ -114,7 +119,7 @@ async def _lifespan(app: FastAPI):
     cfg = load_config()
     host = cfg["server"]["host"]
     # hosts 파일로 127.0.0.1에 매핑된 로컬 도메인도 허용
-    if host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
+    if host not in LOCAL_HOSTS:
         log.error("FastAPI must bind to localhost only. config.server.host=%s", host)
         sys.exit(1)
     # 일기 서브시스템 스키마/컬렉션 준비(멱등)
@@ -224,21 +229,17 @@ def create_app() -> FastAPI:
                     elif ev.get("type") == "tool_result" and calls:
                         res = ev.get("result")
                         calls[-1]["n"] = len(res) if isinstance(res, list) else None
-                    line = "data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n"
-                    yield line.encode("utf-8")
+                    yield sse_frame(ev)
             except Exception as e:
                 log.exception("search error: %s", e)
-                yield (
-                    "data: "
-                    + json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False)
-                    + "\n\n"
-                ).encode("utf-8")
+                yield sse_frame({"type": "error", "message": str(e)})
             finally:
-                _log_query(req.query, calls, int((time.monotonic() - t0) * 1000))
+                # DB 잠금을 기다릴 수 있어 스레드로 넘긴다. 연결이 끊겨 취소된 때에도 남도록 기다리지 않는다
+                asyncio.get_running_loop().run_in_executor(
+                    None, _log_query, req.query, calls, int((time.monotonic() - t0) * 1000)
+                )
 
-        return StreamingResponse(
-            sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
-        )
+        return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
 
     # ---- search/videos ----
     @app.post("/api/search/videos")
@@ -251,7 +252,7 @@ def create_app() -> FastAPI:
                 actress=req.actress,
                 tag=req.tag,
                 studio=req.studio,
-                kind=req.kind,
+                kind=cast(Any, req.kind),  # 다른 값도 거절하지 않는다(맞는 것이 없어 0건)
                 playable=req.playable,
                 min_rank=req.min_rank,
                 limit=req.limit,
@@ -293,10 +294,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/admin/stats")
     def admin_stats(request: Request):
-        # localhost-only
-        client_host = request.client.host if request.client else ""
-        if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-            raise HTTPException(403, "admin endpoints are localhost-only")
+        require_local(request, "admin endpoints are localhost-only")
         return stats()
 
     # ---- 포스터 파일 서빙 ----

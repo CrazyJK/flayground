@@ -24,18 +24,19 @@ import asyncio
 import json
 import logging
 import shutil
-import subprocess
 import time
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from apps.api.routers._gpu import gpu_busy, kill_tree
+from apps.api.deps import require_local
+from apps.api.routers._gpu import gpu_busy
+from apps.api.routers._jobs import Workers, quick_duration
 from apps.api.sse import SSE_HEADERS, poll_stream
 from packages.enhancer import job as EJ
+from packages.enhancer.config import enhance_config
 from packages.enhancer.plan import INTERP_MODES, SPEEDS, UPSCALE_MODES
-from packages.settings import REPO_ROOT
 from packages.showcase import job as J
 from packages.showcase.config import showcase_config
 from packages.showcase.pipeline import STABILIZE_MODES, plan_stages
@@ -44,9 +45,6 @@ from packages.stabilizer.config import stabilize_config
 
 router = APIRouter(prefix="/api/showcase", tags=["showcase"])
 log = logging.getLogger(__name__)
-
-# 실행 중 워커 서브프로세스 (취소/삭제용 — JSON 직렬화 대상 아님)
-_procs: dict[str, subprocess.Popen] = {}
 
 _FALSY = ("0", "false", "off", "no", "")
 
@@ -57,9 +55,8 @@ def _flag(v: str | None) -> bool:
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "showcase endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "showcase endpoints are localhost-only")
 
 
 def _cancel_subjobs(job_id: str) -> None:
@@ -76,37 +73,8 @@ def _cancel_subjobs(job_id: str) -> None:
             EJ.set_status(eid, status="canceled")
 
 
-def _wait(job_id: str, proc: subprocess.Popen) -> None:
-    proc.wait()
-    _procs.pop(job_id, None)
-    st = J.get_status(job_id)
-    if st and st.get("status") == "running":
-        J.set_status(job_id, status="failed",
-                     error=f"워커 비정상 종료(exit {proc.returncode})")
-        _cancel_subjobs(job_id)
-
-
-def _spawn_worker(job_id: str) -> None:
-    venv_python = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
-    proc = subprocess.Popen(
-        [venv_python, "-m", "packages.showcase.cli", "run", job_id],
-        cwd=str(REPO_ROOT),
-    )
-    _procs[job_id] = proc
-    asyncio.get_event_loop().run_in_executor(None, _wait, job_id, proc)
-
-
-def _quick_duration(path: str) -> float:
-    """업로드 직후 구간 검증용 ffprobe (동기·수백 ms)."""
-    cfg = showcase_config()
-    p = subprocess.run(
-        [cfg["ffprobe"], "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", path],
-        capture_output=True, text=True)
-    try:
-        return float((p.stdout or "0").strip() or 0)
-    except ValueError:
-        return 0.0
+# 실행 중 워커 서브프로세스 (취소/삭제용 — JSON 직렬화 대상 아님)
+_workers = Workers("packages.showcase.cli", J, on_crash=_cancel_subjobs)
 
 
 def _parse_json(raw: str | None, what: str, keys: tuple[str, ...]) -> dict[str, Any] | None:
@@ -170,8 +138,9 @@ async def create_job(
         raise HTTPException(400, "speed 는 1 | 0.5 | 0.25")
     if interpolate not in INTERP_MODES:
         raise HTTPException(400, "interpolate 는 off | smooth")
-    if model not in ("photo", "anime"):
-        raise HTTPException(400, "model 은 photo | anime")
+    models = enhance_config()["esrgan_models"]
+    if model not in models:
+        raise HTTPException(400, f"model 은 {' | '.join(models)}")
     if fps not in ("keep", "60"):
         raise HTTPException(400, "fps 는 keep | 60")
     subj = _parse_json(subject, "subject", ("t", "x", "y"))
@@ -185,13 +154,13 @@ async def create_job(
     if start < 0 or (end > 0 and end <= start):
         raise HTTPException(400, "구간이 잘못되었습니다(start < end 여야 합니다)")
     enh = _flag(enhance)
-    busy = gpu_busy()
+    busy = await asyncio.to_thread(gpu_busy)
     if busy:
         raise HTTPException(409, busy)
 
     # 보존기간 지난 잡 정리(기회적 — 새 잡 받을 때마다)
     try:
-        J.cleanup_old_jobs()
+        await asyncio.to_thread(J.cleanup_old_jobs)
     except Exception:  # noqa: BLE001 — 정리 실패가 잡 생성을 막지 않게
         pass
 
@@ -212,12 +181,12 @@ async def create_job(
     dest = J.input_path(job_id)
     try:
         with dest.open("wb") as f:
-            shutil.copyfileobj(file.file, f)
+            await asyncio.to_thread(shutil.copyfileobj, file.file, f)
     finally:
         await file.close()
 
     # 업로드 직후 동기 검증 — 구간·활성 단계·길이 상한
-    dur = _quick_duration(str(dest))
+    dur = await asyncio.to_thread(quick_duration, showcase_config()["ffprobe"], str(dest))
     if dur <= 0:
         shutil.rmtree(J.job_path(job_id), ignore_errors=True)
         raise HTTPException(400, "영상 정보를 읽을 수 없습니다(지원하지 않는 파일?)")
@@ -242,7 +211,7 @@ async def create_job(
         shutil.rmtree(J.job_path(job_id), ignore_errors=True)
         raise HTTPException(400, f"구간이 너무 깁니다({clip:.1f}초 > 제한 {maxs:.0f}초) — {why}")
 
-    _spawn_worker(job_id)
+    _workers.spawn(job_id)
     return {"job_id": job_id, "status": "queued", "params": params, "stages": list(stages)}
 
 
@@ -322,19 +291,22 @@ def job_result(job_id: str, request: Request, variant: str | None = None,
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
+    """대기·실행 중인 잡을 취소한다. 이미 끝난 잡은 그대로 두고 지금 상태를 돌려준다."""
     _localhost_only(request)
-    if not J.get_status(job_id):
+    st = J.get_status(job_id)
+    if not st:
         raise HTTPException(404, "job not found")
-    p = _procs.get(job_id)
-    if p:
-        kill_tree(p)  # 워커가 띄운 서브 잡 워커·ffmpeg/ncnn 자식까지 종료
+    if st.get("status") in _TERMINAL_STATUSES:
+        _cancel_subjobs(job_id)  # 서브 잡 워커가 죽어 running 으로 남았으면 여기서 풀린다
+        return {"status": st["status"], "job_id": job_id}
+    _workers.kill(job_id)
     J.set_status(job_id, status="canceled")
     _cancel_subjobs(job_id)
     return {"status": "canceled", "job_id": job_id}
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: str, request: Request) -> dict[str, Any]:
+async def retry_job(job_id: str, request: Request) -> dict[str, Any]:
     """실패/취소 잡 재개 — 완료된 서브 잡은 건너뛰고 이어간다."""
     _localhost_only(request)
     st = J.get_status(job_id)
@@ -344,23 +316,27 @@ def retry_job(job_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(409, "실패/취소된 잡만 재개할 수 있습니다")
     if not J.input_path(job_id).exists():
         raise HTTPException(409, "원본이 없어 재개할 수 없습니다")
-    busy = gpu_busy()
+    busy = await asyncio.to_thread(gpu_busy)
     if busy:
         raise HTTPException(409, busy)
+    # GPU 를 비우며 기다리는 사이 같은 잡이 이미 재개됐거나 지워졌으면 워커를 또 띄우지 않는다
+    if (J.get_status(job_id) or {}).get("status") not in ("failed", "canceled"):
+        raise HTTPException(409, "실패/취소된 잡만 재개할 수 있습니다")
     J.set_status(job_id, status="queued", error=None)
-    _spawn_worker(job_id)
+    _workers.spawn(job_id)
     return {"job_id": job_id, "status": "queued"}
 
 
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: str, request: Request) -> dict[str, Any]:
+    """잡을 지운다 — 돌고 있으면 워커를 끝내고 폴더째 삭제한다. 잡 id 형식이 아니면 404."""
     _localhost_only(request)
-    p = _procs.get(job_id)
-    if p:
-        kill_tree(p)
-    _procs.pop(job_id, None)
+    try:
+        d = J.job_path(job_id)
+    except ValueError:
+        raise HTTPException(404, "job not found") from None
+    _workers.kill(job_id)
     _cancel_subjobs(job_id)
-    d = J.job_path(job_id)
     if d.exists():
         shutil.rmtree(d, ignore_errors=True)
     return {"status": "deleted", "job_id": job_id}

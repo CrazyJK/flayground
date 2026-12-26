@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { API_BASE, failure, openFlayPopup } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../_components/useImageDropPaste";
-import { FLAY_WEB } from "../crawl/api";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 // faces: 가까운 얼굴 중 그 배우 얼굴 수. 순서는 서버가 닮은 정도로 정렬
 type Actress = { name: string; faces: number; best_score: number };
@@ -24,18 +22,6 @@ type SearchResult = {
   elapsed_ms?: number;
   message?: string;
 };
-
-/**
- * flay-web 의 영상 상세 화면을 새 창으로 연다.
- * @param opus 품번
- */
-function openFlayPopup(opus: string) {
-  window.open(
-    `${FLAY_WEB}/dist/popup.flay.html?opus=${encodeURIComponent(opus)}`,
-    `flay_${opus}`,
-    "width=900,height=1400,resizable=yes,scrollbars=yes"
-  );
-}
 
 export default function FaceSearchPage() {
   const [file, setFile] = useState<File | null>(null);
@@ -82,7 +68,7 @@ export default function FaceSearchPage() {
         method: "POST",
         body: fd,
       });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await failure(r);
       setRes(await r.json());
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -125,7 +111,7 @@ export default function FaceSearchPage() {
           <>
             <div className="text-xs text-muted-foreground">
               얼굴 {res.faces_detected ?? 0}개 검출 · {res.elapsed_ms} ms
-              {res.message && <span className="text-amber-400 ml-2">{res.message}</span>}
+              {res.message && <span className="text-warning ml-2">{res.message}</span>}
             </div>
 
             <section>
@@ -192,6 +178,9 @@ export default function FaceSearchPage() {
       {/* 포스터 전체 보기 레이어 — 아무 곳이나 누르거나 ESC 로 닫는다 */}
       {zoom && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="포스터 전체 보기"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6 cursor-zoom-out"
           onClick={() => setZoom(null)}
         >

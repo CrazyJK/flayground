@@ -13,9 +13,17 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import time
 from collections.abc import Callable
+from importlib import import_module
+from typing import Any
+
+from apps.api.indexer_jobs import GPU_JOBS, PIPELINE_DEFS, running_jobs
 
 log = logging.getLogger(__name__)
+
+# queued 영상 잡을 살아 있다고 보는 시간(초) — 워커 프로세스가 떠서 running 으로 바꾸기까지보다 넉넉히
+QUEUED_GRACE_SECONDS = 60
 
 
 def _stop_idle_engine() -> None:
@@ -91,53 +99,46 @@ def keep_only(*keep: str) -> None:
             log.warning("GPU 모델 내리기 실패(%s): %s", name, e)
 
 
+def _video_job_active(st: dict[str, Any]) -> bool:
+    """영상 잡이 GPU 를 쓰는 중이거나 곧 쓸 것인지 — 실행 중이거나, 워커가 뜨기를 기다리는(queued) 잡.
+
+    워커가 뜨지 못하고 죽으면 queued 로 남으므로 최근에 갱신된 것만 본다.
+    """
+    if st.get("status") == "queued":
+        return time.time() - st.get("updated_at", 0) < QUEUED_GRACE_SECONDS
+    return st.get("status") == "running"
+
+
 def gpu_busy(*keep: str) -> str | None:
-    """실행 중인 GPU 잡이 있으면 사유 문자열, 없으면 None.
+    """실행 중이거나 막 시작하는 GPU 잡(영상 잡·사진 지시 편집·인덱서)이 있으면 사유 문자열, 없으면 None.
 
     None 을 돌려줄 때(= 새 잡이 시작될 때)는 `keep_only(*keep)` 로 그 잡이 쓰는 모델만 남기고 나머지
     (쉬고 있는 사진 편집 엔진 포함)를 내려 GPU 메모리를 비운다. 워커 프로세스로 도는 잡은 keep 없이 부른다.
     """
     # showcase 를 먼저 검사 — 체인 잡의 서브 잡(stabilize/enhance)보다 상위 잡으로 안내
-    try:
-        from packages.showcase import job as CJ
-
-        for s in CJ.list_jobs():
-            if s.get("status") == "running":
-                return f"연출 클립 잡 {s['job_id']} 실행 중 — 완료 후 시도하세요."
-    except Exception:  # noqa: BLE001 — 한 서브시스템 오류가 검사 전체를 막지 않게
-        pass
-    try:
-        from packages.stabilizer import job as SJ
-
-        for s in SJ.list_jobs():
-            if s.get("status") == "running":
-                return f"영상 안정화 잡 {s['job_id']} 실행 중 — 완료 후 시도하세요."
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from packages.enhancer import job as EJ
-
-        for s in EJ.list_jobs():
-            if s.get("status") == "running":
-                return f"화질 개선 잡 {s['job_id']} 실행 중 — 완료 후 시도하세요."
-    except Exception:  # noqa: BLE001
-        pass
+    for label, module in (
+        ("연출 클립", "packages.showcase.job"),
+        ("영상 안정화", "packages.stabilizer.job"),
+        ("화질 개선", "packages.enhancer.job"),
+    ):
+        try:
+            for st in import_module(module).list_jobs():
+                if _video_job_active(st):
+                    return f"{label} 잡 {st['job_id']} 실행 중 — 완료 후 시도하세요."
+        except Exception as e:  # noqa: BLE001 — 한 서브시스템 오류가 검사 전체를 막지 않게
+            log.warning("GPU 잡 검사 실패(%s): %s", label, e)
     try:
         from packages.photo import edit as PE
 
         if PE.running():
             return "사진 지시 편집 실행 중 — 완료 후 시도하세요."
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from apps.api.routers.admin import PIPELINE_DEFS, _running_jobs
-
-        for pj in PIPELINE_DEFS:
-            info = _running_jobs.get(pj)
-            if info and info.get("status") == "running":
-                return f"인덱싱 '{pj}' 파이프라인 실행 중 — 완료 후 시도하세요."
-    except Exception:  # noqa: BLE001 — admin 미가용이어도 진행
-        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("GPU 잡 검사 실패(사진 지시 편집): %s", e)
+    for job in sorted(GPU_JOBS):
+        info = running_jobs.get(job)
+        if info and info.get("status") == "running":
+            kind = "파이프라인" if job in PIPELINE_DEFS else "작업"
+            return f"인덱싱 '{job}' {kind} 실행 중 — 완료 후 시도하세요."
     keep_only(*keep)
     return None
 

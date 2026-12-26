@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { API_BASE, failure, openFlayPopup, readSse } from "./_components/api";
 import AppHeader from "./_components/AppHeader";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const LIMIT_OPTIONS = [5, 10, 20, 30, 50];
 const LIMIT_STORAGE_KEY = "flayai-search-limit";
 // instance(지금 볼 수 있는) / archive(보관) 필터. "" = 전체
@@ -163,7 +163,7 @@ function KindBadge({ kind }: { kind?: string | null }) {
     <span
       className={
         "font-mono text-xs font-semibold tracking-wider " +
-        (isInstance ? "text-emerald-300" : "text-neutral-300")
+        (isInstance ? "text-success" : "text-neutral-300")
       }
     >
       {isInstance ? "INST" : "ARCH"}
@@ -171,15 +171,13 @@ function KindBadge({ kind }: { kind?: string | null }) {
   );
 }
 
-function openFlayPopup(opus: string) {
-  window.open(
-    `https://flay.kamoru.jk/dist/popup.flay.html?opus=${encodeURIComponent(opus)}`,
-    `flay_${opus}`,
-    "width=900,height=1400,resizable=yes,scrollbars=yes"
-  );
-}
-
-function VideoCard({ hit, query = "" }: { hit: VideoHit; query?: string }) {
+/**
+ * 검색 결과 카드 — 누르거나 Enter/Space 로 flay-web 팝업을 연다.
+ * hit·query 가 그대로면 다시 그리지 않아, 입력·스트리밍 중에 채택 이유를 다시 계산하지 않는다.
+ * @param hit 검색 결과 1건
+ * @param query 채택 이유(키워드 매칭)에 쓰는 질의어
+ */
+const VideoCard = memo(function VideoCard({ hit, query = "" }: { hit: VideoHit; query?: string }) {
   const title = hit.title || hit.title_ko || hit.title_jp || hit.opus;
   const posterUrl = `${API_BASE}/static/posters/${encodeURIComponent(hit.opus)}`;
   const reason = buildReason(hit, query);
@@ -188,7 +186,14 @@ function VideoCard({ hit, query = "" }: { hit: VideoHit; query?: string }) {
   return (
     <div
       className="group relative aspect-[400/269] rounded-[18px] overflow-hidden border border-border cursor-pointer shadow-[3px_5px_30px_rgba(0,0,0,0.22)]"
+      role="button"
+      tabIndex={0}
       onClick={() => openFlayPopup(hit.opus)}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault(); // Space 의 화면 스크롤 방지
+        openFlayPopup(hit.opus);
+      }}
       title={`팝업으로 열기: ${hit.opus}`}
     >
       {/* 배경 포스터 이미지 */}
@@ -202,12 +207,12 @@ function VideoCard({ hit, query = "" }: { hit: VideoHit; query?: string }) {
       {/* 상단 오버레이: opus, 배지, 스코어 — 호버 시에만 노출(페이드+슬라이드) */}
       <div className="absolute top-0 inset-x-0 bg-gradient-to-b from-black/90 via-black/45 to-transparent px-3.5 pt-3 pb-[18px] [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] opacity-0 -translate-y-3 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-[350ms] ease-out">
         <div className="flex items-center gap-2.5 flex-wrap">
-          {/* opus — 가장 강조: 크게 + 볼드 + 앰버 */}
-          <span className="font-mono text-base font-semibold tracking-wide text-amber-300">{hit.opus}</span>
+          {/* opus — 가장 강조: 크게 + 볼드 + 주황(warning) */}
+          <span className="font-mono text-base font-semibold tracking-wide text-warning">{hit.opus}</span>
           <KindBadge kind={hit.kind} />
           {/* rank — 칩 배경 제거, 플랫한 ★ */}
           {typeof hit.rank === "number" && hit.rank > 0 && (
-            <span className="text-sm tracking-wide text-amber-400" aria-label={`rank ${hit.rank}`}>
+            <span className="text-sm tracking-wide text-warning" aria-label={`rank ${hit.rank}`}>
               {"★".repeat(hit.rank)}
             </span>
           )}
@@ -270,7 +275,7 @@ function VideoCard({ hit, query = "" }: { hit: VideoHit; query?: string }) {
       </div>
     </div>
   );
-}
+});
 
 function ToolCallChip({ ev }: { ev: ToolEvent }) {
   const [expanded, setExpanded] = useState(false);
@@ -365,7 +370,12 @@ function UserBubble({ text, onReask }: { text: string; onReask: (t: string) => v
   );
 }
 
-function AssistantBlock({ msg }: { msg: Message }) {
+/**
+ * 답변 블록 — 도구 호출·결과 카드·요약 문장·상태 표시.
+ * 갱신되지 않은 메시지는 객체가 그대로라, 스트리밍 중인 답변만 다시 그린다.
+ * @param msg 챗봇 메시지
+ */
+const AssistantBlock = memo(function AssistantBlock({ msg }: { msg: Message }) {
   // 채택 이유(키워드 매칭)용 — 실제 search_videos 에 넘어간 질의어
   const searchQuery = String(
     msg.toolCalls.find((c) => c.name === "search_videos")?.args?.query ?? ""
@@ -412,14 +422,14 @@ function AssistantBlock({ msg }: { msg: Message }) {
         <div className="text-xs text-muted-foreground animate-pulse text-center">생성 중…</div>
       )}
       {msg.status === "aborted" && (
-        <div className="text-xs text-amber-600 dark:text-amber-400 text-center">⏹ 중단됨</div>
+        <div className="text-xs text-warning text-center">⏹ 중단됨</div>
       )}
       {msg.status === "error" && (
-        <div className="text-xs text-red-600 dark:text-red-400 text-center">⚠ {msg.error}</div>
+        <div className="text-xs text-destructive text-center">⚠ {msg.error}</div>
       )}
     </div>
   );
-}
+});
 
 export default function SearchPage() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -513,77 +523,47 @@ export default function SearchPage() {
           body: JSON.stringify({ query, limit, kind: kind || undefined }),
           signal: ac.signal,
         });
-        if (!r.ok || !r.body) {
-          throw new Error(`HTTP ${r.status}`);
-        }
-        const reader = r.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = "";
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          // SSE 이벤트 경계: 빈 줄 (\n\n 또는 \r\n\r\n)
-          const parts = buf.split(/\r?\n\r?\n/);
-          buf = parts.pop() ?? "";
-          for (const evBlock of parts) {
-            // 한 이벤트 내 모든 data: 라인을 모음
-            const dataLines = evBlock
-              .split(/\r?\n/)
-              .filter((l) => l.startsWith("data:"))
-              .map((l) => l.slice(5).trimStart());
-            if (dataLines.length === 0) continue;
-            const payload = dataLines.join("\n").trim();
-            if (!payload) continue;
-            let ev: { type?: string; [k: string]: unknown };
-            try {
-              ev = JSON.parse(payload);
-            } catch {
-              continue;
-            }
-            switch (ev.type) {
-              case "tool_call":
-                updateAssistant(asstId, (m) => ({
-                  ...m,
-                  toolCalls: [
-                    ...m.toolCalls,
-                    {
-                      name: String(ev.name ?? ""),
-                      args: ev.args as Record<string, unknown> | undefined,
-                    },
-                  ],
-                }));
-                break;
-              case "tool_result":
-                if (extractHits(ev.result).length > 0) gotHits = true;
-                updateAssistant(asstId, (m) => ({
-                  ...m,
-                  toolResults: [
-                    ...m.toolResults,
-                    { name: String(ev.name ?? ""), result: ev.result },
-                  ],
-                }));
-                break;
-              case "token":
-                updateAssistant(asstId, (m) => ({ ...m, text: m.text + String(ev.text ?? "") }));
-                break;
-              case "done":
-                updateAssistant(asstId, (m) => ({
-                  ...m,
-                  text: m.text || String(ev.message ?? ""),
-                  status: "done",
-                }));
-                break;
-              case "error":
-                updateAssistant(asstId, (m) => ({
-                  ...m,
-                  status: "error",
-                  error: String(ev.error ?? ev.message ?? "unknown error"),
-                }));
-                break;
-            }
+        if (!r.ok) throw await failure(r);
+        await readSse(r, (ev) => {
+          switch (ev.type) {
+            case "tool_call":
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                toolCalls: [
+                  ...m.toolCalls,
+                  {
+                    name: String(ev.name ?? ""),
+                    args: ev.args as Record<string, unknown> | undefined,
+                  },
+                ],
+              }));
+              break;
+            case "tool_result":
+              if (extractHits(ev.result).length > 0) gotHits = true;
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                toolResults: [...m.toolResults, { name: String(ev.name ?? ""), result: ev.result }],
+              }));
+              break;
+            case "token":
+              updateAssistant(asstId, (m) => ({ ...m, text: m.text + String(ev.text ?? "") }));
+              break;
+            case "done":
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                text: m.text || String(ev.message ?? ""),
+                status: "done",
+              }));
+              break;
+            case "error":
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                status: "error",
+                error: String(ev.error ?? ev.message ?? "unknown error"),
+              }));
+              break;
           }
-        }
+        });
         updateAssistant(asstId, (m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
         if (gotHits) pushRecent(query);
       } catch (e) {
@@ -812,7 +792,7 @@ export default function SearchPage() {
               onClick={abort}
               title="중단"
               aria-label="중단"
-              className="ml-auto shrink-0 flex items-center justify-center text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300"
+              className="ml-auto shrink-0 flex items-center justify-center text-destructive hover:text-destructive/80"
             >
               <svg
                 width={hero ? 22 : 18}

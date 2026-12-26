@@ -14,15 +14,15 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from apps.api.deps import require_local
 from packages.crawl import store
 
 router = APIRouter(prefix="/api/crawl", tags=["crawl"])
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "this crawl endpoint is localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "this crawl endpoint is localhost-only")
 
 
 @router.get("/posts")

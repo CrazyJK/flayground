@@ -1,11 +1,18 @@
 "use client";
 
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { API_BASE, api, failure, readSse } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
 import { useEventStream } from "../_components/useEventStream";
 import {
-  API_BASE,
-  api,
   assetSrc,
   type SessionItem,
   type TalkMessage,
@@ -243,6 +250,112 @@ function IconButton({
 }
 
 /**
+ * 말풍선 하나 — 날짜 구분선, 첨부, 본문(강조 처리), 옆의 시각·동작 아이콘.
+ * props 가 그대로면 다시 그리지 않아, 입력·스트리밍 중에 지난 말풍선의 강조 처리를 반복하지 않는다.
+ * @param message 메시지
+ * @param prevCreatedAt 바로 앞 메시지의 시각(없으면 첫 메시지) — 날짜 구분선 판정용
+ * @param emphasisWords 강조 단어 목록
+ * @param phase 빈 챗봇 말풍선에 보일 진행 단계(그 밖의 말풍선은 "")
+ * @param showActions 마지막 답이라 다시 답하기·이어 말하기를 보일지
+ * @param onRegenerate 다시 답하기 콜백
+ * @param onContinue 이어 말하기 콜백
+ * @param onView 사진 크게 보기 콜백
+ * @param onMediaLoad 첨부가 로드돼 높이가 바뀐 뒤의 콜백
+ */
+const TalkBubble = memo(function TalkBubble({
+  message: m,
+  prevCreatedAt,
+  emphasisWords,
+  phase,
+  showActions,
+  onRegenerate,
+  onContinue,
+  onView,
+  onMediaLoad,
+}: {
+  message: ViewMessage;
+  prevCreatedAt?: string;
+  emphasisWords: string[];
+  phase: Phase;
+  showActions: boolean;
+  onRegenerate: () => void;
+  onContinue: () => void;
+  onView: (url: string) => void;
+  onMediaLoad: () => void;
+}) {
+  const user = m.role === "user";
+  const waiting = !user && m.content === "";
+  // 날짜가 바뀌는 첫 메시지 위에 날짜 구분선을 넣는다
+  const at = new Date(m.created_at);
+  const day = DATE_FMT.format(at);
+  const newDay = prevCreatedAt === undefined || day !== DATE_FMT.format(new Date(prevCreatedAt));
+  return (
+    <Fragment>
+      {newDay && (
+        <div className="font-sans my-2 self-center rounded-full bg-card px-3 py-1 text-xs text-muted-foreground">
+          {day}
+        </div>
+      )}
+      {/* 말풍선 바깥쪽 아래에 시각 — 내 말은 왼쪽, 챗봇 말은 오른쪽 */}
+      <div className={`flex items-end gap-1.5 ${user ? "flex-row-reverse" : ""}`}>
+        <div
+          className={`max-w-[60%] whitespace-pre-wrap break-keep [overflow-wrap:break-word] rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
+            user ? "bg-[var(--diary-accent-soft)] text-right" : "bg-card"
+          }`}
+        >
+          {/* 첨부 사진·동영상 — 묘사는 툴팁으로, 사진은 누르면 크게 본다. 내 말풍선에서는 오른쪽에 붙인다 */}
+          {m.attachments.length > 0 && (
+            <div className={`my-1 flex flex-wrap gap-2 ${user ? "justify-end" : ""}`}>
+              {m.attachments.map((a, j) =>
+                a.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    key={j}
+                    src={assetSrc(a.url)}
+                    alt=""
+                    title={a.caption || undefined}
+                    onLoad={onMediaLoad}
+                    onClick={() => onView(assetSrc(a.url))}
+                    className="max-h-60 max-w-full cursor-zoom-in rounded-[10px]"
+                  />
+                ) : (
+                  <video
+                    key={j}
+                    src={assetSrc(a.url)}
+                    controls
+                    playsInline
+                    title={a.caption || undefined}
+                    onLoadedMetadata={onMediaLoad}
+                    className="max-h-60 max-w-full rounded-[10px]"
+                  />
+                )
+              )}
+            </div>
+          )}
+          {waiting ? (
+            <span className="text-muted-foreground">{phase ? PHASE_LABEL[phase] : "…"}</span>
+          ) : (
+            renderEmphasis(m.content, emphasisWords)
+          )}
+        </div>
+        {/* 말풍선 옆 세로 단 — 마지막 답이면 다시 답하기·이어 말하기 아이콘, 그 아래 시각 */}
+        {!waiting && (
+          <div className="font-sans flex shrink-0 flex-col items-center pb-0.5">
+            {showActions && (
+              <>
+                <IconButton label="다시 답하기" paths={ICON_REGENERATE} onClick={onRegenerate} />
+                <IconButton label="이어 말하기" paths={ICON_CONTINUE} onClick={onContinue} />
+              </>
+            )}
+            <span className="text-[11px] text-muted-foreground">{TIME_FMT.format(at)}</span>
+          </div>
+        )}
+      </div>
+    </Fragment>
+  );
+});
+
+/**
  * 대화 화면 — 대화 목록, 대화창(스트리밍 응답), 설정 모달. 대화창은 폭 900px 로 화면 가운데에 둔다.
  * 가로 화면은 대화 목록을 왼쪽 끝에 세워 두고, 세로 화면은 목록을 접어 대화창 머리줄의 버튼으로 펼친다.
  */
@@ -313,14 +426,28 @@ export default function TalkPage() {
   const [dragging, setDragging] = useState(false); // 파일을 화면 위로 끌고 있는 중인지
   const dragDepth = useRef(0); // 자식 요소를 드나들 때마다 오는 dragenter/leave 를 세어 깜빡임을 막는다
 
+  // 첨부 미리보기 주소는 보낼 목록·말풍선·크게 보기 어디에도 쓰이지 않게 되면(빼기, 서버 주소로 바뀜, 다른 대화 열기)
+  // 놓아 주고, 화면을 떠날 때 남은 것도 놓는다
+  const heldPreviews = useRef<string[]>([]);
+  useEffect(() => {
+    const used = [
+      ...pending.map((p) => p.preview),
+      ...messages.flatMap((m) => m.attachments.map((a) => a.url)),
+      viewer ?? "",
+    ].filter((url) => url.startsWith("blob:"));
+    for (const url of heldPreviews.current) if (!used.includes(url)) URL.revokeObjectURL(url);
+    heldPreviews.current = used;
+  }, [pending, messages, viewer]);
+  useEffect(() => () => heldPreviews.current.forEach((url) => URL.revokeObjectURL(url)), []);
+
   /** 대화창을 맨 아래로 내린다. */
-  function toBottom() {
+  const toBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }
+  }, []);
 
   // 새 메시지·토큰이 올 때마다 맨 아래로
-  useEffect(toBottom, [messages, phase]);
+  useEffect(toBottom, [messages, phase, toBottom]);
 
   /** 대화 하나를 열어 메시지·요약을 불러오고 마지막으로 연 대화로 기억한다. */
   async function openSession(id: number) {
@@ -531,31 +658,8 @@ export default function TalkPage() {
         body: JSON.stringify(body ?? {}),
         signal: ac.signal,
       });
-      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
-      const reader = r.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split(/\r?\n\r?\n/);
-        buf = parts.pop() ?? "";
-        for (const block of parts) {
-          const payload = block
-            .split(/\r?\n/)
-            .filter((l) => l.startsWith("data:"))
-            .map((l) => l.slice(5).trimStart())
-            .join("\n")
-            .trim();
-          if (!payload) continue;
-          try {
-            handle(JSON.parse(payload));
-          } catch {
-            // 해석할 수 없는 프레임은 무시
-          }
-        }
-      }
+      if (!r.ok) throw await failure(r);
+      await readSse(r, handle);
     } catch (e) {
       if (!ac.signal.aborted) setError(`응답을 받지 못했습니다: ${(e as Error).message}`);
     } finally {
@@ -586,6 +690,7 @@ export default function TalkPage() {
         setError(`${f.name} 은(는) ${max / 1024 / 1024}MB 를 넘어 건너뜁니다.`);
         continue;
       }
+      if (pending.length + items.length >= MAX_ATTACHMENTS) continue; // 상한을 넘은 것은 미리보기도 만들지 않는다
       items.push({ file: f, kind, preview: URL.createObjectURL(f) });
     }
     if (items.length) setPending((prev) => [...prev, ...items].slice(0, MAX_ATTACHMENTS));
@@ -627,9 +732,8 @@ export default function TalkPage() {
           const fd = new FormData();
           fd.append("file", p.file);
           const r = await fetch(`${API_BASE}/api/talk/upload`, { method: "POST", body: fd });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `HTTP ${r.status}`);
-          attachments.push(j.url);
+          if (!r.ok) throw await failure(r);
+          attachments.push(((await r.json()) as { url: string }).url);
         }
       } catch (e) {
         // 올리지 못하면 말풍선을 걷고 입력을 되돌린다
@@ -682,6 +786,14 @@ export default function TalkPage() {
     ]);
     await runStream(`/api/talk/sessions/${activeId}/continue`, {}, asstId, null);
   }
+
+  // 말풍선(memo)에 넘기는 콜백은 고정하고, 누를 때 가장 최근의 함수를 부른다
+  const replyActions = useRef({ regenerate, continueTalk });
+  useEffect(() => {
+    replyActions.current = { regenerate, continueTalk };
+  });
+  const onRegenerate = useCallback(() => void replyActions.current.regenerate(), []);
+  const onContinue = useCallback(() => void replyActions.current.continueTalk(), []);
 
   const lastMsg = messages[messages.length - 1];
   const activeSession = sessions.find((s) => s.id === activeId);
@@ -947,91 +1059,20 @@ export default function TalkPage() {
               </div>
             )}
             <div className="flex flex-col gap-3">
-              {messages.map((m, i) => {
-                const user = m.role === "user";
-                const waiting = !user && m.content === "";
-                // 날짜가 바뀌는 첫 메시지 위에 날짜 구분선을 넣는다
-                const at = new Date(m.created_at);
-                const day = DATE_FMT.format(at);
-                const newDay =
-                  i === 0 || day !== DATE_FMT.format(new Date(messages[i - 1].created_at));
-                return (
-                  <Fragment key={m.id}>
-                    {newDay && (
-                      <div className="font-sans my-2 self-center rounded-full bg-card px-3 py-1 text-xs text-muted-foreground">
-                        {day}
-                      </div>
-                    )}
-                    {/* 말풍선 바깥쪽 아래에 시각 — 내 말은 왼쪽, 챗봇 말은 오른쪽 */}
-                    <div className={`flex items-end gap-1.5 ${user ? "flex-row-reverse" : ""}`}>
-                      <div
-                        className={`max-w-[60%] whitespace-pre-wrap break-keep [overflow-wrap:break-word] rounded-[18px] px-4 py-2.5 text-[20px] leading-[1.75] text-foreground ${
-                          user ? "bg-[var(--diary-accent-soft)] text-right" : "bg-card"
-                        }`}
-                      >
-                        {/* 첨부 사진·동영상 — 묘사는 툴팁으로, 사진은 누르면 크게 본다. 내 말풍선에서는 오른쪽에 붙인다 */}
-                        {m.attachments.length > 0 && (
-                          <div className={`my-1 flex flex-wrap gap-2 ${user ? "justify-end" : ""}`}>
-                            {m.attachments.map((a, j) =>
-                              a.kind === "image" ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  key={j}
-                                  src={assetSrc(a.url)}
-                                  alt=""
-                                  title={a.caption || undefined}
-                                  onLoad={toBottom}
-                                  onClick={() => setViewer(assetSrc(a.url))}
-                                  className="max-h-60 max-w-full cursor-zoom-in rounded-[10px]"
-                                />
-                              ) : (
-                                <video
-                                  key={j}
-                                  src={assetSrc(a.url)}
-                                  controls
-                                  playsInline
-                                  title={a.caption || undefined}
-                                  onLoadedMetadata={toBottom}
-                                  className="max-h-60 max-w-full rounded-[10px]"
-                                />
-                              )
-                            )}
-                          </div>
-                        )}
-                        {waiting ? (
-                          <span className="text-muted-foreground">
-                            {phase ? PHASE_LABEL[phase] : "…"}
-                          </span>
-                        ) : (
-                          renderEmphasis(m.content, emphasisWords)
-                        )}
-                      </div>
-                      {/* 말풍선 옆 세로 단 — 마지막 답이면 다시 답하기·이어 말하기 아이콘, 그 아래 시각 */}
-                      {!waiting && (
-                        <div className="font-sans flex shrink-0 flex-col items-center pb-0.5">
-                          {!user && m === lastMsg && !busy && (
-                            <>
-                              <IconButton
-                                label="다시 답하기"
-                                paths={ICON_REGENERATE}
-                                onClick={regenerate}
-                              />
-                              <IconButton
-                                label="이어 말하기"
-                                paths={ICON_CONTINUE}
-                                onClick={continueTalk}
-                              />
-                            </>
-                          )}
-                          <span className="text-[11px] text-muted-foreground">
-                            {TIME_FMT.format(at)}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </Fragment>
-                );
-              })}
+              {messages.map((m, i) => (
+                <TalkBubble
+                  key={m.id}
+                  message={m}
+                  prevCreatedAt={messages[i - 1]?.created_at}
+                  emphasisWords={emphasisWords}
+                  phase={m.role !== "user" && m.content === "" ? phase : ""}
+                  showActions={m.role !== "user" && m === lastMsg && !busy}
+                  onRegenerate={onRegenerate}
+                  onContinue={onContinue}
+                  onView={setViewer}
+                  onMediaLoad={toBottom}
+                />
+              ))}
             </div>
           </div>
 
@@ -1140,6 +1181,9 @@ export default function TalkPage() {
       {/* 사진 크게 보기 — 아무 곳이나 누르면 닫힌다 */}
       {viewer && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="사진 크게 보기"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
           onClick={() => setViewer(null)}
         >

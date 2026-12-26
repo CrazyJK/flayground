@@ -1,11 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { API_BASE } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
 import SectionCard from "../_components/SectionCard";
 import { useEventStream } from "../_components/useEventStream";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 // 자막 큐 잡 — /api/subtitle/requests
 type SubtitleJob = {
@@ -50,10 +49,10 @@ const STAGE_LABEL: Record<string, string> = {
 };
 const SUB_STATUS_STYLE: Record<string, string> = {
   queued: "bg-muted text-muted-foreground border border-border",
-  running: "bg-blue-500/15 text-blue-400 border border-blue-500/30",
-  done: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30",
-  failed: "bg-red-500/15 text-red-400 border border-red-500/30",
-  skipped: "bg-amber-500/15 text-amber-400 border border-amber-500/30",
+  running: "bg-primary/15 text-primary border border-primary/30",
+  done: "bg-success/15 text-success border border-success/30",
+  failed: "bg-destructive/15 text-destructive border border-destructive/30",
+  skipped: "bg-warning/15 text-warning border border-warning/30",
   canceled: "bg-muted text-muted-foreground border border-border",
 };
 
@@ -257,7 +256,7 @@ function GenerateSection({ onSubmitted }: { onSubmitted: () => void }) {
             <div className="min-w-0 flex-1">
               <div className="font-mono text-sm text-foreground">{c.opus}</div>
               <div className="text-xs text-muted-foreground truncate">
-                {c.has_caption && <span className="text-emerald-400/80">캡션 · </span>}
+                {c.has_caption && <span className="text-success/80">캡션 · </span>}
                 {c.title || "—"}
               </div>
             </div>
@@ -290,7 +289,7 @@ function GenerateSection({ onSubmitted }: { onSubmitted: () => void }) {
           type="button"
           onClick={() => void submitSelected()}
           disabled={busy || sel.size === 0}
-          className="px-3 py-1.5 text-sm rounded border border-blue-500/40 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20 disabled:opacity-40"
+          className="px-3 py-1.5 text-sm rounded border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-40"
         >
           선택 {sel.size}편 자막 생성 신청
         </button>
@@ -417,7 +416,7 @@ function ResyncSection({ onSubmitted }: { onSubmitted: () => void }) {
             type="button"
             onClick={() => void retryAllReverted()}
             disabled={busy}
-            className="px-2.5 py-1.5 text-xs rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+            className="px-2.5 py-1.5 text-xs rounded border border-warning/40 bg-warning/10 text-warning hover:bg-warning/20 disabled:opacity-50"
           >
             전체 재시도
           </button>
@@ -445,9 +444,9 @@ function ResyncSection({ onSubmitted }: { onSubmitted: () => void }) {
                 className={
                   "text-[11px] px-2 py-0.5 rounded whitespace-nowrap shrink-0 " +
                   (done
-                    ? "bg-emerald-500/15 text-emerald-400"
+                    ? "bg-success/15 text-success"
                     : reverted
-                      ? "bg-amber-500/15 text-amber-400"
+                      ? "bg-warning/15 text-warning"
                       : "bg-muted text-muted-foreground")
                 }
                 title={s.resync_note ?? ""}
@@ -548,7 +547,7 @@ function QueueSection({ jobs, onReload }: { jobs: SubtitleJob[]; onReload: () =>
                     <button
                       type="button"
                       onClick={() => void remove(j.id)}
-                      className="text-xs text-muted-foreground hover:text-red-400"
+                      className="text-xs text-muted-foreground hover:text-destructive"
                     >
                       삭제
                     </button>
@@ -557,7 +556,7 @@ function QueueSection({ jobs, onReload }: { jobs: SubtitleJob[]; onReload: () =>
                 {running && (
                   <div className="h-1.5 bg-muted rounded-full mt-2 overflow-hidden">
                     <div
-                      className="h-full bg-blue-500 rounded-full transition-all"
+                      className="h-full bg-primary rounded-full transition-all"
                       style={{ width: `${Math.min(100, j.progress ?? 0)}%` }}
                     />
                   </div>

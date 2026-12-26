@@ -8,7 +8,7 @@
 AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미지) · `extract-faces → cluster-faces`(얼굴) · `ocr-posters`(OCR) · `sync-payload` · `cleanup`.
 
 각 단계는 **증분(incremental)** 이 기본 — 이미 처리된 행은 자동 skip. 강제 재처리는 `--rebuild` / `--force`.
-새 단계를 추가하면 `cli.py` 에 typer 커맨드를 등록하고, `apps/api/routers/admin.py` 의 `ALLOWED_JOBS` 와 관리자 페이지에도 반영할지 검토한다.
+새 단계를 추가하면 `cli.py` 에 typer 커맨드를 등록하고, `apps/api/indexer_jobs.py` 의 `ALLOWED_JOBS`(GPU 를 쓰는 단계는 `GPU_JOBS` 에도)와 관리자 페이지에도 반영할지 검토한다.
 
 ## 모델 (`config.yaml.models`)
 

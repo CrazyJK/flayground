@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from packages.showcase import job as J
 from packages.showcase.config import showcase_config
 from packages.showcase.photos import select_best
@@ -154,3 +156,14 @@ def test_cleanup_old_jobs(tmp_path, monkeypatch):
     assert J.get_status(old) is None
     assert J.get_status(recent) is not None
     assert J.get_status(running) is not None
+
+
+def test_invalid_job_id_rejected(tmp_path, monkeypatch):
+    """잡 id 형식(16자리 16진수)이 아니면 경로를 만들지 않는다 — 작업 폴더 밖을 가리킬 수 없다."""
+    monkeypatch.setattr(J, "_work_root", lambda: tmp_path)
+    for bad in ("..", ".", "", "nope", "../0123456789abcd", "0123456789abcdef\n"):
+        for path_of in (J.job_path, J.status_path, J.input_path):
+            with pytest.raises(ValueError):
+                path_of(bad)
+        assert J.get_status(bad) is None
+        assert J.set_status(bad, status="done") is None

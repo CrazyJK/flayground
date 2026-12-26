@@ -1,12 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api, FLAY_WEB } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
 import StatusDot from "../_components/StatusDot";
 import {
-  api,
   collectStatus,
-  FLAY_WEB,
   startCollect,
   translatedTitles,
   translateTitle,

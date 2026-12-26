@@ -1,17 +1,16 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { API_BASE, failure } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../_components/useImageDropPaste";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 type Hit = {
   opus: string;
   title?: string;
   studio?: string;
   year?: number;
-  canonical_actresses?: string[];
+  actresses?: string[];
   score?: number;
   kind?: string;
   playable?: boolean;
@@ -48,8 +47,8 @@ function PosterCard({ h }: { h: Hit }) {
             </span>
           )}
         </div>
-        {h.canonical_actresses && h.canonical_actresses.length > 0 && (
-          <div className="mt-1 text-muted-foreground">{h.canonical_actresses.join(", ")}</div>
+        {h.actresses && h.actresses.length > 0 && (
+          <div className="mt-1 text-muted-foreground">{h.actresses.join(", ")}</div>
         )}
       </div>
     </div>
@@ -80,7 +79,7 @@ export default function ImageSearchPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query, limit: 24, kind: kind || null }),
       });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await failure(r);
       const j = await r.json();
       setItems(j.items ?? []);
     } catch (e: unknown) {
@@ -103,7 +102,7 @@ export default function ImageSearchPage() {
       fd.append("file", file);
       const url = `${API_BASE}/api/image/search?limit=24${kind ? `&kind=${kind}` : ""}`;
       const r = await fetch(url, { method: "POST", body: fd });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await failure(r);
       const j = await r.json();
       setItems(j.items ?? []);
     } catch (e: unknown) {

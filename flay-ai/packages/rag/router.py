@@ -3,7 +3,7 @@
 AI_PLAN.md §7.1.
 - 1차: Ollama /api/chat with tools=TOOL_SCHEMA
 - 폴백: tool 호출 안 했으면 search_videos(query=...) 직접 호출
-- 결과를 LLM 에 다시 넣어 자연어 응답 생성 (스트리밍)
+- 결과를 LLM 에 다시 넣지 않고 코드가 '건수 + 적용 필터' 한 줄을 만든다
 
 사용:
     async for chunk in route_search(messages):
@@ -12,6 +12,7 @@ AI_PLAN.md §7.1.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -23,6 +24,7 @@ from typing import Any
 import httpx
 
 from packages.indexer.db import connect
+from packages.ollama import ollama_url, stream_chunks
 from packages.rag.tools import TOOL_DISPATCH, TOOL_SCHEMA
 from packages.settings import load_config
 
@@ -70,11 +72,6 @@ SYSTEM_PROMPT = (
     "뽑힌 영상들의 공통 소재·분위기와 질문에 왜 맞는지를 2~3문장으로 짧게 한국어로만 설명. "
     "한자(중국어)·일본어 가나·영어 문장 절대 금지 — 한자가 떠오르면 한글로 바꿔 쓴다."
 )
-
-
-def _ollama_url(path: str) -> str:
-    cfg = load_config()
-    return cfg["server"]["ollama"].rstrip("/") + path
 
 
 def _llm_model() -> str:
@@ -629,7 +626,8 @@ def _exec_tool(name: str, args: dict) -> Any:
 
 async def _call_chat(
     client: httpx.AsyncClient, messages: list[dict], tools: list[dict] | None, stream: bool
-) -> dict | AsyncIterator[dict]:
+) -> Any:
+    """Ollama /api/chat 호출. stream=False 면 응답 dict, True 면 청크를 내는 async generator."""
     payload = {
         "model": _llm_model(),
         "messages": messages,
@@ -647,22 +645,17 @@ async def _call_chat(
         payload["tools"] = tools
 
     if not stream:
-        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=120.0)
+        r = await client.post(ollama_url("/api/chat"), json=payload, timeout=120.0)
         r.raise_for_status()
         return r.json()
 
     async def gen():
         async with client.stream(
-            "POST", _ollama_url("/api/chat"), json=payload, timeout=None
+            "POST", ollama_url("/api/chat"), json=payload, timeout=None
         ) as resp:
             resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            async for chunk in stream_chunks(resp):
+                yield chunk
 
     return gen()
 
@@ -679,7 +672,7 @@ async def route_search(
         {"type": "tool_call",   "name": str, "args": dict}
         {"type": "tool_result", "name": str, "result": Any}
         {"type": "token",       "text": str}
-        {"type": "done",        "message": str, "tool_calls": list, "results": list}
+        {"type": "done",        "message": str, "tool_calls": list}
     """
     history = history or []
     messages = [
@@ -741,13 +734,25 @@ async def route_search(
                 dedup.append(c)
             tool_calls = dedup
 
+        # 도구 인자가 문자열(JSON)로 오면 여기서 한 번만 dict 로 바꾼다(깨진 JSON 은 빈 dict).
+        for c in tool_calls:
+            fn = c.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            fn["arguments"] = args
+            c["function"] = fn
+
         # 메타 필터 보강: 질문에서 year/month 가 명확히 추출되면 search_videos args 에 강제 주입
         # (LLM 이 메타 인자를 빠뜨리거나 query 만 보내는 경우 방어)
         meta = _extract_meta(user_query)
         # 태그명 사전 매칭: 질문에 DB 태그명이 그대로 있으면 태그 필터로 주입(테마 질의 정확도↑).
         # 단독 태그는 tags(AND), '사무실이나 온천'처럼 선택 접속어로 이어진 태그는
         # tag_any_groups(그룹 내부 OR)로 보낸다 — 모두 AND 로 걸면 0건이 되기 때문.
-        tag_groups = _extract_tags(user_query)
+        tag_groups = await asyncio.to_thread(_extract_tags, user_query)  # DB·임베딩 — 스레드에서
         and_tags = [g[0] for g in tag_groups if len(g) == 1]
         or_groups = [g for g in tag_groups if len(g) > 1]
         if and_tags:
@@ -755,33 +760,28 @@ async def route_search(
         if or_groups:
             meta.setdefault("tag_any_groups", or_groups)
         # 남녀 명수(예: '여러 남자', '여자 2명') → 카운트 태그 OR 그룹으로 주입
-        count_tags = _extract_count_tags(user_query)
+        count_tags = await asyncio.to_thread(_extract_count_tags, user_query)
         if count_tags:
             meta.setdefault("tag_any", count_tags)
         # 정렬 의도(무작위/인기) 질의: 문장 전체를 검색어로 쓰면 의미검색 잡음이 후보를 정하므로
         # 핵심어만 남긴다(없으면 '' → 필터 범위 전체에서 정렬).
         intent_sort = meta.get("sort") if meta.get("sort") in ("random", "popular") else None
         for c in tool_calls:
-            fn = c.get("function") or {}
+            fn = c["function"]
             if fn.get("name") != "search_videos":
                 continue
-            args = fn.get("arguments") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = {}
+            args = fn["arguments"]
             # LLM 이 지어낸 연도/월 폐기: 질문 원문에 그 표현이 없으면(정규식 미검출) 근거 없는 인자.
             # (모호한 질의에서 7B 모델이 year=2023 등을 환각하는 사례 방어)
-            for k in ("year", "month"):
-                if args.get(k) and k not in meta:
-                    log.info("router drop hallucinated %s=%r (not in query)", k, args[k])
-                    args.pop(k, None)
+            for arg in ("year", "month"):
+                if args.get(arg) and arg not in meta:
+                    log.info("router drop hallucinated %s=%r (not in query)", arg, args[arg])
+                    args.pop(arg, None)
             # 메타/태그 보강: LLM 이 빠뜨린 인자만 채운다.
             changed = False
-            for k, v in meta.items():
-                if not args.get(k):
-                    args[k] = v
+            for arg, v in meta.items():
+                if not args.get(arg):
+                    args[arg] = v
                     changed = True
             if changed:
                 log.info("router meta boost: search_videos args <- %s", meta)
@@ -789,41 +789,28 @@ async def route_search(
                 args["query"] = _core_terms(user_query)
                 args["sort"] = intent_sort
                 log.info("router %s mode: query=%r", intent_sort, args["query"])
-            fn["arguments"] = args
-            c["function"] = fn
 
         # limit: 질문에 '10개만' 처럼 개수가 명시되면 그것을, 아니면 프론트 설정값을 강제 주입
         # (LLM 기본값 무시). kind 가 instance/archive 면 UI 에서 명시적으로 고른 것이므로 강제 주입.
         eff_limit = _extract_count(user_query) or limit
         for c in tool_calls:
-            fn = c.get("function") or {}
+            fn = c["function"]
             if fn.get("name") != "search_videos":
                 continue
-            args = fn.get("arguments") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = {}
+            args = fn["arguments"]
             args["limit"] = eff_limit
             if kind in ("instance", "archive"):
                 args["kind"] = kind
-            fn["arguments"] = args
-            c["function"] = fn
 
         results_for_history: list[dict] = []
         relax_note = ""
         for call in tool_calls:
-            fn = call.get("function") or {}
+            fn = call["function"]
             name = fn.get("name") or ""
-            raw_args = fn.get("arguments") or {}
-            if isinstance(raw_args, str):
-                try:
-                    raw_args = json.loads(raw_args)
-                except json.JSONDecodeError:
-                    raw_args = {}
+            raw_args = fn["arguments"]
             yield {"type": "tool_call", "name": name, "args": raw_args}
-            result = _exec_tool(name, raw_args)
+            # 도구(임베딩·Qdrant·SQLite)는 동기 호출이고 DB 연결을 안에서 열고 닫으므로 스레드에서 돌린다
+            result = await asyncio.to_thread(_exec_tool, name, raw_args)
             yield {"type": "tool_result", "name": name, "result": result}
             results_for_history.append({"name": name, "args": raw_args, "result": result})
             # 0건이고 태그 조건이 있으면 'n 개 중 k 개 이상' 으로 한 단계씩 풀어 다시 찾는다(k=0 은 태그 없이).
@@ -833,7 +820,7 @@ async def route_search(
                 n = len(conds)
                 for k in range(n - 1, -1, -1):
                     relaxed = _relaxed_tag_args(raw_args, conds, k)
-                    r2 = _exec_tool(name, relaxed)
+                    r2 = await asyncio.to_thread(_exec_tool, name, relaxed)
                     if isinstance(r2, list) and r2:
                         relax_note = f"태그 {n}개 중 {k}개 이상 일치" if k > 0 else "태그 조건 없이"
                         log.info("router relax: %s -> %d items", relax_note, len(r2))

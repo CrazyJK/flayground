@@ -28,9 +28,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.deps import require_local
 from apps.api.sse import SSE_HEADERS, poll_stream
 from packages.indexer.db import connect
-from packages.settings import REPO_ROOT
+from packages.settings import REPO_ROOT, VENV_PYTHON
 from packages.subtitler import candidates as C
 from packages.subtitler import db as Q
 
@@ -60,9 +61,8 @@ class EnqueueAllRequest(BaseModel):
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "this subtitle endpoint is localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "this subtitle endpoint is localhost-only")
 
 
 def _conn():
@@ -177,9 +177,8 @@ def drain_now(request: Request) -> dict[str, Any]:
         )
     finally:
         conn.close()
-    venv_python = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
     proc = subprocess.Popen(
-        [venv_python, "-m", "packages.subtitler.cli", "drain"],
+        [VENV_PYTHON, "-m", "packages.subtitler.cli", "drain"],
         cwd=str(REPO_ROOT),
     )
     _drain_proc["drain"] = proc

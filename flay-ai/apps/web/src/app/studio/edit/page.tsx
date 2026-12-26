@@ -2,31 +2,39 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { api, API_BASE, failure } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
+import { FIELD, SMALL_BUTTON } from "../ui";
 import {
+  deleteResult,
+  EDGE_SNAP,
   EDIT_REDO_KEY,
-  GALLERY_CHANNEL,
-  type GalleryMessage,
+  fetchModels,
+  fetchSource,
+  FILL_MARGIN,
+  isMerge,
+  type Lora,
+  type LoraFile,
+  MAX_PROMPT,
   MERGE_REDO_KEY,
+  type Model,
   notifyGallery,
   openGallery,
+  PAD_MAX,
   PARAM_TEXT,
   POPUP_BLOCKED,
-  REDO_MESSAGE,
-  REDO_REPLY,
-  type RedoMessage,
-  type RedoReply,
+  resultUrl,
   runEdit,
+  type StoredResult,
+  useGalleryLink,
+  WHEEL_GAP_MS,
 } from "./editApi";
-import { resultUrl, type StoredResult, WHEEL_GAP_MS } from "./Gallery";
 import PromptFields from "./PromptFields";
 import {
-  type ChangeForm,
   changeText,
   FRAMING,
   KEEP_ITEMS,
-  type KeepForm,
   keepText,
   LIGHTING,
   matchChange,
@@ -40,8 +48,10 @@ import {
   usedValues,
   WIDE,
 } from "./promptForm";
+import PromptLibrary, { type SavedPrompt } from "./PromptLibrary";
+import { RemoveButton, type Result, ResultList } from "./ResultList";
+import { type Source, SourceGrid } from "./SourceGrid";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const RESULT_PAGE = 10; // 만든 결과 목록이 서버에서 한 번에 받는 수
 const MAX_COUNT = 8; // 한 번에 이어서 만드는 장수의 상한
 // 마지막으로 편집에 쓴 모델·지시문 — 다음에 화면을 열 때 되살린다
@@ -49,16 +59,10 @@ const MODEL_STORAGE_KEY = "flayai-edit-model";
 const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것 — 끈 항목까지 입력한 그대로
 const KEEP_STORAGE_KEY = "flayai-edit-keep"; // 지킬 것 — 끈 항목까지 입력한 그대로
 const SMALL_SOURCE = 1_000_000; // 원본의 화소 수가 이보다 작으면 강조해 보인다(편집 크기 약 100만 화소)
-const MEMO_STORAGE_KEY = "flayai-edit-memo"; // 임시 메모 — 적는 대로 브라우저에 둔다
 const CROP_STORAGE_KEY = "flayai-edit-crop"; // 원본의 경계 — 쓰는지 · 비율 · 사각형의 자리와 크기
 const MAX_SIDE = 2048; // 경계 안만 잘라 보낼 때 긴 변의 상한(픽셀) — 사진 합성과 같다
 const THUMB_WIDTH = 320; // 복수 입력의 격자에 보이는 작은 그림의 가로(픽셀)
 const MIN_CROP = 0.05; // 경계 사각형 가로의 하한(사진 가로 대비)
-const CROP_PAD = 0.5; // "사진 밖까지"를 켰을 때 경계가 사진 밖으로 나갈 수 있는 한도(사진 가로·세로 대비) — 사진 합성과 같다
-const CROP_SNAP = 0.015; // 경계의 변이 사진 가장자리에서 이 안(사진 대비 비율)이면 가장자리에 붙인다
-// 경계가 사진 밖으로 나가 있으면 지시문 끝에 붙이는 문장 — 사진 합성과 같은 문장
-const FILL_MARGIN =
-  "Extend the scene naturally into the blank white margins around the photo so the whole image looks like one continuous photo.";
 const MARGIN_COLOR = "#ffffff"; // 사진 밖의 자리를 칠하는 색 — 화면과 모델에 보내는 그림을 같게 하려고 토큰 색 대신 쓴다
 const CORNERS = [
   ["-1,-1", "left-0 top-0 cursor-nwse-resize"],
@@ -84,7 +88,7 @@ const DEFAULT_CROP: Crop = { on: true, out: false, rw: "2", rh: "3", cx: 0.5, cy
 
 /**
  * 기억한 경계를 이 사진 위의 사각형으로 바꾼다 — 비율을 지키며 갈 수 있는 범위(사진 안, "사진 밖까지"를 켰으면
- * 사진 둘레로 CROP_PAD 만큼 더) 안에 들어오게 줄이고 밀어 넣는다. 비율 칸이 비었거나 0 이면 2:3 으로 본다.
+ * 사진 둘레로 PAD_MAX 만큼 더) 안에 들어오게 줄이고 밀어 넣는다. 비율 칸이 비었거나 0 이면 2:3 으로 본다.
  * @param crop 기억한 경계
  * @param size 사진 크기 [가로, 세로](픽셀)
  * @returns 사각형 [왼쪽, 위, 가로, 세로](사진 픽셀 — 사진 밖은 음수이거나 사진 크기를 넘는다)
@@ -92,7 +96,7 @@ const DEFAULT_CROP: Crop = { on: true, out: false, rw: "2", rh: "3", cx: 0.5, cy
 function cropRect(crop: Crop, [W, H]: [number, number]): [number, number, number, number] {
   const r = Number(crop.rw) / Number(crop.rh);
   const ratio = Number.isFinite(r) && r > 0 ? Math.min(Math.max(r, 0.1), 10) : 2 / 3;
-  const pad = crop.out ? CROP_PAD : 0;
+  const pad = crop.out ? PAD_MAX : 0;
   const span = 1 + 2 * pad;
   const w = Math.min(Math.max(crop.w, MIN_CROP) * W, span * W, span * H * ratio);
   const h = w / ratio;
@@ -131,51 +135,9 @@ async function cutPhoto(
   if (!ctx || !blob) throw new Error("경계 안을 잘라 내지 못했습니다");
   return new File([blob], `${name.replace(/\.[^.]+$/, "")}.png`, { type: "image/png" });
 }
-const MAX_PROMPT = 2000; // 서버가 받는 지시문 길이 상한(바꿀 것과 지킬 것을 합친 길이)
-
-/** 요청마다 바꿀 수 있는 값 하나 — value 는 서버 설정의 기본값 */
-type Param = { name: string; value: number; min: number; max: number; step: number };
-
-/** 모델에 붙인 LoRA 하나 — name 은 서버 LoRA 폴더 기준 파일 이름, strength 는 세기(1 = 만든 그대로) */
-type Lora = { name: string; strength: number };
 
 /** LoRA 파일 이름을 화면에 적을 이름으로 — 확장자를 뗀다. */
 const loraLabel = (name: string) => name.replace(/\.safetensors$/, "");
-
-/**
- * 서버 LoRA 폴더에 있는 파일 하나 — tag 는 기능을 한 단어로 적은 이름(없으면 빈 문자열), note 는 용도,
- * models 는 쓸 수 있는 모델 이름(null = 가리지 않음), strength 는 붙일 때의 세기
- */
-type LoraFile = {
-  name: string;
-  tag: string;
-  note: string;
-  models: string[] | null;
-  strength: number;
-};
-
-/**
- * 고를 수 있는 편집 모델 — ready 는 서버에 모델 파일이 모두 있는지,
- * lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열), loras 는 화면에서 붙인 LoRA
- */
-type Model = {
-  name: string;
-  label: string;
-  note: string;
-  ready: boolean;
-  params: Param[];
-  lora: string;
-  loras: Lora[];
-};
-
-/** 제목을 붙여 저장한 지시문 — 바꿀 것과 지킬 것 중 한쪽은 비어 있어도 된다 */
-type SavedPrompt = { title: string; change: string; keep: string };
-
-/**
- * 복수 입력의 원본 한 장 — id 는 칸의 키, thumb 은 격자에 보이는 작은 그림의 주소(만드는 중이거나 못 만들면 빈 문자열),
- * state 는 이번 편집에서의 진행(빈 문자열 = 아직, running = 도는 중, done = 끝남)
- */
-type Source = { id: number; file: File; thumb: string; state: "" | "running" | "done" };
 
 /**
  * 사진을 격자에 보일 작은 그림으로 줄인다 — 큰 원본을 그대로 작게 보이면, 화면의 다른 곳이 바뀌어 다시 그릴 때마다
@@ -197,22 +159,6 @@ async function makeThumb(file: File): Promise<string> {
   if (!blob) throw new Error("작은 그림을 만들지 못했습니다");
   return URL.createObjectURL(blob);
 }
-
-/** 편집 결과 하나 — 어떤 모델·지시문·값으로 만들었는지와 걸린 시간을 함께 둔다 */
-type Result = {
-  id: number;
-  batch: number; // 한 번의 요청으로 함께 만든 결과끼리 같은 값
-  file: string; // 서버가 저장 폴더에 쓴 파일 이름 — 원본이름_s시드.png
-  favorite: boolean; // 서버의 favorite 폴더로 옮겼는지
-  image: string;
-  width: number;
-  height: number;
-  seconds: number;
-  stages: [string, number][];
-  model: string;
-  settings: string; // 쓴 값 요약(단계 수·시드 등)
-  prompt: string;
-};
 
 /**
  * 서버에 저장된 결과를 이 화면의 결과로 바꾼다 — 그림은 서버 주소로 보이고, 단계별 시간은 남아 있지 않다.
@@ -241,16 +187,10 @@ const fromStored = (r: StoredResult, id: number): Result => ({
   prompt: [r.change, r.keep].filter(Boolean).join(" "),
 });
 
-const SMALL_BUTTON =
-  "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
 // 도움말 표시(?) — 누르면 그 자리의 설명을 펴고 접는다
 const HELP_MARK =
   "inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border text-xs text-muted-foreground aria-expanded:border-primary aria-expanded:text-primary";
-const FIELD =
-  "rounded-full border border-border bg-card text-sm outline-none focus:border-primary disabled:opacity-40";
 const PHOTO = "w-full object-contain max-h-[70vh] landscape:lg:max-h-[calc(100vh-17rem)]";
-const PROMPT_BOX =
-  "w-full resize-y rounded-[18px] border border-border bg-card px-4 py-3 text-sm outline-none focus:border-primary";
 const TIDYING = "정리하는 중"; // 결과를 받은 뒤 서버가 뒷정리를 마칠 때까지의 단계 이름
 
 /**
@@ -320,21 +260,6 @@ export default function PhotoEditPage() {
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
   const [usedChanges, setUsedChanges] = useState<string[]>([]); // 이전에 결과를 만들 때 쓴 지시문(바꿀 것) — 최근 것부터
   const [libraryOpen, setLibraryOpen] = useState(false); // 저장한 지시문 창이 열려 있는지
-  const [saveTitle, setSaveTitle] = useState(""); // 저장할 때 붙일 제목
-  // 창에서 고치는 중인 저장 지시문 — origin 은 고치기 전 제목(목록에서 그 항목을 찾는 데 쓴다)
-  const [editing, setEditing] = useState<{
-    origin: string;
-    title: string;
-    change: ChangeForm;
-    keep: KeepForm;
-  } | null>(null);
-  const [libraryTab, setLibraryTab] = useState<"saved" | "translate" | "memo">("saved"); // 창에서 보는 탭
-  const [koChange, setKoChange] = useState(""); // 한글로 적은 바꿀 것
-  const [koKeep, setKoKeep] = useState(""); // 한글로 적은 지킬 것
-  const [enChange, setEnChange] = useState(""); // 영문으로 옮긴 바꿀 것(고칠 수 있다)
-  const [enKeep, setEnKeep] = useState(""); // 영문으로 옮긴 지킬 것(고칠 수 있다)
-  const [translating, setTranslating] = useState(false); // 번역이 도는 중인지
-  const [memo, setMemo] = useState(""); // 임시 메모 — 다듬는 중인 지시문을 적어 두는 곳
   const [results, setResults] = useState<Result[]>([]); // 오래된 것부터 — 목록은 뒤집어 보인다
   const [more, setMore] = useState(true); // 서버에 더 오래된 결과가 남았는지
   const loadingOlder = useRef(false); // 더 오래된 결과를 받는 중인지 — 겹쳐 받지 않게 한다
@@ -365,9 +290,11 @@ export default function PhotoEditPage() {
   const wheeledAt = useRef(0); // 휠로 마지막에 결과를 넘긴 때
 
   const shown = results.find((r) => r.id === shownId) ?? null;
+  // 보던 결과가 목록에서 빠졌으면(지우기) 남은 것 중 가장 최근 것을 보인다(렌더 중 조정, 맞춰지면 멈춘다)
+  if (shownId !== null && !shown) setShownId(results[results.length - 1]?.id ?? null);
   const cropping = crop.on && !whole; // 이 사진에 경계를 쓰는지
   const rect = cropping && srcSize ? cropRect(crop, srcSize) : null; // 경계 사각형(사진 픽셀)
-  const pad = cropping && crop.out ? CROP_PAD : 0; // 원본 칸이 사진 둘레에 보이는 빈 자리(사진 대비)
+  const pad = cropping && crop.out ? PAD_MAX : 0; // 원본 칸이 사진 둘레에 보이는 빈 자리(사진 대비)
   // 경계가 사진 밖으로 나가 있는지 — 그 자리는 흰색으로 보내고 지시문에 이어 그리라는 문장을 붙인다
   const padded =
     !!rect &&
@@ -437,17 +364,6 @@ export default function PhotoEditPage() {
   // 사진 합성 화면에서 넘겨받은 결과를 화면이 뜰 때 채운다
   const redoOnOpen = useEffectEvent((item: StoredResult, list: Model[]) => void redo(item, list));
 
-  // 다른 창(갤러리·다른 탭)이 알린 지우기·favorite 이동을 이 화면의 결과에 반영한다 — 새 결과 알림은 넘긴다
-  const onGalleryMessage = useEffectEvent((msg: GalleryMessage) => {
-    if (msg.type === "deleted") {
-      const rest = results.filter((x) => x.file !== msg.file);
-      if (rest.length === results.length) return;
-      setResults(rest);
-      if (shown?.file === msg.file) setShownId(rest[rest.length - 1]?.id ?? null);
-    } else if (msg.type === "favorite")
-      setResults((list) => list.map((x) => (x.file === msg.file ? { ...x, favorite: msg.on } : x)));
-  });
-
   // 모델 목록 — 마지막에 쓴 모델을 고르고, 없거나 파일이 없으면 준비된 첫 모델을 고른다.
   // 지시문 칸도 마지막에 쓴 그대로(끈 항목까지) 되살린다(마운트 후 — SSR 하이드레이션 불일치 방지)
   useEffect(() => {
@@ -463,44 +379,32 @@ export default function PhotoEditPage() {
         ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING && i !== WIDE && i !== SHARP) }
         : restoreKeep(lastKeep)
     );
-    setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");
     try {
       const last = JSON.parse(window.localStorage.getItem(CROP_STORAGE_KEY) ?? "null");
       if (last && typeof last === "object") setCrop({ ...DEFAULT_CROP, ...last });
     } catch {
       // 읽지 못하면 처음 값으로 둔다
     }
-    fetch(`${API_BASE}/api/photo/edit/models`)
-      .then((r) => r.json())
-      .then(
-        (j: {
-          models: Model[];
-          save_dir: string;
-          lora_dir: string;
-          lora_files: LoraFile[];
-          lora_strength: number[];
-        }) => {
-          setModels(j.models);
-          setSaveDir(j.save_dir);
-          setLoraDir(j.lora_dir);
-          setLoraFiles(j.lora_files);
-          setLoraStrength(j.lora_strength);
-          const last = window.localStorage.getItem(MODEL_STORAGE_KEY);
-          const usable = j.models.filter((m) => m.ready);
-          setModel((usable.find((m) => m.name === last) ?? usable[0] ?? j.models[0])?.name ?? "");
-          if (redoText) redoOnOpen(JSON.parse(redoText) as StoredResult, j.models);
-        }
-      )
+    fetchModels()
+      .then((j) => {
+        setModels(j.models);
+        setSaveDir(j.save_dir);
+        setLoraDir(j.lora_dir);
+        setLoraFiles(j.lora_files);
+        setLoraStrength(j.lora_strength);
+        const last = window.localStorage.getItem(MODEL_STORAGE_KEY);
+        const usable = j.models.filter((m) => m.ready);
+        setModel((usable.find((m) => m.name === last) ?? usable[0] ?? j.models[0])?.name ?? "");
+        if (redoText) redoOnOpen(JSON.parse(redoText) as StoredResult, j.models);
+      })
       .catch(() => setError("모델 목록을 가져오지 못했습니다(API 서버 확인)"));
     void fetchEngineOn().then(setEngineOn);
     onListEnd(); // 만든 결과 목록의 첫 묶음
-    fetch(`${API_BASE}/api/photo/edit/prompts`)
-      .then((r) => r.json())
-      .then((j: { prompts: SavedPrompt[] }) => setSaved(j.prompts))
+    api<{ prompts: SavedPrompt[] }>("/api/photo/edit/prompts")
+      .then((j) => setSaved(j.prompts))
       .catch(() => {});
-    fetch(`${API_BASE}/api/photo/edit/used`)
-      .then((r) => r.json())
-      .then((j: { changes: string[] }) => setUsedChanges(j.changes))
+    api<{ changes: string[] }>("/api/photo/edit/used")
+      .then((j) => setUsedChanges(j.changes))
       .catch(() => {});
   }, []);
 
@@ -545,20 +449,8 @@ export default function PhotoEditPage() {
     return () => box.removeEventListener("wheel", onWheel);
   }, [results, shownId, running, srcUrl, multi]);
 
-  // 저장한 지시문 창은 Esc 로 닫는다 — 지시문을 고치는 창이 떠 있으면 그 창만 닫는다
-  useEffect(() => {
-    if (!libraryOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (editing) {
-        setEditing(null);
-        return;
-      }
-      setLibraryOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [libraryOpen, editing]);
+  // 저장한 지시문 창을 닫는다 — 창의 Esc effect 가 쓰므로 늘 같은 함수다
+  const closeLibrary = useCallback(() => setLibraryOpen(false), []);
 
   /**
    * 원본 사진을 바꾼다.
@@ -601,13 +493,16 @@ export default function PhotoEditPage() {
   }
 
   /**
-   * 복수 입력의 원본 목록에서 사진을 뺀다.
+   * 복수 입력의 원본 목록에서 사진을 뺀다. 원본 격자(memo)에 넘기므로 목록이 바뀔 때만 새로 만든다.
    * @param id 뺄 사진의 번호 — 주지 않으면 전부 비운다
    */
-  function dropSources(id?: number) {
-    for (const x of sources) if (x.thumb && (!id || x.id === id)) URL.revokeObjectURL(x.thumb);
-    setSources(id ? sources.filter((x) => x.id !== id) : []);
-  }
+  const dropSources = useCallback(
+    (id?: number) => {
+      for (const x of sources) if (x.thumb && (!id || x.id === id)) URL.revokeObjectURL(x.thumb);
+      setSources(id ? sources.filter((x) => x.id !== id) : []);
+    },
+    [sources]
+  );
 
   // 끌어다 놓거나 붙여 넣은 사진 — 복수 입력이면 전부 목록에 더하고, 아니면 첫 장을 원본으로 쓴다
   const { dragOver, dragReject, dropProps } = useImageDropPaste((f, all) =>
@@ -799,8 +694,8 @@ export default function PhotoEditPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ loras: next }),
       });
-      const j = (await res.json()) as { loras: Lora[]; detail?: unknown };
-      if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : `HTTP ${res.status}`);
+      if (!res.ok) throw await failure(res);
+      const j = (await res.json()) as { loras: Lora[] };
       setModels(
         (list) => list && list.map((m) => (m.name === name ? { ...m, loras: j.loras } : m))
       );
@@ -808,107 +703,6 @@ export default function PhotoEditPage() {
     } catch (e) {
       setError(`LoRA 를 바꾸지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }
-
-  /**
-   * 저장한 지시문 목록을 서버에 통째로 바꿔 쓰고 화면에 반영한다.
-   * @param next 새 목록 전체
-   * @returns 저장했으면 true
-   */
-  async function storePrompts(next: SavedPrompt[]): Promise<boolean> {
-    try {
-      const res = await fetch(`${API_BASE}/api/photo/edit/prompts`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompts: next }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setSaved(((await res.json()) as { prompts: SavedPrompt[] }).prompts);
-      setError("");
-      return true;
-    } catch (e) {
-      setError(`지시문을 저장하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
-      return false;
-    }
-  }
-
-  /**
-   * 지시문을 적어 둔 제목으로 저장한다 — 같은 제목이 있으면 물어본 뒤 그 자리에 덮어쓴다.
-   * @param changeText 바꿀 것
-   * @param keepText 지킬 것
-   * @returns 저장했으면 true(제목·내용이 비었거나 덮어쓰기를 거절하면 false)
-   */
-  async function savePrompt(changeText: string, keepText: string): Promise<boolean> {
-    const item = { title: saveTitle.trim(), change: changeText.trim(), keep: keepText.trim() };
-    if (!item.title || (!item.change && !item.keep)) return false;
-    const exists = saved.some((p) => p.title === item.title);
-    if (exists && !window.confirm(`"${item.title}" 에 덮어쓸까요?`)) return false;
-    await storePrompts(
-      exists ? saved.map((p) => (p.title === item.title ? item : p)) : [...saved, item]
-    );
-    setSaveTitle("");
-    return true;
-  }
-
-  /** 한글로 적은 바꿀 것·지킬 것을 서버의 번역 모델로 영문 지시문으로 옮긴다. */
-  async function translateNotes() {
-    if (translating || (!koChange.trim() && !koKeep.trim())) return;
-    setTranslating(true);
-    setError("");
-    try {
-      const res = await fetch(`${API_BASE}/api/photo/edit/translate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ change: koChange, keep: koKeep }),
-      });
-      const j = (await res.json()) as { change: string; keep: string; detail?: string };
-      if (!res.ok) throw new Error(j.detail ?? `HTTP ${res.status}`);
-      setEnChange(j.change);
-      setEnKeep(j.keep);
-    } catch (e) {
-      setError(`번역하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setTranslating(false);
-    }
-  }
-
-  /**
-   * 저장해 둔 지시문 하나를 지금 두 칸의 내용으로 덮어쓴다(제목과 자리는 그대로).
-   * @param title 덮어쓸 지시문의 제목
-   */
-  async function overwritePrompt(title: string) {
-    const item = { title, change, keep };
-    if (!item.change && !item.keep) return;
-    if (!window.confirm(`"${title}" 을(를) 지금 지시문으로 덮어쓸까요?`)) return;
-    await storePrompts(saved.map((p) => (p.title === title ? item : p)));
-  }
-
-  /** 창에서 고친 저장 지시문을 그 자리에 저장한다 — 바꾼 제목이 다른 지시문과 겹치면 저장하지 않는다. */
-  async function saveEditing() {
-    if (!editing) return;
-    const item = {
-      title: editing.title.trim(),
-      change: changeText(editing.change),
-      keep: keepText(editing.keep),
-    };
-    if (!item.title || (!item.change && !item.keep)) return;
-    if (item.title !== editing.origin && saved.some((p) => p.title === item.title)) {
-      setError(`"${item.title}" 제목의 지시문이 이미 있습니다`);
-      return;
-    }
-    if (await storePrompts(saved.map((p) => (p.title === editing.origin ? item : p))))
-      setEditing(null);
-  }
-
-  /**
-   * 저장한 지시문을 두 칸에 넣고 창을 닫는다 — 저장할 때 비어 있던 쪽은 지금 칸을 그대로 둔다.
-   * @param p 불러올 지시문
-   */
-  function loadPrompt(p: SavedPrompt) {
-    const form = parsePrompt(p.change, p.keep);
-    if (changeText(form.change)) setChangeForm(form.change);
-    if (keepText(form.keep)) setKeepForm(form.keep);
-    setLibraryOpen(false);
   }
 
   /** 보이는 결과를 원본 자리로 옮긴다 — 그 위에 이어서 편집한다. */
@@ -925,13 +719,13 @@ export default function PhotoEditPage() {
    * 확인 창을 띄우지 않고 거절로 처리한다).
    * 지시문 칸의 바꿀 것은 지금 칸을 지우지 않고 그 결과의 문장과 같은 것만 켜며, 없는 문장은 추가 칸으로 더한다
    * (matchChange). 지킬 것은 그 결과에서 켠 항목대로 켜고 끈다.
-   * 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면을 건드리지 않고 그 항목을 sessionStorage 에 담아
+   * 사진 합성으로 만든 결과(isMerge)는 이 화면을 건드리지 않고 그 항목을 sessionStorage 에 담아
    * 사진 합성 화면으로 옮겨 간다 — 그 화면이 넘겨받아 되살린다.
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
    * @param list 모델 목록 — 화면이 뜨자마자 부를 때는 방금 받은 목록을 준다
    */
   async function redo(item: StoredResult, list: Model[] | null = models) {
-    if (item.merge || item.source2) {
+    if (isMerge(item)) {
       if (running) return;
       window.sessionStorage.setItem(MERGE_REDO_KEY, JSON.stringify(item));
       router.push("/studio/merge");
@@ -943,11 +737,7 @@ export default function PhotoEditPage() {
       return;
     }
     try {
-      const url = `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(item.source)}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      onPick(new File([blob], item.source_name ?? item.source, { type: blob.type }), true);
+      onPick(await fetchSource(item.source, item.source_name), true);
     } catch (e) {
       setError(`원본 사진을 가져오지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return;
@@ -963,51 +753,39 @@ export default function PhotoEditPage() {
     await storeLoras(m.name, item.loras ?? []);
   }
 
-  // 갤러리 창의 다시 만들기 — 받았다고 답하고 이 창을 앞으로 가져와 채운다
-  const onRedoMessage = useEffectEvent((e: MessageEvent<RedoMessage>) => {
-    const reply: RedoReply = {
-      type: REDO_REPLY,
-      note: running ? "지시 편집이 도는 중이라 다시 만들기를 하지 않았습니다" : "",
-    };
-    (e.source as Window | null)?.postMessage(reply, e.origin);
-    if (running) return;
-    window.focus();
-    void redo(e.data.item);
-  });
+  // 다른 창이 알린 지우기·favorite 이동을 이 화면의 결과에 반영하고(새 결과 알림은 넘긴다), 갤러리 창의 다시 만들기를 받는다
+  useGalleryLink(
+    running ? "지시 편집이 도는 중이라 다시 만들기를 하지 않았습니다" : "",
+    (msg) => {
+      if (msg.type === "deleted") setResults((list) => list.filter((x) => x.file !== msg.file));
+      else if (msg.type === "favorite")
+        setResults((list) =>
+          list.map((x) => (x.file === msg.file ? { ...x, favorite: msg.on } : x))
+        );
+    },
+    (item) => void redo(item)
+  );
 
-  // 다른 창의 알림(GALLERY_CHANNEL)과 갤러리 창의 다시 만들기(postMessage)를 받는다
-  useEffect(() => {
-    const channel = new BroadcastChannel(GALLERY_CHANNEL);
-    channel.onmessage = (e: MessageEvent<GalleryMessage>) => onGalleryMessage(e.data);
-    const onMessage = (e: MessageEvent<RedoMessage>) => {
-      if (e.origin === window.location.origin && e.data?.type === REDO_MESSAGE) onRedoMessage(e);
-    };
-    window.addEventListener("message", onMessage);
-    return () => {
-      channel.close();
-      window.removeEventListener("message", onMessage);
-    };
-  }, []);
+  // 화면을 떠날 때 원본과 복수 입력의 작은 그림 주소를 놓는다
+  const releaseUrls = useEffectEvent(() => {
+    for (const url of [srcUrl, ...sources.map((x) => x.thumb)]) if (url) URL.revokeObjectURL(url);
+  });
+  useEffect(() => () => releaseUrls(), []);
 
   /**
    * 결과 하나를 지운다 — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다).
+   * 만든 결과 목록(memo)에 넘기므로 늘 같은 함수다.
    * @param r 지울 결과
    */
-  async function remove(r: Result) {
+  const remove = useCallback(async (r: Result) => {
     try {
-      const url = `${API_BASE}/api/photo/edit/results/${encodeURIComponent(r.file)}`;
-      const res = await fetch(url, { method: "DELETE" });
-      // 404 = 파일이 이미 없다 — 화면에서만 뺀다
-      if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+      await deleteResult(r.file);
     } catch (e) {
       setError(`지우지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    const rest = results.filter((x) => x.id !== r.id);
-    setResults(rest);
-    if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
-    notifyGallery({ type: "deleted", file: r.file });
-  }
+    setResults((list) => list.filter((x) => x.id !== r.id));
+  }, []);
 
   /**
    * 결과를 서버의 favorite 폴더로 옮기거나, 이미 거기 있으면 저장 폴더로 되돌린다.
@@ -1041,24 +819,6 @@ export default function PhotoEditPage() {
       {turn && `${turn} · `}
       {stage} · {elapsed}초
     </div>
-  );
-
-  /**
-   * 결과 그림 귀퉁이에 놓는 작은 지우기 버튼.
-   * @param r 지울 결과
-   * @param small 썸네일용으로 더 작게 그릴지
-   */
-  const removeButton = (r: Result, small = false) => (
-    <button
-      onClick={() => void remove(r)}
-      aria-label={`${r.model} 결과 지우기`}
-      title="이 결과 지우기 — 저장된 파일도 지웁니다"
-      className={`absolute flex items-center justify-center rounded-full border border-border bg-background/90 leading-none cursor-pointer active:scale-95 transition-transform ${
-        small ? "right-0.5 top-0.5 h-5 w-5 text-xs" : "right-2 top-2 h-6 w-6 text-sm"
-      }`}
-    >
-      ×
-    </button>
   );
 
   return (
@@ -1430,38 +1190,7 @@ export default function PhotoEditPage() {
                           사진 여러 장을 여기에 끌어다 놓으세요
                         </div>
                       ) : (
-                        <div className="grid max-h-[70vh] grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2 overflow-y-auto rounded-[18px] border border-border bg-muted p-2 landscape:lg:max-h-[calc(100vh-17rem)]">
-                          {sources.map((s) => (
-                            <div key={s.id} className="relative" title={s.file.name}>
-                              {/* 줄인 그림을 보인다 — 만드는 중이거나 못 만든 사진은 빈 칸 */}
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={s.thumb || undefined}
-                                alt=""
-                                className={`aspect-[2/3] w-full rounded-lg border-2 bg-card object-cover object-top ${
-                                  s.state === "running" ? "border-primary" : "border-transparent"
-                                } ${s.state === "done" ? "opacity-50" : ""}`}
-                              />
-                              {s.state === "done" && (
-                                <span className="absolute left-1 top-1 rounded-full border border-border bg-background/90 px-1.5 text-xs">
-                                  완료
-                                </span>
-                              )}
-                              <button
-                                onClick={() => dropSources(s.id)}
-                                disabled={running}
-                                aria-label={`${s.file.name} 빼기`}
-                                title="이 사진 빼기"
-                                className="absolute right-0.5 top-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-xs leading-none transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                              >
-                                ×
-                              </button>
-                              <span className="block truncate text-xs text-muted-foreground">
-                                {s.file.name}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                        <SourceGrid sources={sources} running={running} onDrop={dropSources} />
                       )}
                       <p className="text-xs text-muted-foreground">
                         올린 순서대로 한 장씩 같은 지시로 편집합니다. 경계는 쓰지 않고 사진 전체를
@@ -1633,7 +1362,7 @@ export default function PhotoEditPage() {
                                   2 * (H - my) * ratio,
                                 ];
                                 const snapped = edges.find(
-                                  (edge) => Math.abs(w - edge) < CROP_SNAP * W
+                                  (edge) => Math.abs(w - edge) < EDGE_SNAP * W
                                 );
                                 w = Math.min(snapped ?? w, room);
                                 h = w / ratio;
@@ -1645,10 +1374,10 @@ export default function PhotoEditPage() {
                                 x = Math.min(Math.max(x0 + dx, l), r - w0);
                                 y = Math.min(Math.max(y0 + dy, t), b - h0);
                                 x =
-                                  [0, W - w0].find((edge) => Math.abs(x - edge) < CROP_SNAP * W) ??
+                                  [0, W - w0].find((edge) => Math.abs(x - edge) < EDGE_SNAP * W) ??
                                   x;
                                 y =
-                                  [0, H - h0].find((edge) => Math.abs(y - edge) < CROP_SNAP * H) ??
+                                  [0, H - h0].find((edge) => Math.abs(y - edge) < EDGE_SNAP * H) ??
                                   y;
                               }
                               d.last = {
@@ -1755,7 +1484,7 @@ export default function PhotoEditPage() {
                           편집하면 여기에 결과가 나옵니다
                         </span>
                       )}
-                      {shown && !preview && removeButton(shown)}
+                      {shown && !preview && <RemoveButton result={shown} onRemove={remove} />}
                       {badge}
                     </div>
                     {shown && (
@@ -1830,32 +1559,12 @@ export default function PhotoEditPage() {
                   편집하면 여기에 쌓입니다. 누르면 결과에 보입니다.
                 </p>
               )}
-              <div className="flex flex-wrap gap-3 landscape:lg:flex-col landscape:lg:flex-nowrap">
-                {[...results].reverse().map((r) => (
-                  <div key={r.id} className="relative">
-                    <button
-                      onClick={() => setShownId(r.id)}
-                      aria-pressed={r.id === shownId}
-                      title={r.prompt}
-                      className={`w-28 space-y-1 rounded-lg border p-1 text-left cursor-pointer active:scale-95 transition-transform landscape:lg:w-full ${
-                        r.id === shownId ? "border-primary" : "border-border"
-                      }`}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={r.image}
-                        alt=""
-                        className="aspect-[2/3] w-full rounded-md object-cover object-top"
-                      />
-                      <span className="block truncate text-xs">{r.model}</span>
-                      <span className="block text-xs text-muted-foreground tabular-nums">
-                        {r.seconds}초
-                      </span>
-                    </button>
-                    {removeButton(r, true)}
-                  </div>
-                ))}
-              </div>
+              <ResultList
+                results={results}
+                shownId={shownId}
+                onShow={setShownId}
+                onRemove={remove}
+              />
               <div ref={listEnd} className="h-px" />
             </aside>
           </div>
@@ -1921,275 +1630,19 @@ export default function PhotoEditPage() {
         </div>
       </main>
 
-      {/* 저장한 지시문 — 지금 지시문에 제목을 붙여 저장하고, 저장해 둔 것을 불러오거나 지운다.
-          "임시 메모" 탭은 자유롭게 적는 칸 하나다. 바깥을 누르거나 Esc 로 닫는다 */}
-      {libraryOpen && (
-        <div
-          role="dialog"
-          aria-label="저장한 지시문"
-          onClick={() => setLibraryOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-full w-full max-w-[1100px] flex-col gap-4 rounded-[18px] border border-border bg-card p-5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                {(["saved", "translate", "memo"] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    onClick={() => setLibraryTab(tab)}
-                    aria-pressed={libraryTab === tab}
-                    className={`${SMALL_BUTTON} ${libraryTab === tab ? "border-primary text-primary" : ""}`}
-                  >
-                    {{ saved: "저장한 지시문", translate: "한글로 쓰기", memo: "임시 메모" }[tab]}
-                  </button>
-                ))}
-              </div>
-              <button onClick={() => setLibraryOpen(false)} className={SMALL_BUTTON}>
-                닫기
-              </button>
-            </div>
-
-            {libraryTab === "memo" && (
-              <div className="flex min-h-0 flex-1 flex-col gap-2">
-                <textarea
-                  value={memo}
-                  onChange={(e) => {
-                    setMemo(e.target.value);
-                    window.localStorage.setItem(MEMO_STORAGE_KEY, e.target.value);
-                  }}
-                  rows={20}
-                  placeholder="다듬는 중인 지시문이나 생각나는 문장을 자유롭게 적어 둡니다."
-                  aria-label="임시 메모"
-                  className={`${PROMPT_BOX} min-h-0 flex-1 bg-background`}
-                />
-                <p className="text-xs text-muted-foreground">
-                  적는 대로 이 브라우저에 보관합니다. 지시문 칸과는 따로이고, 편집할 때 보내지
-                  않습니다.
-                </p>
-              </div>
-            )}
-
-            {/* 한글로 쓰기 — 왼쪽에 한글, 오른쪽에 옮긴 영문(고칠 수 있다). 영문을 제목을 붙여 저장한다 */}
-            {libraryTab === "translate" && (
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-                <div className="grid gap-3 md:grid-cols-2">
-                  {(
-                    [
-                      ["바꿀 것 — 한글", koChange, setKoChange, "예: 배경은 노을 지는 해변으로"],
-                      ["바꿀 것 — 영문", enChange, setEnChange, ""],
-                      ["지킬 것 — 한글", koKeep, setKoKeep, "예: 얼굴과 자세는 그대로"],
-                      ["지킬 것 — 영문", enKeep, setEnKeep, ""],
-                    ] as const
-                  ).map(([label, value, set, placeholder]) => (
-                    <label key={label} className="space-y-1">
-                      <span className="text-sm font-semibold tracking-tight">{label}</span>
-                      <textarea
-                        value={value}
-                        onChange={(e) => set(e.target.value)}
-                        rows={8}
-                        maxLength={MAX_PROMPT}
-                        placeholder={placeholder}
-                        className={`${PROMPT_BOX} bg-background`}
-                      />
-                    </label>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => void translateNotes()}
-                    disabled={translating || (!koChange.trim() && !koKeep.trim())}
-                    className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
-                  >
-                    {translating ? "번역하는 중…" : "영문으로 번역"}
-                  </button>
-                  {saved.length > 0 && (
-                    <select
-                      value={saved.some((p) => p.title === saveTitle) ? saveTitle : ""}
-                      onChange={(e) => setSaveTitle(e.target.value)}
-                      aria-label="덮어쓸 저장한 지시문"
-                      className={`${FIELD} max-w-[16rem] px-4 py-2`}
-                    >
-                      <option value="">새 제목으로 저장</option>
-                      {saved.map((p) => (
-                        <option key={p.title} value={p.title}>
-                          {p.title}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <input
-                    value={saveTitle}
-                    onChange={(e) => setSaveTitle(e.target.value)}
-                    maxLength={100}
-                    placeholder="제목"
-                    aria-label="저장할 지시문의 제목"
-                    className={`${FIELD} min-w-0 flex-1 px-4 py-2`}
-                  />
-                  <button
-                    onClick={() =>
-                      void savePrompt(enChange, enKeep).then((ok) => ok && setLibraryTab("saved"))
-                    }
-                    disabled={!saveTitle.trim() || (!enChange.trim() && !enKeep.trim())}
-                    className={SMALL_BUTTON}
-                  >
-                    {saved.some((p) => p.title === saveTitle.trim())
-                      ? "이 지시문에 덮어쓰기"
-                      : "지시문으로 저장"}
-                  </button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  한 줄에 하나씩 한글로 적고 번역하면 편집 모델이 잘 따르는 영문 문장으로 옮깁니다.
-                  영문은 고쳐 쓸 수 있고, 새 제목을 적거나 목록에서 저장한 지시문을 골라
-                  저장합니다(고르면 그 지시문을 덮어씁니다). 편집 엔진이 켜져 있으면 번역이 느릴 수
-                  있고, 편집이 도는 중에는 번역하지 못합니다.
-                </p>
-              </div>
-            )}
-
-            {libraryTab === "saved" && (
-              <>
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      value={saveTitle}
-                      onChange={(e) => setSaveTitle(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void savePrompt(change, keep);
-                      }}
-                      maxLength={100}
-                      placeholder="제목"
-                      aria-label="저장할 지시문의 제목"
-                      className={`${FIELD} min-w-0 flex-1 px-4 py-2`}
-                    />
-                    <button
-                      onClick={() => void savePrompt(change, keep)}
-                      disabled={!saveTitle.trim() || (!change && !keep)}
-                      className={SMALL_BUTTON}
-                    >
-                      지금 지시문 저장
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    지금 켜 둔 바꿀 것과 지킬 것을 이 제목으로 저장합니다(끈 항목은 저장하지
-                    않습니다). 한쪽만 적어 저장해도 되고, 같은 제목이 있으면 덮어씁니다.
-                  </p>
-                </div>
-
-                {saved.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">저장한 지시문이 없습니다.</p>
-                ) : (
-                  <ul className="min-h-0 flex-1 space-y-3 overflow-y-auto">
-                    {saved.map((p) => (
-                      <li
-                        key={p.title}
-                        className="space-y-2 rounded-[18px] border border-border bg-background p-4"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="min-w-0 flex-1 break-words text-sm font-semibold tracking-tight">
-                            {p.title}
-                          </h3>
-                          <button onClick={() => loadPrompt(p)} className={SMALL_BUTTON}>
-                            불러오기
-                          </button>
-                          <button
-                            onClick={() =>
-                              setEditing({
-                                origin: p.title,
-                                title: p.title,
-                                ...parsePrompt(p.change, p.keep),
-                              })
-                            }
-                            title="저장해 둔 제목과 내용을 고치는 창을 엽니다"
-                            className={SMALL_BUTTON}
-                          >
-                            고치기
-                          </button>
-                          <button
-                            onClick={() => void overwritePrompt(p.title)}
-                            disabled={!change && !keep}
-                            title="지금 켜 둔 바꿀 것과 지킬 것으로 이 지시문을 바꿉니다"
-                            className={SMALL_BUTTON}
-                          >
-                            덮어쓰기
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`"${p.title}" 을(를) 지울까요?`))
-                                void storePrompts(saved.filter((x) => x.title !== p.title));
-                            }}
-                            className={SMALL_BUTTON}
-                          >
-                            삭제
-                          </button>
-                        </div>
-                        {p.change && (
-                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                            <span className="text-foreground">바꿀 것</span> {p.change}
-                          </p>
-                        )}
-                        {p.keep && (
-                          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                            <span className="text-foreground">지킬 것</span> {p.keep}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
-            {error && <p className="text-xs text-destructive">{error}</p>}
-          </div>
-        </div>
-      )}
-
-      {/* 저장한 지시문 고치기 — 저장한 지시문 창 위에 뜬다. 고치던 내용을 잃지 않게 바깥을 눌러도 닫지 않는다 */}
-      {editing && (
-        <div
-          role="dialog"
-          aria-label="저장한 지시문 고치기"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4"
-        >
-          <div className="flex max-h-full w-full max-w-[640px] flex-col gap-4 rounded-[18px] border border-border bg-card p-5">
-            <input
-              value={editing.title}
-              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-              maxLength={100}
-              placeholder="제목"
-              aria-label="지시문 제목"
-              className={`${FIELD} w-full px-4 py-2`}
-            />
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <PromptFields
-                change={editing.change}
-                keep={editing.keep}
-                onChange={(form) => setEditing((prev) => prev && { ...prev, change: form })}
-                onKeep={(form) => setEditing((prev) => prev && { ...prev, keep: form })}
-                maxLength={MAX_PROMPT}
-                used={usedByField}
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              {error && <p className="min-w-0 flex-1 text-xs text-destructive">{error}</p>}
-              <button onClick={() => setEditing(null)} className={SMALL_BUTTON}>
-                취소
-              </button>
-              <button
-                onClick={() => void saveEditing()}
-                disabled={
-                  !editing.title.trim() || (!changeText(editing.change) && !keepText(editing.keep))
-                }
-                className={`${SMALL_BUTTON} border-primary text-primary`}
-              >
-                저장
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PromptLibrary
+        open={libraryOpen}
+        onClose={closeLibrary}
+        saved={saved}
+        onSaved={setSaved}
+        change={change}
+        keep={keep}
+        onChange={setChangeForm}
+        onKeep={setKeepForm}
+        used={usedByField}
+        error={error}
+        onError={setError}
+      />
     </div>
   );
 }

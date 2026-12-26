@@ -57,6 +57,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.deps import require_local
 from apps.api.routers._gpu import gpu_busy
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
 from packages.photo import portrait as P
@@ -72,13 +73,15 @@ Work = Callable[[Callable[[dict[str, Any]], None], Callable[[], bool]], None]
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "portrait endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "portrait endpoints are localhost-only")
 
 
 def _gpu_free(*keep: str) -> None:
-    """무거운 잡이 돌면 409, 아니면 이 요청이 쓰는 모델(keep)만 GPU 에 남긴다."""
+    """무거운 잡이 돌면 409, 아니면 이 요청이 쓰는 모델(keep)만 GPU 에 남긴다.
+
+    모델을 내리느라 오래 걸릴 수 있어 async 라우트에서는 `asyncio.to_thread` 로 부른다.
+    """
     busy = gpu_busy(*keep)
     if busy:
         raise HTTPException(409, busy)
@@ -237,7 +240,7 @@ def frame(name: str, t: float | None = None) -> Response:
 async def extract(request: Request, body: PersonPick) -> StreamingResponse:
     """장면에서 누른 사람을 잘라 내고 같은 소스의 다른 장면에서도 찾아, 진행과 결과를 SSE 로 돌려준다."""
     _localhost_only(request)
-    _gpu_free("cutout", "faces")
+    await asyncio.to_thread(_gpu_free, "cutout", "faces")
 
     def work(emit: Callable[[dict[str, Any]], None], stopped: Callable[[], bool]) -> None:
         last = -1
@@ -346,7 +349,7 @@ def delete_reference(request: Request, ref_id: str) -> dict[str, Any]:
 async def scan(request: Request, body: ScanRequest) -> StreamingResponse:
     """소스를 훑어 후보를 고르고 진행과 결과를 SSE 로 돌려준다(이전 후보·조합은 지운다)."""
     _localhost_only(request)
-    _gpu_free("faces")
+    await asyncio.to_thread(_gpu_free, "faces")
 
     def work(emit: Callable[[dict[str, Any]], None], stopped: Callable[[], bool]) -> None:
         last = -1
@@ -384,7 +387,7 @@ def candidate_image(name: str, id: str, kind: str = "frame") -> FileResponse:
 async def variants(request: Request, body: VariantRequest) -> StreamingResponse:
     """후보 하나를 고른 값의 모든 조합으로 만들고, 하나가 끝날 때마다 SSE 로 알린다."""
     _localhost_only(request)
-    _gpu_free("faces", "restore")
+    await asyncio.to_thread(_gpu_free, "faces", "restore")
 
     def work(emit: Callable[[dict[str, Any]], None], stopped: Callable[[], bool]) -> None:
         P.make_variants(
@@ -424,7 +427,7 @@ def keep(request: Request, body: KeepRequest) -> dict[str, Any]:
 
 @router.get("/results")
 def results() -> dict[str, Any]:
-    """보관한 사진 목록(최근 것부터)."""
+    """보관한 사진 목록(이름순)."""
     return {"results": P.list_results()}
 
 
@@ -432,7 +435,7 @@ def results() -> dict[str, Any]:
 async def enhance_result(request: Request, body: EnhanceRequest) -> StreamingResponse:
     """보관한 사진 한 장을 고른 값의 모든 조합으로 만들고, 하나가 끝날 때마다 SSE 로 알린다."""
     _localhost_only(request)
-    _gpu_free("faces", "restore")
+    await asyncio.to_thread(_gpu_free, "faces", "restore")
 
     def work(emit: Callable[[dict[str, Any]], None], stopped: Callable[[], bool]) -> None:
         P.enhance_result(body.file, body.bright, body.enhance, body.face, emit, stopped)

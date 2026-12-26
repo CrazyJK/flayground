@@ -17,6 +17,7 @@ import logging
 
 import httpx
 
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -33,8 +34,7 @@ def resident_models() -> list[str]:
 
 def _set_keep_alive(model: str, keep_alive: int) -> None:
     """프롬프트 없이 /api/generate 호출 → keep_alive 만 적용(=-1 적재 / =0 해제)."""
-    cfg = load_config()
-    url = cfg["server"]["ollama"].rstrip("/") + "/api/generate"
+    url = ollama_url("/api/generate")
     try:
         httpx.post(url, json={"model": model, "keep_alive": keep_alive}, timeout=120.0)
     except Exception as e:  # noqa: BLE001 — best-effort
@@ -54,10 +54,8 @@ def unload_all_models() -> None:
     OLLAMA_KEEP_ALIVE=-1 전역 설정 시 검색 qwen 뿐 아니라 caption 의 비전 모델도
     영구 상주하므로, GPU 중량 단계 진입 전 전부 비운다. best-effort.
     """
-    cfg = load_config()
-    base = cfg["server"]["ollama"].rstrip("/")
     try:
-        loaded = httpx.get(base + "/api/ps", timeout=10.0).json().get("models", [])
+        loaded = httpx.get(ollama_url("/api/ps"), timeout=10.0).json().get("models", [])
     except Exception as e:  # noqa: BLE001
         log.warning("적재 모델 조회 실패(상주 모델만 언로드): %s", e)
         unload_resident_llm()

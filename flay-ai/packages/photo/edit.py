@@ -37,6 +37,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import random
 import re
 import shutil
@@ -44,6 +45,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,7 @@ from PIL import Image, ImageOps
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from packages.jsonfile import write_json_atomic
 from packages.settings import load_config, repo_path
 
 log = logging.getLogger(__name__)
@@ -102,6 +105,8 @@ _engine: subprocess.Popen | None = (
 )
 _engine_log: Any = None  # 그 ComfyUI 의 실행 기록 파일(comfy.log)
 _engine_model: str | None = None  # 켜 둔 ComfyUI 가 마지막으로 돌린 모델 — 그 모델이 GPU 에 올라가 있다
+# 결과 경로 -> (결과·정보 파일의 수정 시각과 크기, 만든 정보, 정보를 읽었는지) — 바뀌지 않은 결과를 다시 읽지 않는다(_result_info)
+_info_cache: dict[Path, tuple[tuple[Any, ...], dict[str, Any], bool]] = {}
 
 
 class EditError(Exception):
@@ -236,10 +241,7 @@ def save_result(png: bytes, source: str, seed: int, info: dict[str, Any]) -> str
         n += 1
         name = f"{base}-{n}.png"
     (folder / name).write_bytes(png)
-    text = json.dumps(info, ensure_ascii=False, indent=2)
-    side = info_path(folder / name)
-    side.parent.mkdir(exist_ok=True)
-    side.write_text(text, encoding="utf-8", newline="\n")
+    write_json_atomic(info_path(folder / name), info, indent=2)
     return name
 
 
@@ -279,6 +281,48 @@ def source_path(name: str) -> Path:
     return path
 
 
+def _result_info(path: Path, stat: os.stat_result) -> tuple[dict[str, Any], bool]:
+    """결과 하나의 만든 정보 — 정보가 없거나 읽히지 않으면 그림 머리에서 읽은 크기만 든다.
+
+    결과와 정보 파일의 수정 시각·크기가 그대로면 앞서 읽은 것을 돌려준다(돌려받은 값은 고치지 않는다).
+
+    Args:
+        path: 결과 PNG 파일 경로.
+        stat: 그 파일의 stat.
+
+    Returns:
+        (만든 정보, 정보 파일이 있는데 읽지 못했으면 False).
+    """
+    side = info_path(path)
+    try:
+        side_stat = side.stat()
+        side_key = (side_stat.st_mtime_ns, side_stat.st_size)
+    except FileNotFoundError:
+        side_key = None
+    key = (stat.st_mtime_ns, stat.st_size, side_key)
+    hit = _info_cache.get(path)
+    if hit and hit[0] == key:
+        return hit[1], hit[2]
+    info: dict[str, Any] = {}
+    readable = keep = True  # keep — 잠깐 잠긴 것일 수 있는 읽기 실패(OSError)는 기억하지 않는다
+    if side_key:
+        try:
+            info = json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("결과 정보 파일을 읽지 못했습니다(%s): %s", side, e)
+            readable, keep = False, isinstance(e, ValueError)
+    if "width" not in info:
+        # 만든 정보가 없으면 그림 머리만 읽어 크기를 채운다 — 깨진 파일 하나가 목록 전체를 막지 않게 한다
+        try:
+            with Image.open(path) as im:
+                info["width"], info["height"] = im.size
+        except OSError:
+            keep = False
+    if keep:
+        _info_cache[path] = (key, info, readable)
+    return info, readable
+
+
 def list_results(
     limit: int | None = None, after: str = "", origin: str = ""
 ) -> list[dict[str, Any]]:
@@ -295,39 +339,33 @@ def list_results(
         최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), bytes(파일 크기), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
         (model·label·change·keep·seed·options·lora·loras·source·source_name·width·height·seconds, 사진 두 장이면
         source2·source2_name, 사진 합성 화면이 보냈으면 merge — 화면 상태와 bg·bg_name·target·target_name·cut)이고,
-        정보 파일이 없는 결과는 file·created·favorite·bytes 와 그림에서 읽은 width·height 만 든다(그림으로 읽히지 않으면 크기 없이).
+        정보 파일이 없거나 읽히지 않는 결과는 file·created·favorite·bytes 와 그림에서 읽은 width·height 만 든다(그림으로 읽히지 않으면 크기 없이).
     """
     paths = [*save_dir().glob("*.png"), *favorite_dir().glob("*.png")]
-    paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for gone in set(_info_cache).difference(paths):
+        _info_cache.pop(gone, None)
+    files = [(p, p.stat()) for p in paths]
+    files.sort(key=lambda f: f[1].st_mtime, reverse=True)
     if after:
-        names = [p.name for p in paths]
-        paths = paths[names.index(after) + 1 :] if after in names else []
+        names = [p.name for p, _ in files]
+        files = files[names.index(after) + 1 :] if after in names else []
+    favorites = favorite_dir()
     out: list[dict[str, Any]] = []
-    for path in paths:
+    for path, stat in files:
         if limit is not None and len(out) >= limit:
             break
-        side = info_path(path)
-        info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+        info, _ = _result_info(path, stat)
         if origin:
             merged = info.get("merge") or info.get("source2")
             if origin != ("merge" if merged else "edit" if info.get("model") else ""):
                 continue
-        if "width" not in info:
-            # 만든 정보가 없으면 그림 머리만 읽어 크기를 채운다 — 깨진 파일 하나가 목록 전체를 막지 않게 한다
-            try:
-                with Image.open(path) as im:
-                    info["width"], info["height"] = im.size
-            except OSError:
-                pass
-        stat = path.stat()
         made = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds")
-        favorite = path.parent == favorite_dir()
         out.append(
             {
                 **info,
                 "file": path.name,
                 "created": made,
-                "favorite": favorite,
+                "favorite": path.parent == favorites,
                 "bytes": stat.st_size,
             }
         )
@@ -359,7 +397,7 @@ def _dhash(path: Path) -> int:
         OSError: 그림으로 열리지 않을 때.
     """
     with Image.open(path) as im:
-        small = im.convert("L").resize((_HASH_SIDE + 1, _HASH_SIDE), Image.BILINEAR)
+        small = im.convert("L").resize((_HASH_SIDE + 1, _HASH_SIDE), Image.Resampling.BILINEAR)
     px = small.tobytes()  # 흑백이라 화소 하나가 한 바이트
     bits = 0
     for y in range(_HASH_SIDE):
@@ -402,7 +440,7 @@ def similar_groups() -> list[list[str]]:
         hashes[path.name] = value
         cache[path.name] = {"bytes": size, "hash": f"{value:x}"}
     if cache != old:
-        cache_file.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        write_json_atomic(cache_file, cache)
 
     # 묶기 — 문턱 이하인 쌍을 union-find 로 잇는다
     names = sorted(hashes)
@@ -481,6 +519,7 @@ def delete_result(name: str) -> None:
     """저장 폴더의 결과 파일 하나를 지운다(되돌릴 수 없다).
 
     만든 정보 파일도 함께 지우고, 그 결과의 원본(둘째 사진·합성 원본 포함)을 쓰는 다른 결과가 없으면 원본도 지운다.
+    정보를 읽지 못하는 다른 결과가 있으면 그것이 무엇을 쓰는지 알 수 없으므로 원본을 지우지 않는다.
 
     Args:
         name: 지울 파일 이름 — 폴더 없이 `.png` 로 끝나는 이름만 받는다.
@@ -490,13 +529,18 @@ def delete_result(name: str) -> None:
     """
     path = result_path(name)
     side = info_path(path)
+    info, _ = _result_info(path, path.stat())
     path.unlink()
     if not side.is_file():
         return
-    info = json.loads(side.read_text(encoding="utf-8"))
     side.unlink()
-    used = {s for r in list_results() for s in _source_refs(r)}
-    for source in _source_refs(info) - used:
+    rest = [_result_info(p, p.stat()) for d in (save_dir(), favorite_dir()) for p in d.glob("*.png")]
+    used = {s for r, _ in rest for s in _source_refs(r)}
+    unused = _source_refs(info) - used
+    if unused and not all(readable for _, readable in rest):
+        log.warning("읽지 못한 결과 정보가 있어 원본을 지우지 않습니다: %s", ", ".join(unused))
+        return
+    for source in unused:
         (source_dir() / source).unlink(missing_ok=True)
 
 
@@ -523,10 +567,7 @@ def save_prompts(prompts: list[dict[str, str]]) -> None:
     Args:
         prompts: `{title, change, keep}` 목록 — 화면이 더하고 고치고 뺀 결과 전체.
     """
-    path = prompts_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(prompts, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    write_json_atomic(prompts_file(), prompts, indent=2)
 
 
 def loras_file() -> Path:
@@ -639,10 +680,7 @@ def save_loras(model: str, loras: list[dict[str, Any]]) -> list[dict[str, Any]]:
         stored[model] = cleaned
     else:
         stored.pop(model, None)
-    path = loras_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(stored, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    write_json_atomic(loras_file(), stored, indent=2)
     return cleaned
 
 
@@ -961,6 +999,223 @@ def close_lines(text: str) -> str:
     return "\n".join(lines)
 
 
+@dataclass
+class _Job:
+    """검사를 마친 편집 한 건 — `_prepare` 가 만들고 `edit`·`_save_edit` 가 쓴다."""
+
+    name: str  # 모델 이름
+    model: dict[str, Any]  # 요청 값과 LoRA 를 반영한 모델 설정
+    megapixels: float
+    change: str  # 바꿀 것(받은 그대로)
+    keep: str  # 지킬 것(받은 그대로)
+    seed: int
+    source: Image.Image  # 방향을 바로잡은 원본
+    source_format: str
+    second: Image.Image | None
+    second_format: str
+    merge_formats: dict[str, str]
+    graph: dict[str, dict[str, Any]]
+    stages: dict[str, str]
+
+
+def _prepare(
+    data: bytes,
+    prompt: str,
+    name: str,
+    seed: int | None,
+    options: dict[str, float] | None,
+    keep: str,
+    data2: bytes | None,
+    loras: list[dict[str, Any]] | None,
+    merge_files: dict[str, tuple[bytes, str]] | None,
+) -> _Job:
+    """편집 입력을 검사하고 실행할 그래프까지 만든다 — 엔진과 파일은 건드리지 않는다.
+
+    Args:
+        인자는 `edit` 와 같다. merge_files 는 merge 가 없으면 None 으로 받는다.
+
+    Returns:
+        실행할 준비가 된 편집 한 건.
+
+    Raises:
+        EditError: 입력이 잘못됐거나 이미 편집 중일 때.
+    """
+    cfg = edit_config()
+    model = cfg["models"].get(name)
+    if model is None:
+        raise EditError(f"모델은 {'·'.join(cfg['models'])} 중 하나여야 합니다")
+    model, megapixels = apply_options(model, options)
+    if loras is not None:
+        # 이번 요청에만 쓰는 LoRA — 붙여 둔 목록 대신 쓴다
+        model["loras"] = check_loras(loras)
+    else:
+        # 이 모델에 붙여 둔 LoRA — 붙인 뒤에 파일이 지워졌으면 ComfyUI 에 넘기기 전에 알린다
+        model["loras"] = load_loras().get(name, [])
+        gone = [lora["name"] for lora in model["loras"] if lora["name"] not in lora_files()]
+        if gone:
+            raise EditError(
+                f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
+            )
+    # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
+    change, keep = prompt.strip(), keep.strip()
+    prompt = " ".join(close_lines(t) for t in (change, keep) if t)
+    if not prompt or len(prompt) > MAX_PROMPT:
+        raise EditError(f"지시문은 바꿀 것과 지킬 것을 합쳐 1~{MAX_PROMPT}자여야 합니다")
+    try:
+        opened = Image.open(io.BytesIO(data))
+        source_format = (opened.format or "png").lower()
+        source = ImageOps.exif_transpose(opened).convert("RGB")
+    except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+        raise EditError("사진을 읽지 못했습니다") from e
+    second, second_format = None, ""
+    if data2 is not None:
+        try:
+            opened = Image.open(io.BytesIO(data2))
+            second_format = (opened.format or "png").lower()
+            second = ImageOps.exif_transpose(opened).convert("RGB")
+        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+            raise EditError("둘째 사진을 읽지 못했습니다") from e
+    merge_formats: dict[str, str] = {}
+    for key, (raw, _) in (merge_files or {}).items():
+        try:
+            merge_formats[key] = (Image.open(io.BytesIO(raw)).format or "png").lower()
+        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
+            raise EditError(f"합성 원본 사진({key})을 읽지 못했습니다") from e
+    if _running:
+        raise EditError("다른 편집이 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
+    seed = random.randrange(2**48) if seed is None else seed
+
+    graph, stages = build_graph(
+        model, "source.png", prompt, seed, megapixels, "source2.png" if second else None
+    )
+    # 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않는다 — 저장 이름을 매번 달리해, 똑같은 요청을
+    # 되풀이해도 결과 파일이 새로 나오게 한다
+    for node in graph.values():
+        if node["class_type"] == "SaveImage":
+            node["inputs"]["filename_prefix"] = f"edit_{uuid.uuid4().hex[:8]}"
+    return _Job(
+        name=name,
+        model=model,
+        megapixels=megapixels,
+        change=change,
+        keep=keep,
+        seed=seed,
+        source=source,
+        source_format=source_format,
+        second=second,
+        second_format=second_format,
+        merge_formats=merge_formats,
+        graph=graph,
+        stages=stages,
+    )
+
+
+def _start_engine(cfg: dict[str, Any], work: Path) -> subprocess.Popen:
+    """ComfyUI 를 띄우고 켜 둔 엔진으로 기억한다 — 요청을 받을 때까지 기다리지는 않는다(`_wait_engine`).
+
+    Args:
+        cfg: `photo.edit` 설정.
+        work: 입력·출력·실행 기록을 두는 작업 폴더.
+
+    Returns:
+        띄운 프로세스.
+    """
+    global _engine, _engine_log
+    comfy, port = Path(cfg["comfy_dir"]), int(cfg["comfy_port"])
+    cmd = [comfy / "python_embeded" / "python.exe", "-s", comfy / "ComfyUI" / "main.py"]
+    cmd += ["--listen", "127.0.0.1", "--port", port, "--disable-auto-launch"]
+    cmd += ["--input-directory", work / "in", "--output-directory", work / "out"]
+    # 그리는 단계마다 미리보기를 받는다 — latent2rgb 는 잠재 표현(모델이 다루는 압축된 그림)에
+    # 행렬 하나를 곱해 색으로 바꿀 뿐이라 모델을 더 올리지 않고 시간도 거의 들지 않는다
+    cmd += ["--preview-method", "latent2rgb"]
+    _engine_log = (work / "comfy.log").open("wb")
+    _engine = subprocess.Popen(
+        [str(c) for c in cmd] + [str(a) for a in cfg.get("comfy_args") or []],
+        cwd=comfy,
+        stdin=subprocess.DEVNULL,
+        stdout=_engine_log,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    return _engine
+
+
+async def _wait_engine(http: httpx.AsyncClient, proc: subprocess.Popen, timeout: float) -> None:
+    """방금 띄운 ComfyUI 가 요청을 받을 때까지 기다린다.
+
+    Args:
+        http: ComfyUI 주소로 연 HTTP 클라이언트.
+        proc: 띄운 프로세스.
+        timeout: 기다리는 한도(초).
+
+    Raises:
+        EditError: 프로세스가 꺼졌거나 제시간에 뜨지 않았을 때.
+    """
+    deadline = time.perf_counter() + timeout
+    while True:
+        if proc.poll() is not None:
+            raise EditError("편집 엔진(ComfyUI)이 뜨지 못했습니다")
+        try:
+            if (await http.get("/system_stats")).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        if time.perf_counter() > deadline:
+            raise EditError("편집 엔진(ComfyUI)이 제시간에 뜨지 않았습니다")
+        await asyncio.sleep(0.5)
+
+
+def _save_edit(
+    job: _Job,
+    png: bytes,
+    t0: float,
+    data: bytes,
+    source_name: str,
+    data2: bytes | None,
+    source2_name: str,
+    merge: dict[str, Any] | None,
+    merge_files: dict[str, tuple[bytes, str]] | None,
+) -> tuple[str, int, int]:
+    """편집 결과를 원본·만든 정보와 함께 저장한다.
+
+    Args:
+        job: 돌린 편집.
+        png: 결과 PNG 파일 내용.
+        t0: 편집을 시작한 시각(perf_counter) — 만든 정보의 seconds 를 잰다.
+        나머지는 `edit` 와 같다.
+
+    Returns:
+        (저장한 파일 이름, 결과 너비, 높이).
+    """
+    with Image.open(io.BytesIO(png)) as result:
+        width, height = result.size
+    # 만든 정보 — 갤러리에서 보고, 같은 설정으로 다시 만들 때 화면을 채우는 데 쓴다
+    used = tunables(job.model)
+    if "megapixels" in used:
+        used["megapixels"] = job.megapixels
+    info: dict[str, Any] = {
+        "model": job.name,
+        "label": job.model["label"],
+        "change": job.change,
+        "keep": job.keep,
+        "seed": job.seed,
+        "options": used,
+        "lora": job.model.get("lora", ""),
+        "loras": job.model["loras"],
+        "source": save_source(data, job.source_format),
+        "source_name": source_name,
+        "width": width,
+        "height": height,
+        "seconds": round(time.perf_counter() - t0, 1),
+    }
+    if data2 is not None:
+        info["source2"] = save_source(data2, job.second_format)
+        info["source2_name"] = source2_name
+    if merge is not None:
+        info["merge"] = merge_info(merge, merge_files or {}, job.merge_formats)
+    return save_result(png, source_name, job.seed, info), width, height
+
+
 async def edit(
     data: bytes,
     prompt: str,
@@ -1012,64 +1267,14 @@ async def edit(
     Raises:
         EditError: 입력이 잘못됐거나, 이미 편집 중이거나, ComfyUI 가 뜨지 않았거나 실행에 실패했을 때.
     """
-    global _running, _engine, _engine_log, _engine_model
+    global _running, _engine_model
     cfg = edit_config()
-    model = cfg["models"].get(name)
-    if model is None:
-        raise EditError(f"모델은 {'·'.join(cfg['models'])} 중 하나여야 합니다")
-    model, megapixels = apply_options(model, options)
-    if loras is not None:
-        # 이번 요청에만 쓰는 LoRA — 붙여 둔 목록 대신 쓴다
-        model["loras"] = check_loras(loras)
-    else:
-        # 이 모델에 붙여 둔 LoRA — 붙인 뒤에 파일이 지워졌으면 ComfyUI 에 넘기기 전에 알린다
-        model["loras"] = load_loras().get(name, [])
-        gone = [lora["name"] for lora in model["loras"] if lora["name"] not in lora_files()]
-        if gone:
-            raise EditError(
-                f"붙여 둔 LoRA 파일이 없습니다(떼거나 파일을 다시 두세요): {', '.join(gone)}"
-            )
-    # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
-    change, keep = prompt.strip(), keep.strip()
-    prompt = " ".join(close_lines(t) for t in (change, keep) if t)
-    if not prompt or len(prompt) > MAX_PROMPT:
-        raise EditError(f"지시문은 바꿀 것과 지킬 것을 합쳐 1~{MAX_PROMPT}자여야 합니다")
-    try:
-        opened = Image.open(io.BytesIO(data))
-        source_format = (opened.format or "png").lower()
-        source = ImageOps.exif_transpose(opened).convert("RGB")
-    except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
-        raise EditError("사진을 읽지 못했습니다") from e
-    second, second_format = None, ""
-    if data2 is not None:
-        try:
-            opened = Image.open(io.BytesIO(data2))
-            second_format = (opened.format or "png").lower()
-            second = ImageOps.exif_transpose(opened).convert("RGB")
-        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
-            raise EditError("둘째 사진을 읽지 못했습니다") from e
-    merge_formats: dict[str, str] = {}
-    for key, (raw, _) in (merge_files or {}).items() if merge is not None else ():
-        try:
-            merge_formats[key] = (Image.open(io.BytesIO(raw)).format or "png").lower()
-        except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
-            raise EditError(f"합성 원본 사진({key})을 읽지 못했습니다") from e
-    if _running:
-        raise EditError("다른 편집이 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
-    seed = random.randrange(2**48) if seed is None else seed
-
-    comfy = Path(cfg["comfy_dir"])
+    job = _prepare(
+        data, prompt, name, seed, options, keep, data2, loras, merge_files if merge is not None else None
+    )
     port = int(cfg["comfy_port"])
     base = f"http://127.0.0.1:{port}"
     work = repo_path(cfg["work_dir"])
-    graph, stages = build_graph(
-        model, "source.png", prompt, seed, megapixels, "source2.png" if second else None
-    )
-    # 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않는다 — 저장 이름을 매번 달리해, 똑같은 요청을
-    # 되풀이해도 결과 파일이 새로 나오게 한다
-    for node in graph.values():
-        if node["class_type"] == "SaveImage":
-            node["inputs"]["filename_prefix"] = f"edit_{uuid.uuid4().hex[:8]}"
 
     _running = True
     kept = False  # 끝까지 갔을 때만 엔진을 켜 둔다
@@ -1093,52 +1298,30 @@ async def edit(
         for sub in ("in", "out"):
             shutil.rmtree(work / sub, ignore_errors=True)
             (work / sub).mkdir(parents=True)
-        source.save(work / "in" / "source.png")
-        if second:
-            second.save(work / "in" / "source2.png")
+        job.source.save(work / "in" / "source.png")
+        if job.second:
+            job.second.save(work / "in" / "source2.png")
 
         # ComfyUI 기동 — 켜 둔 것이 있으면 그대로 쓴다
-        starting = not engine_on()
-        if starting:
-            yield enter(_ENGINE)
-            await asyncio.to_thread(_kill_engine)
-            cmd = [comfy / "python_embeded" / "python.exe", "-s", comfy / "ComfyUI" / "main.py"]
-            cmd += ["--listen", "127.0.0.1", "--port", port, "--disable-auto-launch"]
-            cmd += ["--input-directory", work / "in", "--output-directory", work / "out"]
-            # 그리는 단계마다 미리보기를 받는다 — latent2rgb 는 잠재 표현(모델이 다루는 압축된 그림)에
-            # 행렬 하나를 곱해 색으로 바꿀 뿐이라 모델을 더 올리지 않고 시간도 거의 들지 않는다
-            cmd += ["--preview-method", "latent2rgb"]
-            _engine_log = (work / "comfy.log").open("wb")
-            _engine = subprocess.Popen(
-                [str(c) for c in cmd] + [str(a) for a in cfg.get("comfy_args") or []],
-                cwd=comfy,
-                stdin=subprocess.DEVNULL,
-                stdout=_engine_log,
-                stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
         proc = _engine
+        starting = proc is None or not engine_on()
+        if proc is None or starting:
+            ev = enter(_ENGINE)
+            if ev:
+                yield ev
+            await asyncio.to_thread(_kill_engine)
+            proc = _start_engine(cfg, work)
         _engine_model = name
         async with httpx.AsyncClient(base_url=base, timeout=10.0) as http:
-            deadline = time.perf_counter() + float(cfg["start_timeout_sec"])
-            while starting:
-                if proc.poll() is not None:
-                    raise EditError("편집 엔진(ComfyUI)이 뜨지 못했습니다")
-                try:
-                    if (await http.get("/system_stats")).status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                if time.perf_counter() > deadline:
-                    raise EditError("편집 엔진(ComfyUI)이 제시간에 뜨지 않았습니다")
-                await asyncio.sleep(0.5)
+            if starting:
+                await _wait_engine(http, proc, float(cfg["start_timeout_sec"]))
 
             # 그래프를 넘기고 진행을 받는다 — 진행 소식은 웹소켓으로, 이 연결의 id 앞으로만 온다
             client_id = uuid.uuid4().hex
             async with connect(
                 f"ws://127.0.0.1:{port}/ws?clientId={client_id}", max_size=None
             ) as ws:
-                r = await http.post("/prompt", json={"prompt": graph, "client_id": client_id})
+                r = await http.post("/prompt", json={"prompt": job.graph, "client_id": client_id})
                 if r.status_code != 200:
                     log.error("comfy rejected edit graph: %s", r.text[:2000])
                     raise EditError(
@@ -1165,8 +1348,8 @@ async def edit(
                     if body.get("prompt_id") != prompt_id:
                         continue
                     kind = msg.get("type")
-                    if kind == "executing" and body.get("node") in stages:
-                        ev = enter(stages[body["node"]])
+                    if kind == "executing" and body.get("node") in job.stages:
+                        ev = enter(job.stages[body["node"]])
                         if ev:
                             yield ev
                     elif kind == "progress":
@@ -1192,33 +1375,9 @@ async def edit(
             outputs = (await http.get(f"/history/{prompt_id}")).json()[prompt_id]["outputs"]
             saved = [o["images"][0] for o in outputs.values() if o.get("images")][0]
             png = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
-        with Image.open(io.BytesIO(png)) as result:
-            width, height = result.size
-        # 만든 정보 — 갤러리에서 보고, 같은 설정으로 다시 만들 때 화면을 채우는 데 쓴다
-        used = tunables(model)
-        if "megapixels" in used:
-            used["megapixels"] = megapixels
-        info = {
-            "model": name,
-            "label": model["label"],
-            "change": change,
-            "keep": keep,
-            "seed": seed,
-            "options": used,
-            "lora": model.get("lora", ""),
-            "loras": model["loras"],
-            "source": save_source(data, source_format),
-            "source_name": source_name,
-            "width": width,
-            "height": height,
-            "seconds": round(time.perf_counter() - t0, 1),
-        }
-        if data2 is not None:
-            info["source2"] = save_source(data2, second_format)
-            info["source2_name"] = source2_name
-        if merge is not None:
-            info["merge"] = merge_info(merge, merge_files or {}, merge_formats)
-        saved_as = save_result(png, source_name, seed, info)
+        saved_as, width, height = _save_edit(
+            job, png, t0, data, source_name, data2, source2_name, merge, merge_files
+        )
         enter("")  # 마지막 단계를 닫는다
         kept = True
         yield {
@@ -1227,7 +1386,7 @@ async def edit(
             "file": saved_as,
             "width": width,
             "height": height,
-            "seed": seed,
+            "seed": job.seed,
             "seconds": round(time.perf_counter() - t0, 1),
             "stages": [[label, round(sec, 1)] for label, sec in spent.items()],
         }

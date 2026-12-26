@@ -78,9 +78,7 @@ export default function AppHeader({
             href={n.href}
             aria-current={n.key === active ? "page" : undefined}
             className={`flex items-center gap-1 ${
-              n.key === active
-                ? "text-amber-600 dark:text-amber-400 font-semibold"
-                : "text-amber-700/60 hover:text-amber-600 dark:text-amber-500/70 dark:hover:text-amber-400"
+              n.key === active ? "text-warning font-semibold" : "text-warning/70 hover:text-warning"
             }`}
           >
             <svg

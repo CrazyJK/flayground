@@ -12,9 +12,9 @@ from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel
-from qdrant_client.http import models as qm
 
 from apps.api.routers._gpu import keep_only
+from apps.api.routers.image import _kind_filter
 from packages.indexer.db import connect
 from packages.indexer.embed_text import _embedder, _qdrant
 from packages.indexer.ocr import COLLECTION as POSTER_OCR
@@ -28,12 +28,6 @@ class PosterOcrSearchRequest(BaseModel):
     query: str
     limit: int = 10
     kind: str | None = None  # 'instance' | 'archive' | None
-
-
-def _kind_filter(kind: str | None) -> qm.Filter | None:
-    if kind not in ("instance", "archive"):
-        return None
-    return qm.Filter(must=[qm.FieldCondition(key="kind", match=qm.MatchValue(value=kind))])
 
 
 @router.post("/api/search/poster-ocr")

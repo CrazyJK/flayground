@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import sqlite3
+import threading
 from collections.abc import Iterable
 
 from qdrant_client import QdrantClient
@@ -28,15 +29,20 @@ COLLECTION = "videos"
 VECTOR_DIM = 1024
 
 _EMB = None
+_EMB_LOCK = threading.Lock()  # 검색이 스레드에서 겹쳐 돌아도 모델을 한 번만 올린다
+_QC: QdrantClient | None = None
 
 
 # --- 헬퍼 ---------------------------------------------------------
 
 
 def _qdrant() -> QdrantClient:
-    cfg = load_config()
-    url = cfg["server"]["qdrant"].rstrip("/")
-    return QdrantClient(url=url, prefer_grpc=False, timeout=60.0)
+    """프로세스에서 함께 쓰는 Qdrant 클라이언트 — 처음 부를 때 한 번 만든다."""
+    global _QC
+    if _QC is None:
+        url = load_config()["server"]["qdrant"].rstrip("/")
+        _QC = QdrantClient(url=url, prefer_grpc=False, timeout=60.0)
+    return _QC
 
 
 def opus_to_id(opus: str) -> int:
@@ -93,13 +99,14 @@ def release() -> None:
 
 def _embedder():
     global _EMB
-    if _EMB is None:
-        from sentence_transformers import SentenceTransformer
+    with _EMB_LOCK:
+        if _EMB is None:
+            from sentence_transformers import SentenceTransformer
 
-        cfg = load_config()
-        log.info("loading embedding model %s", cfg["models"]["embedding"])
-        _EMB = SentenceTransformer(cfg["models"]["embedding"])
-    return _EMB
+            cfg = load_config()
+            log.info("loading embedding model %s", cfg["models"]["embedding"])
+            _EMB = SentenceTransformer(cfg["models"]["embedding"])
+        return _EMB
 
 
 # --- 문서 빌드 ----------------------------------------------------

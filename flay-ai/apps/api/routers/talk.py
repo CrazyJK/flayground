@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
 import uuid
@@ -31,6 +30,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from apps.api.routers._gpu import keep_only
+from apps.api.sse import SSE_HEADERS, sse_frame
 from packages.settings import load_config
 from packages.talk import prompts, store
 from packages.talk.chat import route_talk, summarize_now
@@ -98,10 +98,6 @@ class PersonRequest(BaseModel):
     info: str = ""
 
 
-def _sse_bytes(ev: dict[str, Any]) -> bytes:
-    return ("data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n").encode()
-
-
 def _valid_attachments(urls: list[str]) -> list[dict[str, Any]]:
     """메시지의 attachments 검증 — 업로드돼 있는 talk_assets 파일만 [{kind, url}] 로 돌려준다."""
     out: list[dict[str, Any]] = []
@@ -125,14 +121,12 @@ def _stream(
     async def sse() -> AsyncGenerator[bytes, None]:
         try:
             async for ev in route_talk(session_id, user_text, cont, attachments):
-                yield _sse_bytes(ev)
+                yield sse_frame(ev)
         except Exception as e:
             log.exception("talk error: %s", e)
-            yield _sse_bytes({"type": "error", "message": str(e)})
+            yield sse_frame({"type": "error", "message": str(e)})
 
-    return StreamingResponse(
-        sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
-    )
+    return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 def _require_session(session_id: int) -> dict[str, Any]:
@@ -201,21 +195,21 @@ async def talk_message(session_id: int, req: MessageRequest):
     attachments = _valid_attachments(req.attachments)
     if not req.content.strip() and not attachments:
         raise HTTPException(422, "content is empty")
-    _require_session(session_id)
+    await asyncio.to_thread(_require_session, session_id)
     await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, req.content.strip(), attachments=attachments)
 
 
 @router.post("/api/talk/sessions/{session_id}/regenerate")
 async def talk_regenerate(session_id: int):
-    _require_session(session_id)
+    await asyncio.to_thread(_require_session, session_id)
     await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, None)
 
 
 @router.post("/api/talk/sessions/{session_id}/continue")
 async def talk_continue(session_id: int):
-    _require_session(session_id)
+    await asyncio.to_thread(_require_session, session_id)
     await asyncio.to_thread(keep_only, *_KEEP)
     return _stream(session_id, None, cont=True)
 

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, type TalkSet } from "./api";
+import { useEffect, useId, useState } from "react";
+import { api } from "../_components/api";
+import type { TalkSet } from "./api";
 
 type PersonFields = { name: string; nickname: string; info: string };
 /** 인물 한 건의 화면 상태. saved 는 서버에 저장된 값(보기 모드 표시·수정 취소용), 새 인물은 null. */
@@ -64,6 +65,7 @@ export default function SettingsPanel({
   onClose: () => void;
   initialSetId?: number;
 }) {
+  const titleId = useId(); // 모달 이름(제목 요소)
   const [sets, setSets] = useState<TalkSet[]>([]);
   const [setId, setSetId] = useState<number | null>(null); // 편집 중인 세트
   const [renaming, setRenaming] = useState<string | null>(null); // 세트 이름을 고치는 중이면 초안
@@ -304,11 +306,18 @@ export default function SettingsPanel({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
       {/* 높이를 고정해 탭을 바꿔도 모달 크기가 흔들리지 않게 한다 */}
       <div className="font-sans flex h-[min(90vh,988px)] w-full max-w-[640px] flex-col rounded-[18px] border border-border bg-card">
         <div className="flex items-center px-5 pt-3">
-          <h2 className="text-base font-semibold tracking-tight">대화 설정</h2>
+          <h2 id={titleId} className="text-base font-semibold tracking-tight">
+            대화 설정
+          </h2>
           <button
             type="button"
             aria-label="닫기"

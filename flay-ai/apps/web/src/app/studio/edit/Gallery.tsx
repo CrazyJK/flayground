@@ -5,26 +5,32 @@ import {
   type MouseEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { API_BASE, failure } from "../../_components/api";
+import { SMALL_BUTTON } from "../ui";
 import {
+  deleteResult as deleteStored,
+  fetchModels,
   type GalleryMessage,
   GALLERY_CHANNEL,
+  isMerge,
   notifyGallery,
   PARAM_TEXT,
   REDO_MESSAGE,
   REDO_REPLY,
   type RedoMessage,
   type RedoReply,
+  resultUrl,
+  sourceUrl,
+  type StoredResult,
+  WHEEL_GAP_MS,
 } from "./editApi";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
-
-const SMALL_BUTTON =
-  "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
 // 자세히 보기에서 그림 위에 겹치는 동그란 아이콘 버튼 — 하는 일은 툴팁(title)으로 알린다. 테두리 색은 쓰는 곳에서 정한다
 const ROUND_BUTTON =
   "flex size-9 cursor-pointer items-center justify-center rounded-full border bg-card text-sm transition-transform active:scale-95";
@@ -44,8 +50,8 @@ const ICON = {
 const FIELD =
   "h-9 rounded-full border border-border bg-card px-3 text-sm outline-none focus:border-primary";
 const STAR = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"; // 별 아이콘의 경로(24 viewBox)
-export const WHEEL_GAP_MS = 200; // 휠로 그림을 넘긴 뒤 다음 넘김까지 기다리는 시간 — 한 번 굴림에 여러 장 넘어가지 않게
 const SOURCE_WAIT_MS = 250; // 자세히 보는 결과에 이만큼 머물러야 원본(그 결과와 앞뒤 결과의 것)을 받기 시작한다 — 빠르게 넘길 때는 받지 않는다
+const RECENT = 20; // 새 결과 알림에 받는 최신 결과 수 — 연달아 만들어 알림이 겹쳐도 빠지지 않게 여유를 둔다
 const REPLY_WAIT_MS = 500; // 다시 만들기를 보낸 뒤 연 화면의 답을 기다리는 시간 — 넘으면 연 화면이 없다고 본다
 const VIEW_KEY = "flayai-gallery-view"; // 보기 설정(정렬·보기 방식·그림 크기·묶기)을 기억하는 localStorage 키
 const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
@@ -73,51 +79,6 @@ type ViewPrefs = {
 };
 
 const DEFAULT_PREFS: ViewPrefs = { sort: "created", desc: true, view: "grid", size: 150, group: "" };
-
-/**
- * 서버 저장 폴더의 결과 하나 — file·created·favorite(favorite 폴더에 있는지)는 늘 있고, 나머지(만든 정보)는 정보 파일이 있는 결과에만 있다.
- * options 는 만들 때 쓴 값(값 이름 -> 값), source 는 서버가 보관한 원본 사진의 이름, source_name 은 올린 파일 이름.
- * source2·source2_name 은 둘째 그림, merge 는 사진 합성 화면의 상태와 원본 이름 — 둘 중 하나라도 있으면 사진 합성으로 만든 결과다.
- * bytes 는 결과 파일의 크기, width·height 는 만든 정보가 없어도 서버가 그림에서 읽어 준다
- */
-export type StoredResult = {
-  file: string;
-  created: string;
-  favorite: boolean;
-  bytes: number;
-  model?: string;
-  label?: string;
-  change?: string;
-  keep?: string;
-  seed?: number;
-  options?: Record<string, number>;
-  lora?: string;
-  loras?: { name: string; strength: number }[];
-  source?: string;
-  source_name?: string;
-  source2?: string;
-  source2_name?: string;
-  merge?: Record<string, unknown>;
-  width?: number;
-  height?: number;
-  seconds?: number;
-};
-
-/**
- * 결과 그림의 주소.
- * @param file 결과 파일 이름
- * @returns 서버가 그 파일을 주는 주소
- */
-export const resultUrl = (file: string) =>
-  `${API_BASE}/api/photo/edit/results/${encodeURIComponent(file)}`;
-
-/**
- * 결과를 만들 때 보낸 원본 사진의 주소.
- * @param name 서버가 보관한 원본의 파일 이름
- * @returns 원본 사진의 주소
- */
-const sourceUrl = (name: string) =>
-  `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(name)}`;
 
 /**
  * 받고 있거나 받아 둔 원본(파일 이름 → 받기를 멈추는 손잡이와 받은 그림의 object URL). 원본은 20MB 안팎까지 있어 그림
@@ -199,10 +160,10 @@ function SourceThumb({ name }: { name: string }) {
 /**
  * 결과를 만든 화면.
  * @param r 결과
- * @returns 사진 합성(merge·source2 가 있다) · 지시 편집(그 밖에 만든 정보가 있다) · 정보가 없으면 null
+ * @returns 사진 합성(isMerge) · 지시 편집(그 밖에 만든 정보가 있다) · 정보가 없으면 null
  */
 const originOf = (r: StoredResult): Origin | null =>
-  r.merge || r.source2 ? "merge" : r.model ? "edit" : null;
+  isMerge(r) ? "merge" : r.model ? "edit" : null;
 
 /**
  * 확대한 그림을 옮긴 거리를 칸 안에 남게 자른다 — 배율이 1이면 0.
@@ -256,8 +217,7 @@ function Detail({
   const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null); // 확대한 그림을 끄는 중
   const wheeledAt = useRef(0); // 휠로 마지막으로 결과를 넘긴 때
   // 아이콘 버튼 이름 — 툴팁과 aria-label 이 함께 쓴다
-  const redoText =
-    item.merge || item.source2 ? "사진 합성에서 다시 만들기" : "이 설정으로 다시 만들기";
+  const redoText = isMerge(item) ? "사진 합성에서 다시 만들기" : "이 설정으로 다시 만들기";
   const favoriteText = item.favorite ? "favorite 에서 빼기" : "favorite 로 이동";
 
   return (
@@ -384,7 +344,7 @@ function Detail({
             disabled={!item.model || !item.source}
             aria-label={redoText}
             title={`${redoText} — ${
-              item.merge || item.source2
+              isMerge(item)
                 ? "배경·대상 사진과 합성 화면의 설정·모델·LoRA 를 사진 합성 화면에 채웁니다"
                 : "원본 사진·모델·값·시드·LoRA·지시문을 지시 편집 화면에 채웁니다"
             }`}
@@ -864,23 +824,47 @@ export default function Gallery() {
     }
   }, []);
 
+  /**
+   * 새로 받은 최신 결과들을 목록에 합친다 — 목록에 없는 것은 앞에 더하고, 있는 것은 새 내용으로 바꾼다.
+   * @param recent 서버가 준 최신 결과(최근 것부터)
+   * @returns 합쳤으면 true. 아직 목록이 없거나 모두 새것이라 그 사이의 결과가 더 빠졌을 수 있으면 false
+   */
+  const mergeRecent = useEffectEvent((recent: StoredResult[]) => {
+    if (!items || !recent.some((r) => items.some((x) => x.file === r.file))) return false;
+    setItems((list) => {
+      if (!list) return list;
+      const known = new Set(list.map((x) => x.file));
+      const fresh = new Map(recent.map((r) => [r.file, r]));
+      return [
+        ...recent.filter((r) => !known.has(r.file)),
+        ...list.map((x) => fresh.get(x.file) ?? x),
+      ];
+    });
+    return true;
+  });
+
   // 결과 목록과 저장 폴더를 받고, 다른 창의 알림과 연 화면의 다시 만들기 답을 받는다
   useEffect(() => {
-    const load = () =>
-      fetch(`${API_BASE}/api/photo/edit/results`)
-        .then((r) => r.json())
-        .then((j: { results: StoredResult[] }) => setItems(j.results))
-        .catch(() => setError("결과 목록을 가져오지 못했습니다(API 서버 확인)"));
+    const fetchResults = async (query = "") => {
+      const r = await fetch(`${API_BASE}/api/photo/edit/results${query}`);
+      if (!r.ok) throw await failure(r);
+      return ((await r.json()) as { results: StoredResult[] }).results;
+    };
+    const onFail = () => setError("결과 목록을 가져오지 못했습니다(API 서버 확인)");
+    const load = () => fetchResults().then(setItems).catch(onFail);
+    const loadRecent = () =>
+      fetchResults(`?limit=${RECENT}`)
+        .then((recent) => (mergeRecent(recent) ? undefined : load()))
+        .catch(onFail);
     void load();
-    fetch(`${API_BASE}/api/photo/edit/models`)
-      .then((r) => r.json())
-      .then((j: { save_dir: string }) => setSaveDir(j.save_dir))
+    fetchModels()
+      .then((j) => setSaveDir(j.save_dir))
       .catch(() => {});
-    // 새 결과는 목록을 다시 받고(보던 자세히 보기·필터는 그대로), 지운 결과·favorite 이동은 서버에 묻지 않고 반영한다
+    // 새 결과는 최신 몇 건만 받아 합치고(보던 자세히 보기·필터는 그대로), 지운 결과·favorite 이동은 서버에 묻지 않고 반영한다
     const channel = new BroadcastChannel(GALLERY_CHANNEL);
     channel.onmessage = (e: MessageEvent<GalleryMessage>) => {
       const msg = e.data;
-      if (msg.type === "added") void load();
+      if (msg.type === "added") void loadRecent();
       else if (msg.type === "deleted") {
         setItems((list) => list && list.filter((x) => x.file !== msg.file));
         setOpenFile((f) => (f === msg.file ? null : f));
@@ -1052,15 +1036,13 @@ export default function Gallery() {
   }
 
   /**
-   * 결과 파일 하나를 서버에서 지우고 목록·선택에서 뺀 뒤 다른 창에 알린다(404 = 이미 없다 — 목록에서만 뺀다).
+   * 결과 파일 하나를 서버에서 지우고(다른 창에도 알린다) 목록·선택에서 뺀다.
    * @param file 지울 결과의 파일 이름
    * @throws 서버가 지우지 못했을 때
    */
   async function deleteResult(file: string) {
-    const res = await fetch(resultUrl(file), { method: "DELETE" });
-    if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+    await deleteStored(file);
     setItems((list) => list && list.filter((x) => x.file !== file));
-    notifyGallery({ type: "deleted", file });
   }
 
   /**

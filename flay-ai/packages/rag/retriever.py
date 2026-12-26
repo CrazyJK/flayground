@@ -52,7 +52,7 @@ class Candidate:
 
 
 def _build_qdrant_filter(f: Filters) -> qm.Filter | None:
-    must: list[qm.FieldCondition] = []
+    must: list[qm.Condition] = []
     if f.year is not None:
         must.append(qm.FieldCondition(key="year", match=qm.MatchValue(value=int(f.year))))
     if f.month is not None:
@@ -67,7 +67,7 @@ def _build_qdrant_filter(f: Filters) -> qm.Filter | None:
             )
         )
     for group in f.tag_groups or []:
-        conds = [
+        conds: list[qm.Condition] = [
             qm.FieldCondition(key="tag_ids", match=qm.MatchValue(value=int(tid))) for tid in group
         ]
         if len(conds) == 1:
@@ -129,37 +129,18 @@ def semantic_search(query: str, top_k: int = 30, filters: Filters | None = None)
     return out
 
 
-# --- FTS ---------------------------------------------------------
-
-_BM25_NORM = 10.0
+# --- SQL filter builder ------------------------------------------
 
 
-def _fts_query(query: str) -> str:
-    """FTS5 안전한 쿼리: 토큰별로 인용해서 phrase OR 결합.
-    trigram tokenizer 라 CJK도 정상 매칭됨.
+def sql_filter_conditions(f: Filters) -> tuple[list[str], list[Any]]:
+    """메타 필터를 SQL WHERE 조건과 바인딩 값으로 바꾼다(videos 테이블 별칭은 `v`).
+
+    Args:
+        f: 메타 필터. playable 은 True 일 때만 조건을 만든다.
+
+    Returns:
+        (AND 로 이어 붙일 조건 목록, 조건 순서대로의 바인딩 값).
     """
-    s = query.strip()
-    if not s:
-        return ""
-    # 공백/구두점으로 분할 후 각 토큰을 phrase 로
-    import re as _re
-
-    toks = [t for t in _re.split(r"[\s,.:;!?\u3000、。・]+", s) if t]
-    if not toks:
-        return ""
-    quoted = [f"\"{t.replace(chr(34), '')}\"" for t in toks]
-    return " OR ".join(quoted)
-
-
-def fts_search(
-    conn: sqlite3.Connection, query: str, top_k: int = 30, filters: Filters | None = None
-) -> list[Candidate]:
-    q = _fts_query(query)
-    if not q:
-        return []
-    f = filters or Filters()
-
-    # videos_fts MATCH -> bm25() 스코어 (낮을수록 좋음 -> 음수 사용)
     where: list[str] = []
     params: list[Any] = []
     if f.year is not None:
@@ -207,6 +188,41 @@ def fts_search(
         where.append(
             "EXISTS (SELECT 1 FROM posters p WHERE p.opus = v.opus AND p.video_path IS NOT NULL)"
         )
+    return where, params
+
+
+# --- FTS ---------------------------------------------------------
+
+_BM25_NORM = 10.0
+
+
+def _fts_query(query: str) -> str:
+    """FTS5 안전한 쿼리: 토큰별로 인용해서 phrase OR 결합.
+    trigram tokenizer 라 CJK도 정상 매칭됨.
+    """
+    s = query.strip()
+    if not s:
+        return ""
+    # 공백/구두점으로 분할 후 각 토큰을 phrase 로
+    import re as _re
+
+    toks = [t for t in _re.split(r"[\s,.:;!?\u3000、。・]+", s) if t]
+    if not toks:
+        return ""
+    quoted = [f"\"{t.replace(chr(34), '')}\"" for t in toks]
+    return " OR ".join(quoted)
+
+
+def fts_search(
+    conn: sqlite3.Connection, query: str, top_k: int = 30, filters: Filters | None = None
+) -> list[Candidate]:
+    q = _fts_query(query)
+    if not q:
+        return []
+    f = filters or Filters()
+
+    # videos_fts MATCH -> bm25() 스코어 (낮을수록 좋음 -> 음수 사용)
+    where, params = sql_filter_conditions(f)
     where_sql = (" AND " + " AND ".join(where)) if where else ""
 
     sql = f"""
@@ -254,12 +270,11 @@ def hybrid_search(
     conn: sqlite3.Connection | None = None,
 ) -> list[Candidate]:
     own = conn is None
-    if own:
-        conn = connect()
+    db = connect() if conn is None else conn
     try:
         sem = semantic_search(query, top_k=top_k, filters=filters)
-        fts = fts_search(conn, query, top_k=top_k, filters=filters)
+        fts = fts_search(db, query, top_k=top_k, filters=filters)
         return rrf_merge(sem, fts)
     finally:
         if own:
-            conn.close()
+            db.close()

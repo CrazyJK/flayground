@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -274,6 +275,90 @@ def test_keep_all_picks_follows_choices_and_skips_blurry_otherwise(workspace: Pa
     saved = P.keep_all_picks({"b.jpg": ["f00000002"], "c.jpg": [], "gone.jpg": ["scene"]})
     assert saved == ["b-f00000002-4050.png", "d-scene-4050.png", "d-f00000001-4050.png"]
     assert {r["file"] for r in P.list_results()} == set(saved)
+
+
+def test_list_sources_opens_only_changed_videos(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """영상 길이는 파일이 바뀔 때만 다시 재고, 열지 못한 영상은 기억하지 않으며, 없어진 것은 잊는다."""
+    opened: list[str] = []
+
+    def video_info(path: Path) -> tuple[float, int]:
+        opened.append(path.name)
+        if path.name == "bad.mov":
+            raise P.PortraitError("x")
+        return 10.0, len(path.read_bytes()) * 10
+
+    monkeypatch.setattr(P, "_video_info", video_info)
+    video, bad = workspace / "sources" / "v.mov", workspace / "sources" / "bad.mov"
+    video.write_bytes(b"12")
+    bad.write_bytes(b"1")
+
+    def durations() -> dict[str, float | None]:
+        return {s["name"]: s["duration"] for s in P.list_sources()}
+
+    assert durations() == durations() == {"a.jpg": None, "bad.mov": None, "v.mov": 2.0}
+    assert opened == ["bad.mov", "v.mov", "bad.mov"]
+    video.write_bytes(b"123")
+    assert durations()["v.mov"] == 3.0
+    video.unlink()
+    assert "v.mov" not in durations() and P._durations == {}
+
+
+def test_keeping_scans_the_source_folder_once(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """여러 그림·조합을 보관해도 소스 폴더는 한 번만 묶는다."""
+    folder = P._source_work("a.jpg") / "picks"
+    folder.mkdir()
+    ids = ["scene", "f00000001", "f00000002"]
+    for i in ids:
+        (folder / f"{i}.png").write_bytes(b"png")
+    items = [{"id": i} for i in ids]
+    (folder / "picks.json").write_text(json.dumps({"point": [0.4, 0.5], "items": items}))
+    P.make_variants("a.jpg", "still", "whole", 2.0, [0, 1], [0], [""], lambda ev: None)
+
+    calls: list[int] = []
+    real = P.group_sources
+    monkeypatch.setattr(P, "group_sources", lambda names: calls.append(1) or real(names))
+    for keep in (
+        lambda: P.keep_picks("a.jpg", ids),
+        lambda: P.keep_all_picks({}),
+        lambda: P.keep_variants("a.jpg", "still", ["whole_b0_s0_none", "whole_b1_s0_none"]),
+    ):
+        calls.clear()
+        assert len(keep()) >= 2 and calls == [1]
+
+
+def test_gpu_check_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SSE 라우트의 GPU 확인은 이벤트 루프 밖에서 돌고, 바쁘면 그대로 409 를 준다."""
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
+    from apps.api.routers import portrait
+
+    on_loop: list[bool] = []
+
+    def busy(*_: str) -> str:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return "바쁨"
+
+    monkeypatch.setattr(portrait, "gpu_busy", busy)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    values = {"bright": [0], "enhance": [0], "face": [""]}
+    for path, body in (
+        ("extract", {"name": "a", "x": 0.5, "y": 0.5}),
+        ("scan", {"name": "a"}),
+        ("variants", {"name": "a", "id": "still", **values}),
+        ("results/enhance", {"file": "a.png", **values}),
+    ):
+        r = client.post(f"/api/portrait/{path}", json=body)
+        assert (r.status_code, r.json()["detail"]) == (409, "바쁨")
+    assert on_loop == [False] * 4
 
 
 def test_enhance_result_builds_once_keeps_chosen_and_is_cleaned_up(workspace: Path) -> None:

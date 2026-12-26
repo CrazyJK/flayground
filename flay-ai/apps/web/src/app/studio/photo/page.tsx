@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { API_BASE } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 // 경계 여유 슬라이더 범위(칸) — 음수는 깎기, 양수는 넓히기. 한 칸 = 뽑은 대상 크기의 0.5%
 // (대상 크기 = 고른 영역 넓이의 제곱근). 대상이 크든 작든 같은 칸이면 같은 두께로 보인다.

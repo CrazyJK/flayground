@@ -1,4 +1,4 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
+import { API_BASE, failure, readSse } from "../_components/api";
 
 /** GET /api/agent/status 응답 — model 은 Hermes 에 설정된 기본 모델 이름 */
 export type AgentStatus = { hermes: { up: boolean; model: string | null } };
@@ -45,10 +45,7 @@ export async function setHermesPower(on: boolean): Promise<AgentStatus> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ on }),
   });
-  if (!r.ok) {
-    const j = (await r.json().catch(() => null)) as { detail?: unknown } | null;
-    throw new Error(typeof j?.detail === "string" ? j.detail : `HTTP ${r.status}`);
-  }
+  if (!r.ok) throw await failure(r);
   return (await r.json()) as AgentStatus;
 }
 
@@ -73,32 +70,8 @@ export async function runAgent(
     body: JSON.stringify(sessionId ? { prompt, sessionId } : { prompt }),
     signal,
   });
-  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    // SSE 이벤트 경계: 빈 줄
-    const parts = buf.split(/\r?\n\r?\n/);
-    buf = parts.pop() ?? "";
-    for (const block of parts) {
-      const payload = block
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("data:"))
-        .map((l) => l.slice(5).trimStart())
-        .join("\n")
-        .trim();
-      if (!payload) continue;
-      try {
-        onEvent(JSON.parse(payload) as AgentEvent);
-      } catch {
-        // JSON 이 아닌 프레임은 무시
-      }
-    }
-  }
+  if (!r.ok) throw await failure(r);
+  await readSse(r, onEvent);
 }
 
 /**
@@ -120,8 +93,5 @@ export async function answerApproval(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ choice, requestId, generation }),
   });
-  if (!r.ok) {
-    const j = (await r.json().catch(() => null)) as { detail?: unknown } | null;
-    throw new Error(typeof j?.detail === "string" ? j.detail : `HTTP ${r.status}`);
-  }
+  if (!r.ok) throw await failure(r);
 }

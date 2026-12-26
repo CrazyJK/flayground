@@ -19,7 +19,7 @@
 #     playable: true|false
 #   same_result_as: id      : 다른 케이스 결과와 top-3 opus 교집합 >= 1
 #   ocr_search: bool        : 검색 대신 /api/search/poster-ocr 호출
-#   face_search: str        : 이미지 path → /api/search/face (얼굴 케이스, 수동)
+#   face_search: str        : 이미지 path → /api/face/search (얼굴 케이스, 수동)
 #   tags: [str]             : 첫 search_videos 에 걸린 태그(tags·tag_any·tag_any_groups)에 모두 포함
 #   no_tags: true           : 태그가 하나도 걸리지 않아야 함(일반 요청이 엉뚱한 태그로 잡히지 않는지)
 #   caption: {any: [..], min: n} : hits 중 포스터 캡션에 단어가 하나라도 있는 것이 n 건 이상

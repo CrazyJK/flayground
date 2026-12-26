@@ -17,43 +17,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-import subprocess
 import time
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from apps.api.routers._gpu import gpu_busy, kill_tree
+from apps.api.deps import require_local
+from apps.api.routers._gpu import gpu_busy
+from apps.api.routers._jobs import Workers
 from apps.api.sse import SSE_HEADERS, poll_stream
-from packages.settings import REPO_ROOT
 from packages.stabilizer import job as J
 
 router = APIRouter(prefix="/api/stabilize", tags=["stabilize"])
 log = logging.getLogger(__name__)
 
 # 실행 중 워커 서브프로세스 (취소/삭제용 — JSON 직렬화 대상 아님)
-_procs: dict[str, subprocess.Popen] = {}
+_workers = Workers("packages.stabilizer.cli", J)
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "stabilize endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "stabilize endpoints are localhost-only")
 
 
 def _busy() -> str | None:
     """동시 1잡 + 화질개선·인덱싱과 상호배제(공용 _gpu.gpu_busy)."""
     return gpu_busy()
-
-
-def _wait(job_id: str, proc: subprocess.Popen) -> None:
-    proc.wait()
-    _procs.pop(job_id, None)
-    st = J.get_status(job_id)
-    if st and st.get("status") == "running":
-        J.set_status(job_id, status="failed",
-                     error=f"워커 비정상 종료(exit {proc.returncode})")
 
 
 @router.post("/jobs")
@@ -70,13 +60,13 @@ async def create_job(
     _localhost_only(request)
     if mode not in ("background", "person", "both"):
         raise HTTPException(400, "mode 는 background | person | both")
-    busy = _busy()
+    busy = await asyncio.to_thread(_busy)
     if busy:
         raise HTTPException(409, busy)
 
     # 보존기간 지난 잡 정리(기회적 — 새 잡 받을 때마다)
     try:
-        J.cleanup_old_jobs()
+        await asyncio.to_thread(J.cleanup_old_jobs)
     except Exception:  # noqa: BLE001 — 정리 실패가 잡 생성을 막지 않게
         pass
 
@@ -94,17 +84,11 @@ async def create_job(
     dest = J.input_path(job_id)
     try:
         with dest.open("wb") as f:
-            shutil.copyfileobj(file.file, f)
+            await asyncio.to_thread(shutil.copyfileobj, file.file, f)
     finally:
         await file.close()
 
-    venv_python = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
-    proc = subprocess.Popen(
-        [venv_python, "-m", "packages.stabilizer.cli", "run", job_id],
-        cwd=str(REPO_ROOT),
-    )
-    _procs[job_id] = proc
-    asyncio.get_event_loop().run_in_executor(None, _wait, job_id, proc)
+    _workers.spawn(job_id)
     return {"job_id": job_id, "status": "queued", "mode": mode, "strength": strength}
 
 
@@ -177,24 +161,27 @@ def job_result(job_id: str, request: Request, variant: str | None = None) -> Fil
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
+    """대기·실행 중인 잡을 취소한다. 이미 끝난 잡은 그대로 두고 지금 상태를 돌려준다."""
     _localhost_only(request)
-    if not J.get_status(job_id):
+    st = J.get_status(job_id)
+    if not st:
         raise HTTPException(404, "job not found")
-    p = _procs.get(job_id)
-    if p:
-        kill_tree(p)  # 워커가 띄운 ffmpeg 자식까지 종료(고아 방지)
+    if st.get("status") in _TERMINAL_STATUSES:
+        return {"status": st["status"], "job_id": job_id}
+    _workers.kill(job_id)
     J.set_status(job_id, status="canceled")
     return {"status": "canceled", "job_id": job_id}
 
 
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: str, request: Request) -> dict[str, Any]:
+    """잡을 지운다 — 돌고 있으면 워커를 끝내고 폴더째 삭제한다. 잡 id 형식이 아니면 404."""
     _localhost_only(request)
-    p = _procs.get(job_id)
-    if p:
-        kill_tree(p)
-    _procs.pop(job_id, None)
-    d = J.job_path(job_id)
+    try:
+        d = J.job_path(job_id)
+    except ValueError:
+        raise HTTPException(404, "job not found") from None
+    _workers.kill(job_id)
     if d.exists():
         shutil.rmtree(d, ignore_errors=True)
     return {"status": "deleted", "job_id": job_id}

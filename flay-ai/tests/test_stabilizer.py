@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from packages.stabilizer import job as J
 from packages.stabilizer.config import stabilize_config
 
@@ -71,3 +73,14 @@ def test_cleanup_old_jobs(tmp_path, monkeypatch):
     (tmp_path / "_analysis").mkdir()
     assert J.cleanup_old_jobs(retain_hours=48) == 0
     assert (tmp_path / "_analysis").exists()
+
+
+def test_invalid_job_id_rejected(tmp_path, monkeypatch):
+    """잡 id 형식(16자리 16진수)이 아니면 경로를 만들지 않는다 — 작업 폴더 밖을 가리킬 수 없다."""
+    monkeypatch.setattr(J, "_work_root", lambda: tmp_path)
+    for bad in ("..", ".", "", "nope", "../0123456789abcd", "0123456789abcdef\n"):
+        for path_of in (J.job_path, J.status_path, J.input_path):
+            with pytest.raises(ValueError):
+                path_of(bad)
+        assert J.get_status(bad) is None
+        assert J.set_status(bad, status="done") is None

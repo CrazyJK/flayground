@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { API_BASE, failure } from "../_components/api";
 import AppHeader from "../_components/AppHeader";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 type Cluster = {
   cluster_id: number;
@@ -198,7 +197,7 @@ function ClusterDetail({ id, onLabeled }: { id: number; onLabeled: () => void })
               onClick={() => exclude(s)}
               title="이 포스터를 클러스터에서 제외"
               className="absolute top-1 right-1 w-5 h-5 flex items-center justify-center
-                         rounded-full bg-black/60 text-white/80 hover:bg-red-600 hover:text-white
+                         rounded-full bg-black/60 text-white/80 hover:bg-destructive hover:text-white
                          text-[11px] leading-none disabled:opacity-40"
             >
               ×
@@ -220,6 +219,7 @@ export default function LabelsPage() {
   const [minSize, setMinSize] = useState(3);
   const [selected, setSelected] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null); // 목록을 받지 못한 이유
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -231,9 +231,13 @@ export default function LabelsPage() {
       url.searchParams.set("has_instance", hasInstance ? "true" : "false");
       url.searchParams.set("min_size", String(minSize));
       const r = await fetch(url.toString());
+      if (!r.ok) throw await failure(r);
       const j = await r.json();
       setItems(j.items ?? []);
       setTotal(j.total ?? 0);
+      setError(null);
+    } catch (e: unknown) {
+      setError((e as Error).message ?? "로드 실패");
     } finally {
       setBusy(false);
     }
@@ -307,6 +311,7 @@ export default function LabelsPage() {
 
       <div className="flex-1 flex overflow-hidden">
         <aside className="w-64 border-r border-border overflow-y-auto">
+          {error && <div className="text-sm text-destructive p-4">⚠ {error}</div>}
           <ul className="text-sm">
             {items.map((c) => (
               <li key={c.cluster_id}>

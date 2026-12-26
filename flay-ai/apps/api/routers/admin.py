@@ -13,99 +13,27 @@ import logging
 import os
 import re
 import subprocess
-import time
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 
+from apps.api import indexer_jobs
+from apps.api.deps import require_local
+from apps.api.indexer_jobs import ALLOWED_JOBS, GPU_JOBS, PIPELINE_DEFS, running_jobs
 from apps.api.routers import _gpu
+from apps.api.routers._gpu import MODELS, gpu_busy
 from packages.indexer.db import connect
 from packages.indexer.state import load_state
-from packages.settings import REPO_ROOT, load_config
+from packages.settings import load_config
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 log = logging.getLogger(__name__)
 
-# 허용된 인덱서 작업 목록
-ALLOWED_JOBS: set[str] = {
-    "load",
-    "scan",
-    "history",
-    "fts",
-    "all",
-    "refresh",
-    "rebuild",
-    "translate",
-    "embed",
-    "embed-clip",
-    "extract-faces",
-    "cluster-faces",
-    "ocr-posters",
-    "caption-posters",
-    "sync-payload",
-}
-
-# 일괄(파이프라인) 작업의 단계 정의 — 메타 + AI 전체 단계를 순서대로 실행하고 흐름도로 추적.
-# - refresh(증분): 각 단계 기본 동작 = 신규 건만 처리(이미 처리한 건 skip).
-# - rebuild(전체): load 재적재 + AI 단계 강제 재처리(--force/--rebuild). 프론트에서 확인창.
-# 순서 주의: caption-posters 는 embed 보다 먼저 — 캡션이 videos 임베딩 [장면] 블록에 반영되도록.
-PIPELINE_DEFS: dict[str, list[tuple[str, list[str]]]] = {
-    "refresh": [
-        ("load", []),
-        ("scan", []),
-        ("history", []),
-        ("fts", []),
-        ("translate", []),
-        ("caption-posters", []),
-        ("embed", []),
-        ("embed-clip", []),
-        ("extract-faces", []),
-        ("cluster-faces", []),
-        ("ocr-posters", []),
-        ("sync-payload", []),
-    ],
-    "rebuild": [
-        ("load", ["--rebuild"]),
-        ("scan", []),
-        ("history", []),
-        ("fts", []),
-        ("translate", ["--force"]),
-        ("caption-posters", ["--force"]),
-        ("embed", ["--force"]),
-        ("embed-clip", ["--force"]),
-        ("extract-faces", ["--rebuild"]),
-        ("cluster-faces", []),
-        ("ocr-posters", ["--force"]),
-        ("sync-payload", []),
-    ],
-}
-
-# 실행 중·완료 작업 상태 (메모리 전용 — 재시작 시 초기화)
-_running_jobs: dict[str, dict[str, Any]] = {}
-
-# 파이프라인별 현재 실행 중인 단계 서브프로세스 (일시정지 시 terminate 용 — JSON 직렬화 대상 아님)
-_pipeline_procs: dict[str, subprocess.Popen] = {}
-
-
-def _kick_services() -> None:
-    """SSE services 스트림에 즉시 재샘플을 요청한다(작업 상태 전이 시).
-
-    admin_events 가 이 모듈을 import 하므로 순환 방지를 위해 지연 import.
-    executor 스레드에서도 안전(call_soon_threadsafe).
-    """
-    try:
-        from apps.api.routers.admin_events import kick_services_threadsafe
-
-        kick_services_threadsafe()
-    except Exception:
-        pass
-
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "admin endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "admin endpoints are localhost-only")
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +58,7 @@ async def dashboard(request: Request) -> dict[str, Any]:
         "ollama": ollama_data,
         "gpu": gpu_data,
         "indexer": indexer_data,
-        "jobs": dict(_running_jobs),
+        "jobs": dict(running_jobs),
     }
 
 
@@ -164,7 +92,7 @@ async def services(request: Request) -> dict[str, Any]:
         "ollama": ollama_data,
         "gpu": gpu_data,
         "indexer": indexer_data,
-        "jobs": dict(_running_jobs),
+        "jobs": dict(running_jobs),
     }
 
 
@@ -173,11 +101,24 @@ async def services(request: Request) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# 시작·재개의 상태 확인과 실행을 한 요청씩 처리한다 — GPU 확인을 기다리는 사이 같은 잡이 두 번 뜨지 않게
+_control_lock = asyncio.Lock()
+
+
+async def _require_gpu_free(job: str) -> None:
+    """GPU 를 쓰는 인덱서 잡이면, 다른 GPU 잡이 도는 동안 409 로 막는다.
+
+    여기서는 GPU 모델을 내리지 않는다 — 인덱서 단계가 시작할 때 Ollama 모델을 스스로 내린다.
+    """
+    if job in GPU_JOBS and (busy := await asyncio.to_thread(gpu_busy, *MODELS)):
+        raise HTTPException(409, busy)
+
+
 @router.get("/jobs")
 def list_jobs(request: Request) -> dict[str, Any]:
     """현재 메모리에 보관된 작업 상태 목록 반환."""
     _localhost_only(request)
-    return {"jobs": dict(_running_jobs)}
+    return {"jobs": dict(running_jobs)}
 
 
 @router.post("/jobs/{job}")
@@ -193,54 +134,18 @@ async def start_job(job: str, request: Request) -> dict[str, Any]:
             f"알 수 없는 작업: '{job}'. 허용 목록: {sorted(ALLOWED_JOBS)}",
         )
 
-    info = _running_jobs.get(job)
-    if info and info.get("status") == "running":
-        return {"status": "already_running", "job": job, "pid": info.get("pid")}
-
-    # 파이프라인(증분/전체)은 한 번에 하나만 — 동시 실행 시 OCR 등 단계가 중복 서브프로세스로
-    # 떠 자원 충돌·중복 처리가 나므로, 다른 파이프라인이 실행 중이면 거부한다(프론트 버튼 비활성화의 백엔드 보강).
-    if job in PIPELINE_DEFS:
-        for pj in PIPELINE_DEFS:
-            pinfo = _running_jobs.get(pj)
-            if pinfo and pinfo.get("status") == "running":
-                raise HTTPException(
-                    409, f"이미 '{pj}' 파이프라인이 실행 중입니다. 완료 후 다시 시도하세요."
-                )
-
-    # sys.executable은 디버거/uv 환경에선 프로젝트 venv가 아닐 수 있으므로 명시적으로 지정
-    venv_python = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
-
-    # 파이프라인(refresh/rebuild): 단계별 서브프로세스로 실행하며 진행상황을 추적
-    if job in PIPELINE_DEFS:
-        _running_jobs[job] = {
-            "status": "running",
-            "started_at": time.time(),
-            "current": 0,
-            "pause_requested": False,
-            "paused_step": None,
-            "steps": [{"step": s, "args": a, "status": "pending"} for s, a in PIPELINE_DEFS[job]],
-        }
-        asyncio.get_event_loop().run_in_executor(None, _run_pipeline_sync, job, venv_python, 0)
-        _kick_services()
-        return {"status": "started", "job": job, "pipeline": True}
-
-    # 단일 작업
-    # Windows 디버거 환경에서 asyncio.create_subprocess_exec가 NotImplementedError를
-    # 발생시킬 수 있으므로 subprocess.Popen 사용
-    proc = subprocess.Popen(
-        [venv_python, "-m", "packages.indexer.cli", job],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
-    _running_jobs[job] = {
-        "status": "running",
-        "pid": proc.pid,
-        "started_at": time.time(),
-    }
-    asyncio.get_event_loop().run_in_executor(None, _wait_job_sync, job, proc)
-    _kick_services()
-    return {"status": "started", "job": job, "pid": proc.pid}
+    async with _control_lock:
+        info = running_jobs.get(job)
+        if info and info.get("status") == "running":
+            return {"status": "already_running", "job": job, "pid": info.get("pid")}
+        # 파이프라인(증분/전체)은 한 번에 하나만 — 동시 실행 시 OCR 등 단계가 중복 서브프로세스로
+        # 떠 자원 충돌·중복 처리가 나므로, 다른 파이프라인이 실행 중이면 거부한다(프론트 버튼 비활성화의 백엔드 보강).
+        if job in PIPELINE_DEFS and (other := indexer_jobs.running_pipeline()):
+            raise HTTPException(
+                409, f"이미 '{other}' 파이프라인이 실행 중입니다. 완료 후 다시 시도하세요."
+            )
+        await _require_gpu_free(job)
+        return indexer_jobs.start(job)
 
 
 @router.post("/jobs/{job}/pause")
@@ -253,17 +158,10 @@ async def pause_job(job: str, request: Request) -> dict[str, Any]:
     _localhost_only(request)
     if job not in PIPELINE_DEFS:
         raise HTTPException(400, "일시정지는 파이프라인(증분/전체)만 지원합니다.")
-    info = _running_jobs.get(job)
+    info = running_jobs.get(job)
     if not info or info.get("status") != "running":
         raise HTTPException(409, "실행 중인 파이프라인이 아닙니다.")
-    info["pause_requested"] = True
-    proc = _pipeline_procs.get(job)
-    if proc and proc.poll() is None:
-        try:
-            proc.terminate()  # Windows: TerminateProcess. 미커밋분만 롤백(WAL) → 안전.
-        except Exception as e:
-            log.warning("pause terminate failed: %s", e)
-    _kick_services()
+    indexer_jobs.pause(job)
     return {"status": "pausing", "job": job}
 
 
@@ -273,122 +171,16 @@ async def resume_job(job: str, request: Request) -> dict[str, Any]:
     _localhost_only(request)
     if job not in PIPELINE_DEFS:
         raise HTTPException(400, "재개는 파이프라인(증분/전체)만 지원합니다.")
-    info = _running_jobs.get(job)
-    if not info or info.get("status") != "paused":
-        raise HTTPException(409, "일시정지 상태가 아닙니다.")
-    # 다른 파이프라인이 실행 중이면 거부(동시 실행 방지)
-    for pj in PIPELINE_DEFS:
-        pinfo = _running_jobs.get(pj)
-        if pj != job and pinfo and pinfo.get("status") == "running":
-            raise HTTPException(409, f"이미 '{pj}' 파이프라인이 실행 중입니다.")
-    start = int(info.get("paused_step") or 0)
-    info["status"] = "running"
-    info["pause_requested"] = False
-    for st in info["steps"][start:]:
-        st["status"] = "pending"
-    venv_python = str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
-    asyncio.get_event_loop().run_in_executor(None, _run_pipeline_sync, job, venv_python, start)
-    _kick_services()
+    async with _control_lock:
+        info = running_jobs.get(job)
+        if not info or info.get("status") != "paused":
+            raise HTTPException(409, "일시정지 상태가 아닙니다.")
+        # 다른 파이프라인이 실행 중이면 거부(동시 실행 방지)
+        if other := indexer_jobs.running_pipeline():
+            raise HTTPException(409, f"이미 '{other}' 파이프라인이 실행 중입니다.")
+        await _require_gpu_free(job)
+        start = indexer_jobs.resume(job)
     return {"status": "resumed", "job": job, "from_step": start}
-
-
-def _wait_job_sync(job: str, proc: subprocess.Popen) -> None:
-    """서브프로세스 완료를 동기적으로 기다리고 결과를 _running_jobs에 기록한다."""
-    try:
-        stdout, stderr = proc.communicate()
-        _running_jobs[job].update(
-            {
-                "status": "done" if proc.returncode == 0 else "failed",
-                "returncode": proc.returncode,
-                "stdout": stdout.decode("utf-8", errors="replace")[-4000:],
-                "stderr": stderr.decode("utf-8", errors="replace")[-4000:],
-                "finished_at": time.time(),
-            }
-        )
-    except Exception as e:
-        _running_jobs[job].update({"status": "error", "error": str(e)})
-    _kick_services()
-
-
-def _mark_paused(job: str, step_idx: int) -> None:
-    """파이프라인을 일시정지 상태로 표시. 재개 시 step_idx 부터 재실행(증분).
-
-    데이터 유효성: 각 단계가 WAL + 증분(완료분 commit)이라, 단계를 중단해도 손상 없이
-    이미 처리된 항목은 보존되고 재개 시 skip 된다. step_idx 단계는 멱등이라 재실행 안전.
-    """
-    info = _running_jobs.get(job)
-    if not info:
-        return
-    info["status"] = "paused"
-    info["paused_step"] = step_idx
-    info["pause_requested"] = False
-    info["paused_at"] = time.time()
-    _pipeline_procs.pop(job, None)
-    _kick_services()
-
-
-def _run_pipeline_sync(job: str, venv_python: str, start_step: int = 0) -> None:
-    """파이프라인 단계를 start_step 부터 순차 실행하며 진행상황을 갱신한다.
-
-    각 단계는 별도 서브프로세스(`cli <step>`)로 실행. 상태: pending -> running ->
-    done/failed. 실패 시 중단. 일시정지 요청(pause_requested) 시:
-      - 단계 시작 전이면 그 단계를 안 띄우고 paused (재개 시 그 단계부터).
-      - 단계 실행 중이면 서브프로세스를 terminate() 하고(외부 pause 엔드포인트), 종료 후
-        해당 단계를 paused 로 두어 재개 시 재실행(증분이라 중복 처리 없음).
-    """
-    info = _running_jobs[job]
-    steps = info["steps"]
-    for i in range(start_step, len(steps)):
-        st = steps[i]
-        # 단계 시작 전 일시정지 확인 (직전 단계 사이의 깨끗한 체크포인트)
-        if info.get("pause_requested"):
-            _mark_paused(job, i)
-            return
-        info["current"] = i
-        st["status"] = "running"
-        st["started_at"] = time.time()
-        st.pop("finished_at", None)
-        _kick_services()  # 단계 시작을 SSE 로 즉시 반영
-        try:
-            proc = subprocess.Popen(
-                [venv_python, "-m", "packages.indexer.cli", st["step"], *st["args"]],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=str(REPO_ROOT),
-            )
-            _pipeline_procs[job] = proc
-            out, err = proc.communicate()
-            _pipeline_procs.pop(job, None)
-            st["finished_at"] = time.time()
-            st["returncode"] = proc.returncode
-            st["stdout"] = out.decode("utf-8", errors="replace")[-2000:]
-            # 일시정지 요청으로 terminate 되어 빠져나온 경우 → 이 단계를 paused 로, 재개 시 재실행
-            if info.get("pause_requested"):
-                st["status"] = "paused"
-                _mark_paused(job, i)
-                return
-            if proc.returncode == 0:
-                st["status"] = "done"
-                _kick_services()  # 단계 완료를 SSE 로 즉시 반영
-            else:
-                st["status"] = "failed"
-                st["stderr"] = err.decode("utf-8", errors="replace")[-2000:]
-                info["status"] = "failed"
-                info["finished_at"] = time.time()
-                _kick_services()
-                return
-        except Exception as e:
-            _pipeline_procs.pop(job, None)
-            st["status"] = "error"
-            info["status"] = "error"
-            info["error"] = str(e)
-            info["finished_at"] = time.time()
-            _kick_services()
-            return
-    info["status"] = "done"
-    info["paused_step"] = None
-    info["finished_at"] = time.time()
-    _kick_services()
 
 
 # ---------------------------------------------------------------------------

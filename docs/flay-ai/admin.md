@@ -133,6 +133,13 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 | `POST` | `/api/admin/jobs/{job}/pause`  | 파이프라인 일시정지 (현재 단계 terminate)           |
 | `POST` | `/api/admin/jobs/{job}/resume` | 일시정지된 파이프라인을 멈춘 단계부터 재개          |
 
+작업 시작·재개가 409 로 거절되는 경우:
+
+- 다른 파이프라인(`refresh`·`rebuild`)이 실행 중인데 파이프라인을 시작·재개할 때
+- GPU 를 쓰는 작업(`indexer_jobs.GPU_JOBS` — 파이프라인·번역·캡션·임베딩·얼굴·OCR)인데 영상 잡·사진 지시 편집·다른 GPU 인덱서 작업이 돌고 있을 때(응답 `detail` 에 사유)
+
+같은 작업이 이미 실행 중이면 409 가 아니라 `already_running` 을 돌려줍니다.
+
 ### SSE 이벤트 형식
 
 프레임은 검색 SSE 와 동일한 `data: <JSON>\n\n` (타입은 JSON 안 `type` 필드), 유휴 시 15초 간격 코멘트 하트비트(`: ping`):
@@ -232,10 +239,12 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 
 | 파일                                                                  | 역할                                   |
 | --------------------------------------------------------------------- | -------------------------------------- |
-| [apps/api/routers/admin.py](../../flay-ai/apps/api/routers/admin.py)             | FastAPI 라우터 — 데이터 수집·작업 실행 |
+| [apps/api/routers/admin.py](../../flay-ai/apps/api/routers/admin.py)             | FastAPI 라우터 — 라우트·데이터 수집(통계) |
+| [apps/api/indexer_jobs.py](../../flay-ai/apps/api/indexer_jobs.py)               | 인덱서 잡 정의(허용·파이프라인·GPU)·실행 상태·시작/일시정지/재개 |
 | [apps/api/routers/admin_events.py](../../flay-ai/apps/api/routers/admin_events.py) | SSE 스트림 — 샘플러(1초/5초) + 팬아웃 + kick |
 | [apps/api/sse.py](../../flay-ai/apps/api/sse.py)                                 | 공용 SSE 유틸 — Broadcaster·poll_stream·프레임 인코딩 |
 | [apps/web/src/app/admin/page.tsx](../../flay-ai/apps/web/src/app/admin/page.tsx) | Next.js 관리자 페이지                  |
+| [apps/web/src/app/admin/](../../flay-ai/apps/web/src/app/admin/)                 | 섹션 컴포넌트(`QdrantSection`·`OllamaSection`·`GpuSection`·`SqliteSection`·`IndexerSection`·`SystemSection`.tsx), 작업 버튼·진행 막대(`JobControls.tsx`), 파이프라인 단계 정의(`pipeline.ts`), 타입·표시 함수(`types.ts`·`format.ts`) |
 | [apps/web/src/app/_components/useEventStream.ts](../../flay-ai/apps/web/src/app/_components/useEventStream.ts) | SSE 구독 공용 훅 (가시성 게이팅·자동 재연결) |
 
 ---

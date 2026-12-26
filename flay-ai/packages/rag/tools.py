@@ -19,7 +19,7 @@ from packages.indexer.actress_merge import normalize_actress
 from packages.indexer.db import connect
 from packages.rag.ranker import _usage_boost
 from packages.rag.ranker import rank as rerank
-from packages.rag.retriever import Filters, hybrid_search
+from packages.rag.retriever import Filters, hybrid_search, sql_filter_conditions
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -208,53 +208,7 @@ def _apply_sort(hits: list[dict], sort: str | None) -> list[dict]:
 
 
 def _meta_only_search(conn, f: Filters, limit: int, sort: str | None = None) -> list[dict]:
-    where: list[str] = []
-    params: list[Any] = []
-    if f.year is not None:
-        where.append("v.release_year = ?")
-        params.append(int(f.year))
-    if f.month is not None:
-        where.append("v.release_month = ?")
-        params.append(int(f.month))
-    if f.studio:
-        where.append("v.studio = ?")
-        params.append(f.studio)
-    if f.kind:
-        where.append("v.kind = ?")
-        params.append(f.kind)
-    if f.min_rank is not None:
-        where.append("v.rank >= ?")
-        params.append(int(f.min_rank))
-    if f.rank is not None:
-        where.append("v.rank = ?")
-        params.append(int(f.rank))
-    if f.min_likes is not None:
-        where.append("v.like_count >= ?")
-        params.append(int(f.min_likes))
-    if f.min_play is not None:
-        where.append("v.play >= ?")
-        params.append(int(f.min_play))
-    if f.max_play is not None:
-        where.append("v.play <= ?")
-        params.append(int(f.max_play))
-    if f.actress_canonical:
-        where.append(
-            "EXISTS (SELECT 1 FROM video_actresses va "
-            "WHERE va.opus = v.opus AND va.canonical_name = ?)"
-        )
-        params.append(f.actress_canonical)
-    for group in f.tag_groups or []:
-        if not group:
-            continue
-        ph = ",".join("?" * len(group))
-        where.append(
-            f"EXISTS (SELECT 1 FROM video_tags vt WHERE vt.opus = v.opus AND vt.tag_id IN ({ph}))"
-        )
-        params.extend(int(t) for t in group)
-    if f.playable is True:
-        where.append(
-            "EXISTS (SELECT 1 FROM posters p WHERE p.opus = v.opus AND p.video_path IS NOT NULL)"
-        )
+    where, params = sql_filter_conditions(f)
     # 정렬: recent=마지막 재생 최신순, oldest=오래된순(미시청 제외), random=무작위, 기본=평점 후 최근 재생.
     if sort == "recent":
         order_sql = "ORDER BY v.last_play DESC NULLS LAST, v.rank DESC"

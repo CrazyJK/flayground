@@ -34,6 +34,7 @@ from qdrant_client.http import models as qm
 from packages.indexer.db import connect, init_schema
 from packages.indexer.embed_text import _embedder, _qdrant, opus_to_id
 from packages.indexer.state import update_stage
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -222,7 +223,7 @@ def run(limit: int | None = None, force: bool = False, embed_batch: int = 16) ->
     model = cfg["models"].get("vision")
     if not model:
         raise RuntimeError("config.models.vision 미설정 — 비전 모델명을 지정하세요.")
-    url = cfg["server"]["ollama"].rstrip("/") + "/api/chat"
+    url = ollama_url("/api/chat")
 
     conn = connect()
     init_schema(conn)

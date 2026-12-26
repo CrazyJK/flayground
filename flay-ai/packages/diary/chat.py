@@ -30,7 +30,7 @@ import httpx
 from packages.diary import prompts, store
 from packages.diary.htmlutil import asset_names_from_html
 from packages.diary.vision import describe_image_file
-from packages.rag.router import _ollama_url
+from packages.ollama import ollama_url, stream_chunks
 from packages.settings import load_config, repo_path
 
 log = logging.getLogger(__name__)
@@ -377,7 +377,7 @@ async def summarize_session(conn: sqlite3.Connection, session_id: int) -> dict[s
         },
     }
     async with httpx.AsyncClient() as client:
-        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=180.0)
+        r = await client.post(ollama_url("/api/chat"), json=payload, timeout=180.0)
         r.raise_for_status()
         msg = r.json().get("message") or {}
     # 프롬프트 지시가 안 지켜지는 것(마커 재출력·이모지·분량 초과)은 코드로 강제:
@@ -417,22 +417,17 @@ async def _chat(
     if tools:
         payload["tools"] = tools
     if not stream:
-        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=120.0)
+        r = await client.post(ollama_url("/api/chat"), json=payload, timeout=120.0)
         r.raise_for_status()
         return r.json()
 
     async def gen():
         async with client.stream(
-            "POST", _ollama_url("/api/chat"), json=payload, timeout=None
+            "POST", ollama_url("/api/chat"), json=payload, timeout=None
         ) as resp:
             resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            async for chunk in stream_chunks(resp):
+                yield chunk
 
     return gen()
 

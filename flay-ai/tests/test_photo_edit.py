@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 from PIL import Image
 
@@ -546,6 +547,81 @@ def test_list_results_in_pages(save_folder) -> None:
     assert files(limit=1, after=names[4], origin="edit") == [names[2]]
 
 
+def test_broken_info_only_affects_its_own_result(save_folder) -> None:
+    """정보 파일 하나가 깨져도 그 결과만 정보 없이 나오고, 지시문 목록·삭제도 돈다."""
+    source, lone = save_source(b"photo", "png"), save_source(b"lone", "png")
+    good = save_result(_png("red"), "a.png", 1, {"model": "qwen", "change": "a", "source": lone})
+    bad = save_result(_png("red"), "b.png", 2, {"model": "qwen", "change": "b", "source": source})
+    side = save_folder / "info" / f"{Path(bad).stem}.json"
+    text = side.read_text(encoding="utf-8")
+    side.write_text(text[:20], encoding="utf-8")
+
+    for _ in range(2):  # 캐시에서 다시 읽어도 같다
+        listed = {r["file"]: r for r in list_results()}
+        assert listed[good]["change"] == "a"
+        # 정보 없는 결과처럼 크기는 그림에서 읽는다
+        assert set(listed[bad]) == {"file", "created", "favorite", "bytes", "width", "height"}
+    assert used_changes() == ["a"]
+
+    # 깨진 정보가 무엇을 쓰는지 모르므로, 그것이 남아 있는 동안에는 원본을 지우지 않는다
+    delete_result(good)
+    assert source_path(lone).is_file() and source_path(source).is_file()
+    delete_result(bad)
+    assert list_results() == [] and not side.exists()
+
+
+def test_list_results_cache_follows_changes(save_folder, monkeypatch) -> None:
+    """바뀌지 않은 결과는 다시 읽지 않고, 정보 고쳐 쓰기·favorite 이동·삭제는 바로 목록에 보인다."""
+    from packages.photo import edit as E
+
+    name = save_result(b"x", "a.png", 1, {"model": "qwen", "change": "a", "width": 1, "height": 1})
+    Image.new("RGB", (3, 2)).save(save_folder / "plain.png")
+    before = list_results()
+
+    def fail(*args, **kwargs):  # noqa: ARG001
+        raise AssertionError("바뀌지 않았는데 다시 읽었다")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(E.Image, "open", fail)
+        mp.setattr(Path, "read_text", fail)
+        assert list_results() == before
+
+    side = save_folder / "info" / f"{Path(name).stem}.json"
+    side.write_text(json.dumps({"model": "qwen", "change": "rewritten"}), encoding="utf-8")
+    assert {r["file"]: r.get("change") for r in list_results()} == {
+        name: "rewritten",
+        "plain.png": None,
+    }
+    Image.new("RGB", (30, 20)).save(save_folder / "plain.png")
+    assert {r["file"]: r.get("width") for r in list_results()}["plain.png"] == 30
+
+    set_favorite(name, True)
+    moved = {r["file"]: r for r in list_results()}[name]
+    assert moved["favorite"] is True and moved["change"] == "rewritten"
+    assert set(E._info_cache) <= {save_folder / "favorite" / name, save_folder / "plain.png"}
+
+    delete_result(name)
+    assert [r["file"] for r in list_results()] == ["plain.png"]
+    assert set(E._info_cache) == {save_folder / "plain.png"}
+
+
+def test_only_sources_are_cached_by_the_browser(save_folder) -> None:
+    """원본은 이름이 내용의 해시라 오래 갖고 있게 하고, 이름이 다시 쓰일 수 있는 결과에는 헤더가 없다."""
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
+
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    source, name = save_source(_png("red"), "png"), save_result(_png("red"), "a.png", 1, {})
+    r = client.get(f"/api/photo/edit/sources/{source}")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+    r = client.get(f"/api/photo/edit/results/{name}")
+    assert r.status_code == 200 and "cache-control" not in r.headers
+    r = client.get("/api/photo/edit/sources/0123456789abcdef.png")
+    assert r.status_code == 404 and "cache-control" not in r.headers
+
+
 def test_used_changes_are_recent_first_and_distinct(save_folder) -> None:
     """지시 편집 결과의 바꿀 것만 최근 것부터 한 번씩 — 사진 합성 결과와 바꿀 것이 빈 결과는 빠진다."""
     infos = [
@@ -662,10 +738,216 @@ def test_merge_request_validation(monkeypatch) -> None:
     from apps.api.main import app
     from apps.api.routers import photo
 
-    monkeypatch.setattr(photo, "gpu_busy", lambda *_: "")
+    loops: list[bool] = []
+
+    def not_busy(*_) -> str:
+        """이벤트 루프 밖(스레드)에서 불렸는지 적고, 도는 잡이 없다고 답한다."""
+        try:
+            asyncio.get_running_loop()
+            loops.append(True)
+        except RuntimeError:
+            loops.append(False)
+        return ""
+
+    monkeypatch.setattr(photo, "gpu_busy", not_busy)
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
     form = {"prompt": "x", "model": "klein9"}
     files = {"file": ("a.png", _png("red"), "image/png")}
     for bad in ("not json", "[1, 2]", '"s"', "1", " " * (photo.MAX_MERGE + 1)):
         r = client.post("/api/photo/edit", data={**form, "merge": bad}, files=files)
         assert r.status_code == 400, bad
+    assert loops and not any(loops)
+
+
+class _FakeEngine:
+    """편집 엔진(ComfyUI) 흉내 — 프로세스·HTTP·웹소켓을 대신하고, 시킨 소식을 차례로 내준다."""
+
+    def __init__(self, work: Path, messages: list) -> None:
+        self.work, self.messages, self.calls = work, list(messages), []
+
+    def popen(self, cmd, **kwargs):  # noqa: ARG002
+        """프로세스 띄우기 대신 자신을 돌려준다."""
+        self.calls.append("popen")
+        return self
+
+    def poll(self) -> None:
+        """늘 살아 있다."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        pass
+
+    async def get(self, url: str):
+        """기동 확인과 실행 기록 — 기록에는 만들어 둔 결과 그림을 적는다."""
+        self.calls.append(url)
+        image = {"subfolder": "", "filename": "r.png"}
+        return httpx.Response(200, json={"p1": {"outputs": {"9": {"images": [image]}}}})
+
+    async def post(self, url: str, json: dict):
+        """그래프 받기 — 입력 폴더에 둔 사진을 적고 결과 그림을 만든다."""
+        self.graph = json["prompt"]
+        self.calls.append((url, sorted(p.name for p in (self.work / "in").iterdir())))
+        Image.new("RGB", (6, 5)).save(self.work / "out" / "r.png")
+        return httpx.Response(200, json={"prompt_id": "p1"})
+
+    async def recv(self):
+        """다음 소식 — dict 는 이 실행의 소식으로 싸서 주고, 예외는 던진다."""
+        msg = self.messages.pop(0)
+        if isinstance(msg, Exception):
+            raise msg
+        if isinstance(msg, bytes):
+            return msg
+        return json.dumps({"type": msg["type"], "data": {"prompt_id": "p1", **msg}})
+
+
+@pytest.fixture
+def fake_engine(tmp_path, monkeypatch):
+    """edit() 를 가짜 엔진으로 끝까지 돌릴 수 있게 한다 — 소식 목록을 주면 엔진을 돌려주는 함수."""
+    from packages.photo import edit as E
+
+    work = tmp_path / "work"
+    cfg = {**edit_config(), "work_dir": str(work), "comfy_dir": str(tmp_path), "comfy_args": []}
+    monkeypatch.setattr(E, "edit_config", lambda: cfg)
+    monkeypatch.setattr(E, "save_dir", lambda: tmp_path / "save")
+    monkeypatch.setattr(E, "loras_file", lambda: tmp_path / "loras.json")
+    monkeypatch.setattr(E, "_engine", None)
+    monkeypatch.setattr(E, "_engine_log", None)
+    monkeypatch.setattr(E, "_engine_model", None)
+
+    def make(messages: list) -> _FakeEngine:
+        engine = _FakeEngine(work, messages)
+
+        def kill() -> None:
+            engine.calls.append("kill")
+            if E._engine_log is not None:
+                E._engine_log.close()
+            E._engine = E._engine_log = E._engine_model = None
+
+        monkeypatch.setattr(E, "_kill_engine", kill)
+        monkeypatch.setattr(E.subprocess, "Popen", engine.popen)
+        monkeypatch.setattr(E.httpx, "AsyncClient", lambda **_: engine)
+        monkeypatch.setattr(E, "connect", lambda *_, **__: engine)
+        return engine
+
+    yield make
+    if E._engine_log is not None:
+        E._engine_log.close()
+
+
+async def _collect(events) -> list[dict]:
+    """편집 이벤트를 끝까지 모은다."""
+    return [ev async for ev in events]
+
+
+def test_edit_streams_events_saves_result_and_reuses_engine(fake_engine, tmp_path) -> None:
+    """이벤트 순서와 저장한 정보가 정해진 대로이고, 끝난 뒤 엔진은 켜 둔 채 다음 편집이 다시 쓴다."""
+    from packages.photo import edit as E
+
+    graph, _ = build_graph(MODELS["klein9"], "source.png", "x", 7, 1.0, "source2.png")
+    load, draw = (
+        next(i for i, n in graph.items() if n["class_type"] == kind)
+        for kind in ("VAELoader", "SamplerCustomAdvanced")
+    )
+    messages = [
+        {"type": "executing", "node": load},
+        {"type": "executing", "node": load},  # 같은 단계는 다시 알리지 않는다
+        {"type": "progress", "prompt_id": "other", "value": 9, "max": 9},  # 다른 실행의 소식
+        {"type": "executing", "node": draw},
+        TimeoutError(),
+        {"type": "progress", "value": 1, "max": 4},
+        b"\0\0\0\1\0\0\0\1jpeg",
+        {"type": "execution_success"},
+    ]
+    engine = fake_engine(messages)
+    red, blue = _png("red"), _png("blue")
+    merge = {"mode": "text"}
+    events = asyncio.run(
+        _collect(
+            edit(red, "a hat", "klein9", 7, {"steps": 3}, "a.png", "face", blue, "b.png",
+                 merge=merge, merge_files={"bg": (red, "a.png")})
+        )
+    )  # fmt: skip
+    done = events.pop()
+    assert events == [
+        {"type": "stage", "label": "편집 엔진 켜는 중"},
+        {"type": "stage", "label": "모델 올리는 중"},
+        {"type": "stage", "label": "그리는 중"},
+        {"type": "ping"},
+        {"type": "progress", "value": 1, "max": 4},
+        {"type": "preview", "jpeg": b"jpeg"},
+    ]
+    assert list(done) == [
+        "type", "png", "file", "width", "height", "seed", "seconds", "stages",
+    ]  # fmt: skip
+    assert (done["type"], done["file"], done["seed"]) == ("done", "a_s7.png", 7)
+    assert (done["width"], done["height"]) == (6, 5)
+    assert [label for label, _ in done["stages"]] == [ev["label"] for ev in events[:3]]
+    assert engine.calls == [
+        "kill", "popen", "/system_stats", ("/prompt", ["source.png", "source2.png"]), "/history/p1",
+    ]  # fmt: skip
+    assert "a hat. face." in [n["inputs"].get("text") for n in engine.graph.values()]
+
+    saved = tmp_path / "save"
+    assert (saved / "a_s7.png").read_bytes() == done["png"]
+    info = json.loads((saved / "info" / "a_s7.json").read_text(encoding="utf-8"))
+    assert info.pop("seconds") >= 0
+    source = save_source(red, "png")
+    assert list(info.items()) == list(
+        {
+            "model": "klein9",
+            "label": MODELS["klein9"]["label"],
+            "change": "a hat",
+            "keep": "face",
+            "seed": 7,
+            "options": {"steps": 3, "megapixels": edit_config()["megapixels"]},
+            "lora": "",
+            "loras": [],
+            "source": source,
+            "source_name": "a.png",
+            "width": 6,
+            "height": 5,
+            "source2": save_source(blue, "png"),
+            "source2_name": "b.png",
+            "merge": {"mode": "text", "bg": source, "bg_name": "a.png"},
+        }.items()
+    )
+    assert not (engine.work / "in").exists() and not (engine.work / "out").exists()
+    assert engine_on() and E._engine_model == "klein9" and not E.running()
+
+    # 켜 둔 엔진을 다시 쓴다 — 띄우는 단계가 없고, 이름이 겹치면 번호를 붙인다
+    engine.calls.clear()
+    engine.messages = [{"type": "execution_success"}]
+    again = asyncio.run(_collect(edit(red, "a hat", "klein9", 7, source_name="a.png")))
+    assert [(ev["type"], ev["file"]) for ev in again] == [("done", "a_s7-2.png")]
+    assert engine.calls == [("/prompt", ["source.png"]), "/history/p1"]
+
+
+def test_edit_failure_or_close_stops_the_engine(fake_engine, tmp_path) -> None:
+    """실행 오류·연결 실패·도중에 닫힘이면 엔진을 끄고 작업 폴더를 비우며 아무것도 저장하지 않는다."""
+    from packages.photo import edit as E
+
+    for message, text in (
+        ({"type": "execution_error", "exception_message": "oom"}, "편집에 실패했습니다: oom"),
+        ({"type": "execution_interrupted"}, "편집이 중단됐습니다"),
+        (OSError("gone"), "편집 엔진과 주고받다 실패했습니다: gone"),
+    ):
+        engine = fake_engine([message])
+        with pytest.raises(EditError) as e:
+            asyncio.run(_collect(edit(_png("red"), "x", "klein9", 1)))
+        assert str(e.value) == text
+        assert engine.calls[-1] == "kill" and not E.running() and not engine_on()
+        assert not (engine.work / "in").exists()
+
+    async def close_early() -> None:
+        events = edit(_png("red"), "x", "klein9", 1)
+        assert (await anext(events))["type"] == "stage" and E.running()
+        with pytest.raises(EditError):  # 도는 동안 다른 편집은 받지 않는다
+            await anext(edit(_png("red"), "x", "klein9", 1))
+        await events.aclose()
+
+    engine = fake_engine([])
+    asyncio.run(close_early())
+    assert engine.calls == ["kill"] and not E.running()
+    assert not (tmp_path / "save").exists()

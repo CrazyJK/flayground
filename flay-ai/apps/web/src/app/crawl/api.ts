@@ -1,4 +1,4 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
+import { API_BASE, FLAY_WEB } from "../_components/api";
 
 /** flay-web 수집 잡 상태 — status 가 running 이면 진행 중 */
 export type CollectState = {
@@ -12,9 +12,6 @@ export type CollectState = {
   startedAt: number | null;
   finishedAt: number | null;
 };
-
-/** flay-web 주소 — 배우·영상 팝업을 여는 데 쓴다 */
-export const FLAY_WEB = "https://flay.kamoru.jk";
 
 /** 텍스트 + 링크 쌍(태그·다운로드 공통) */
 export type CrawlLink = { text: string; href: string };
@@ -52,27 +49,6 @@ export type CrawlPostPage = {
   items: CrawlPost[];
   context?: CrawlPost[];
 };
-
-/**
- * JSON API 호출. 응답이 실패면 서버 `detail`(없으면 HTTP 코드)을 담은 Error 를 던진다.
- * @param path `/api/crawl/...` 경로
- * @param method HTTP 메서드(기본 GET)
- * @returns 파싱된 JSON 응답
- */
-export async function api<T>(path: string, method = "GET"): Promise<T> {
-  const r = await fetch(`${API_BASE}${path}`, { method });
-  if (!r.ok) {
-    let msg = `HTTP ${r.status}`;
-    try {
-      const j = await r.json();
-      if (typeof j?.detail === "string") msg = j.detail;
-    } catch {
-      // 본문이 JSON 이 아니면 HTTP 코드만 표시
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as T;
-}
 
 /** 한 번의 수집에서 읽을 최대 페이지 수 — 이미 아는 구간에 닿으면 그 전에 스스로 멈춘다 */
 const COLLECT_MAX_PAGES = 50;

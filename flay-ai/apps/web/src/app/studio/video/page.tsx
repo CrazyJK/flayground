@@ -1,10 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { API_BASE, failure } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import { useEventStream } from "../../_components/useEventStream";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 // 서버 config 와 맞춘 안내용 상수 — 초과 시 서버가 거부
 const MAX_CLIP_ENHANCE = 10; // showcase.max_clip_seconds (화질 단계 켬)
@@ -15,6 +14,50 @@ const MAX_CLIP_PHOTOS = 60; // showcase.max_photo_seconds (사진 모드)
 const regionKey = (f: File) => `showcase.region:${f.name}:${f.size}`;
 
 type StabMode = "off" | "background" | "person";
+
+// 화면의 설정 값 — 서버 Params 로 보내는 항목(구역·주인공은 파일에 딸린 값이라 따로 둔다)
+type Settings = {
+  start: number;
+  end: number;
+  // ② 안정화
+  stab: StabMode;
+  strength: string;
+  edge: "crop" | "blur";
+  scaleLock: boolean;
+  lowfps: boolean;
+  // ③ 화질
+  enh: boolean;
+  upscale: string;
+  speed: number;
+  interp: boolean;
+  fps60: boolean;
+  model: string;
+  mute: boolean; // 결과 오디오 제거
+  // 출력 모드 — 영상 클립 | 베스트 사진 N장(선명도 상위, PNG+ZIP)
+  output: "video" | "photos";
+  photoN: number;
+  photoGap: number;
+};
+
+const DEFAULT_SETTINGS: Settings = {
+  start: 0,
+  end: 0,
+  stab: "person",
+  strength: "smooth",
+  edge: "crop",
+  scaleLock: false,
+  lowfps: false,
+  enh: true,
+  upscale: "4k",
+  speed: 0.5,
+  interp: true,
+  fps60: false,
+  model: "photo",
+  mute: false,
+  output: "video",
+  photoN: 5,
+  photoGap: 0.3,
+};
 
 const STAB_MODES: { key: StabMode; label: string; desc: string }[] = [
   { key: "off", label: "끔", desc: "안정화를 건너뜁니다." },
@@ -207,18 +250,6 @@ function estimateSeconds(
   return Math.round(t);
 }
 
-// 실패 응답에서 사용자용 메시지만 추출 — FastAPI 는 {"detail": "..."} JSON 으로 온다
-async function readErr(r: Response): Promise<string> {
-  const t = await r.text();
-  try {
-    const j = JSON.parse(t) as { detail?: unknown };
-    if (j?.detail) return String(j.detail);
-  } catch {
-    /* JSON 아니면 원문 그대로 */
-  }
-  return t;
-}
-
 function paramSummary(p?: Params): string {
   if (!p) return "";
   const parts: string[] = [];
@@ -268,7 +299,7 @@ function StageLights({ status }: { status: JobStatus }) {
             dot = "bg-destructive";
             txt = "text-destructive";
           } else {
-            dot = "bg-amber-500";
+            dot = "bg-warning";
             txt = "text-foreground";
             pulse = true;
           }
@@ -324,28 +355,33 @@ function Pills<T extends string | number>({
 export default function VideoStudioPage() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [start, setStart] = useState(0);
-  const [end, setEnd] = useState(0);
   const [videoDur, setVideoDur] = useState(0);
 
-  // ② 안정화
-  const [stab, setStab] = useState<StabMode>("person");
-  const [strength, setStrength] = useState<string>("smooth");
-  const [edge, setEdge] = useState<"crop" | "blur">("crop");
-  const [scaleLock, setScaleLock] = useState(false);
-  const [lowfps, setLowfps] = useState(false);
-  // ③ 화질
-  const [enh, setEnh] = useState(true);
-  const [upscale, setUpscale] = useState<string>("4k");
-  const [speed, setSpeed] = useState<number>(0.5);
-  const [interp, setInterp] = useState(true);
-  const [fps60, setFps60] = useState(false);
-  const [model, setModel] = useState<string>("photo");
-  const [mute, setMute] = useState(false); // 결과 오디오 제거
-  // 출력 모드 — 영상 클립 | 베스트 사진 N장(선명도 상위, PNG+ZIP)
-  const [output, setOutput] = useState<"video" | "photos">("video");
-  const [photoN, setPhotoN] = useState(5);
-  const [photoGap, setPhotoGap] = useState(0.3);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const {
+    start,
+    end,
+    stab,
+    strength,
+    edge,
+    scaleLock,
+    lowfps,
+    enh,
+    upscale,
+    speed,
+    interp,
+    fps60,
+    model,
+    mute,
+    output,
+    photoN,
+    photoGap,
+  } = settings;
+  /** 설정의 일부 항목만 바꾼다. */
+  const updateSettings = useCallback(
+    (patch: Partial<Settings>) => setSettings((s) => ({ ...s, ...patch })),
+    []
+  );
 
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<JobStatus | null>(null);
@@ -385,8 +421,7 @@ export default function VideoStudioPage() {
     setSubject(null);
     setPickMode(false);
     setRegion(null);
-    setStart(0);
-    setEnd(0);
+    updateSettings({ start: 0, end: 0 });
     setVideoDur(0);
     setJobId(null);
     setStatus(null);
@@ -487,13 +522,13 @@ export default function VideoStudioPage() {
   // 미리보기 재생 위치를 구간 시작/끝으로 캡처 (0.1초 단위)
   function markStart() {
     const t = Math.round((pickVideoRef.current?.currentTime ?? 0) * 10) / 10;
-    setStart(t);
-    if (end <= t) setEnd(Math.min(t + 4, videoDur || t + 4));
+    updateSettings({ start: t });
+    if (end <= t) updateSettings({ end: Math.min(t + 4, videoDur || t + 4) });
   }
   function markEnd() {
     const t = Math.round((pickVideoRef.current?.currentTime ?? 0) * 10) / 10;
-    setEnd(t);
-    if (start >= t) setStart(Math.max(t - 4, 0));
+    updateSettings({ end: t });
+    if (start >= t) updateSettings({ start: Math.max(t - 4, 0) });
   }
   // 미리보기를 d초만큼 이동(±0.1/±1) — 일시정지 후 0.1초 격자에 스냅해 정밀 탐색
   function seekBy(d: number) {
@@ -508,34 +543,31 @@ export default function VideoStudioPage() {
   // 잡의 설정을 좌측 폼에 반영 — 새로고침 복원·최근 작업 선택 시 어떤 조건인지 보이게
   function applyParams(p?: Params) {
     if (!p) return;
-    setStart(p.start ?? 0);
-    setEnd(p.end ?? 0);
-    setStab(stabOf(p));
-    if (p.strength) setStrength(p.strength);
-    setEdge(p.edge === "blur" ? "blur" : "crop");
-    setScaleLock(!!p.scale_lock);
-    setLowfps(!!p.lowfps);
-    setEnh(enhOf(p));
-    if (p.upscale) setUpscale(p.upscale);
-    if (p.speed) setSpeed(p.speed);
-    setInterp(p.interpolate !== "off");
-    setFps60(p.fps === 60);
-    if (p.model) setModel(p.model);
-    setMute(!!p.mute);
-    setOutput(p.output === "photos" ? "photos" : "video");
-    if (p.photo_n) setPhotoN(p.photo_n);
-    if (p.photo_gap != null) setPhotoGap(p.photo_gap);
+    // 잡에 값이 없는 항목(|| · ??)은 지금 설정을 둔다
+    setSettings((s) => ({
+      start: p.start ?? 0,
+      end: p.end ?? 0,
+      stab: stabOf(p),
+      strength: p.strength || s.strength,
+      edge: p.edge === "blur" ? "blur" : "crop",
+      scaleLock: !!p.scale_lock,
+      lowfps: !!p.lowfps,
+      enh: enhOf(p),
+      upscale: p.upscale || s.upscale,
+      speed: p.speed || s.speed,
+      interp: p.interpolate !== "off",
+      fps60: p.fps === 60,
+      model: p.model || s.model,
+      mute: !!p.mute,
+      output: p.output === "photos" ? "photos" : "video",
+      photoN: p.photo_n || s.photoN,
+      photoGap: p.photo_gap ?? s.photoGap,
+    }));
   }
 
   function applyPreset(p: Preset) {
-    setStab(p.stab);
-    setStrength(p.strength);
-    setEdge(p.edge);
-    setEnh(p.enh);
-    setUpscale(p.upscale);
-    setSpeed(p.speed);
-    setInterp(p.interp);
-    setFps60(false);
+    const { stab, strength, edge, enh, upscale, speed, interp } = p;
+    updateSettings({ stab, strength, edge, enh, upscale, speed, interp, fps60: false });
   }
 
   const loadJobs = useCallback(async () => {
@@ -620,7 +652,7 @@ export default function VideoStudioPage() {
       if (stab === "person" && subject) fd.append("subject", JSON.stringify(subject));
       if (region) fd.append("region", JSON.stringify(region));
       const r = await fetch(`${API_BASE}/api/showcase/jobs`, { method: "POST", body: fd });
-      if (!r.ok) throw new Error(await readErr(r));
+      if (!r.ok) throw await failure(r);
       const j = await r.json();
       setJobId(j.job_id);
     } catch (e: unknown) {
@@ -639,7 +671,7 @@ export default function VideoStudioPage() {
     setErr(null);
     try {
       const r = await fetch(`${API_BASE}/api/showcase/jobs/${id}/retry`, { method: "POST" });
-      if (!r.ok) throw new Error(await readErr(r));
+      if (!r.ok) throw await failure(r);
       setJobId(id);
       setStatus(null);
     } catch (e: unknown) {
@@ -792,7 +824,7 @@ export default function VideoStudioPage() {
                     { key: "photos", label: "베스트 사진 N장" },
                   ] as const}
                   value={output}
-                  onChange={setOutput}
+                  onChange={(v) => updateSettings({ output: v })}
                 />
                 {photos && (
                   <p className="text-xs text-muted-foreground">
@@ -821,7 +853,7 @@ export default function VideoStudioPage() {
                   ))}
                 </div>
                 {activePreset?.hint && (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">→ {activePreset.hint}</p>
+                  <p className="text-xs text-warning">→ {activePreset.hint}</p>
                 )}
               </div>
               )}
@@ -835,7 +867,7 @@ export default function VideoStudioPage() {
                     min={0}
                     step={0.1}
                     value={start}
-                    onChange={(e) => setStart(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => updateSettings({ start: Math.max(0, Number(e.target.value)) })}
                     className="w-20 rounded border border-border bg-background px-2 py-1 tabular-nums"
                     aria-label="시작(초)"
                   />
@@ -845,7 +877,7 @@ export default function VideoStudioPage() {
                     min={0}
                     step={0.1}
                     value={end}
-                    onChange={(e) => setEnd(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => updateSettings({ end: Math.max(0, Number(e.target.value)) })}
                     className="w-20 rounded border border-border bg-background px-2 py-1 tabular-nums"
                     aria-label="끝(초)"
                   />
@@ -893,7 +925,7 @@ export default function VideoStudioPage() {
                     <input
                       type="checkbox"
                       checked={mute}
-                      onChange={(e) => setMute(e.target.checked)}
+                      onChange={(e) => updateSettings({ mute: e.target.checked })}
                       className="accent-primary"
                     />
                     오디오 제거(무음 출력) — 슬로모션(½×·¼×)은 항상 무음
@@ -915,7 +947,12 @@ export default function VideoStudioPage() {
                         step={1}
                         value={photoN}
                         onChange={(e) =>
-                          setPhotoN(Math.min(20, Math.max(1, Math.round(Number(e.target.value) || 1))))
+                          updateSettings({
+                            photoN: Math.min(
+                              20,
+                              Math.max(1, Math.round(Number(e.target.value) || 1))
+                            ),
+                          })
                         }
                         className="w-16 rounded border border-border bg-background px-2 py-1 tabular-nums"
                       />
@@ -928,7 +965,11 @@ export default function VideoStudioPage() {
                         max={10}
                         step={0.1}
                         value={photoGap}
-                        onChange={(e) => setPhotoGap(Math.min(10, Math.max(0, Number(e.target.value) || 0)))}
+                        onChange={(e) =>
+                          updateSettings({
+                            photoGap: Math.min(10, Math.max(0, Number(e.target.value) || 0)),
+                          })
+                        }
                         className="w-20 rounded border border-border bg-background px-2 py-1 tabular-nums"
                       />
                     </label>
@@ -939,7 +980,11 @@ export default function VideoStudioPage() {
                     프레임으로 장수를 못 채울 때만 고릅니다. 처리 구역을 지정하면 그 구역만 잘라 뽑습니다.
                   </p>
                   <span className="text-xs font-semibold">업스케일</span>
-                  <Pills items={UPSCALES} value={upscale} onChange={setUpscale} />
+                  <Pills
+                    items={UPSCALES}
+                    value={upscale}
+                    onChange={(v) => updateSettings({ upscale: v })}
+                  />
                   <span className="text-xs font-semibold">소스 종류</span>
                   <Pills
                     items={[
@@ -947,7 +992,7 @@ export default function VideoStudioPage() {
                       { key: "anime", label: "애니" },
                     ] as const}
                     value={model}
-                    onChange={setModel}
+                    onChange={(v) => updateSettings({ model: v })}
                   />
                 </div>
               )}
@@ -960,8 +1005,9 @@ export default function VideoStudioPage() {
                   items={STAB_MODES}
                   value={stab}
                   onChange={(m) => {
-                    setStab(m);
-                    if (m !== "person" && strength === "pin") setStrength("smooth"); // pin 은 인물 전용
+                    updateSettings({ stab: m });
+                    // pin 은 인물 전용
+                    if (m !== "person" && strength === "pin") updateSettings({ strength: "smooth" });
                   }}
                 />
                 <p className="text-xs text-muted-foreground">
@@ -973,7 +1019,7 @@ export default function VideoStudioPage() {
                     <Pills
                       items={stab === "person" ? [...STRENGTHS, PIN_STRENGTH] : STRENGTHS}
                       value={strength}
-                      onChange={setStrength}
+                      onChange={(v) => updateSettings({ strength: v })}
                     />
                     <p className="text-xs text-muted-foreground">
                       {[...STRENGTHS, PIN_STRENGTH].find((s) => s.key === strength)?.desc}
@@ -985,14 +1031,14 @@ export default function VideoStudioPage() {
                         { key: "blur", label: "채움(확장)" },
                       ] as const}
                       value={edge}
-                      onChange={setEdge}
+                      onChange={(v) => updateSettings({ edge: v })}
                     />
                     {stab === "person" && (
                       <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
                         <input
                           type="checkbox"
                           checked={scaleLock}
-                          onChange={(e) => setScaleLock(e.target.checked)}
+                          onChange={(e) => updateSettings({ scaleLock: e.target.checked })}
                           className="accent-primary"
                         />
                         주인공 크기까지 고정 — 거리 변화 작을 때만
@@ -1002,7 +1048,7 @@ export default function VideoStudioPage() {
                       <input
                         type="checkbox"
                         checked={lowfps}
-                        onChange={(e) => setLowfps(e.target.checked)}
+                        onChange={(e) => updateSettings({ lowfps: e.target.checked })}
                         className="accent-primary"
                       />
                       저fps 보간 — gif 등 끊김 완화(흔들림 자체는 개선 안 됨)
@@ -1022,19 +1068,27 @@ export default function VideoStudioPage() {
                     { key: 1, label: "켬" },
                   ] as const}
                   value={enh ? 1 : 0}
-                  onChange={(v) => setEnh(v === 1)}
+                  onChange={(v) => updateSettings({ enh: v === 1 })}
                 />
                 {enh && (
                   <div className="space-y-1.5 pl-2 border-l-2 border-border">
                     <span className="text-xs font-semibold">업스케일</span>
-                    <Pills items={UPSCALES} value={upscale} onChange={setUpscale} />
+                    <Pills
+                      items={UPSCALES}
+                      value={upscale}
+                      onChange={(v) => updateSettings({ upscale: v })}
+                    />
                     <span className="text-xs font-semibold">재생 속도</span>
-                    <Pills items={SPEEDS} value={speed} onChange={setSpeed} />
+                    <Pills
+                      items={SPEEDS}
+                      value={speed}
+                      onChange={(v) => updateSettings({ speed: v })}
+                    />
                     <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
                       <input
                         type="checkbox"
                         checked={interp}
-                        onChange={(e) => setInterp(e.target.checked)}
+                        onChange={(e) => updateSettings({ interp: e.target.checked })}
                         className="accent-primary"
                       />
                       AI 프레임 보간 — 끄면 fps 를 낮춰 원본 프레임만 재생(보간 워핑 없음)
@@ -1048,7 +1102,7 @@ export default function VideoStudioPage() {
                         type="checkbox"
                         checked={interp && fps60}
                         disabled={!interp}
-                        onChange={(e) => setFps60(e.target.checked)}
+                        onChange={(e) => updateSettings({ fps60: e.target.checked })}
                         className="accent-primary"
                       />
                       60fps 목표 — 입력이 60fps 미만일 때만 프레임을 더 생성
@@ -1060,7 +1114,7 @@ export default function VideoStudioPage() {
                         { key: "anime", label: "애니" },
                       ] as const}
                       value={model}
-                      onChange={setModel}
+                      onChange={(v) => updateSettings({ model: v })}
                     />
                   </div>
                 )}

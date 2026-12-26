@@ -17,6 +17,7 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
+from apps.api.indexer_jobs import running_jobs
 from apps.api.routers import admin
 from apps.api.sse import SSE_HEADERS, Broadcaster, event_stream
 
@@ -89,13 +90,13 @@ async def _services_sampler(bc: Broadcaster) -> None:
                     "ollama": ollama_data,
                     "gpu": gpu_data,
                     "indexer": indexer_data,
-                    "jobs": dict(admin._running_jobs),
+                    "jobs": dict(running_jobs),
                 },
                 cache_key="services",
             )
         except Exception as e:
             log.warning("services sampler error: %s", e)
-        busy = any(j.get("status") == "running" for j in admin._running_jobs.values())
+        busy = any(j.get("status") == "running" for j in running_jobs.values())
         timeout = SERVICES_BUSY_INTERVAL if busy else SERVICES_IDLE_INTERVAL
         try:
             await asyncio.wait_for(_services_kick.wait(), timeout=timeout)

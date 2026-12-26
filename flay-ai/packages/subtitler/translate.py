@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 import httpx
 
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 from . import prompts
@@ -126,8 +127,7 @@ def parse_numbered(text: str | None, n: int) -> list[str] | None:
 def _ollama_chat(
     model: str, messages: list[dict[str, str]], *, temperature: float = 0.3, timeout: float = 180.0
 ) -> str | None:
-    cfg = load_config()
-    url = cfg["server"]["ollama"].rstrip("/") + "/api/chat"
+    url = ollama_url("/api/chat")
     try:
         r = httpx.post(
             url,

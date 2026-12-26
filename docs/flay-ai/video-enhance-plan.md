@@ -17,7 +17,7 @@
 | 통합 방식 | **flayAI 레포 안 새 서브시스템** (`packages/enhancer` + `apps/api/routers/enhance.py` + `apps/web/src/app/enhance/`) | stabilizer 와 동일 패턴 — 같은 GPU·FFmpeg·FastAPI 스택, 잡 인프라 재사용 |
 | 업스케일 엔진 | **realesrgan-ncnn-vulkan** 외부 바이너리 서브프로세스 | 검증 완료. torch 무관(Vulkan)이라 VRAM 관리 단순, 의존성 추가 0 |
 | 보간 엔진 | **rife-ncnn-vulkan** 외부 바이너리 서브프로세스 | 검증 완료(v4.6 모델). 위와 동일 |
-| 잡 처리 | **인하우스 서브프로세스 잡** — `packages/stabilizer/job.py` 패턴 재사용(가능하면 공용화) | 새 인프라 0, status.json·정리(cleanup)·취소 그대로 |
+| 잡 처리 | **인하우스 서브프로세스 잡** — 영상 잡 공용 저장소 `packages/jobstore.py`, 워커 관리 `apps/api/routers/_jobs.py` | 새 인프라 0, status.json·정리(cleanup)·취소 그대로 |
 | 동시성 | **동시 1잡 + 인덱서·안정화와 상호배제** | 단일 GPU(RTX 4070 Ti 12GB). Vulkan 도 GPU 를 쓰므로 CUDA 작업과 경합 |
 | 옵션 | **[업스케일: 없음·2배·4K] × [배속: 1x·0.5x·0.25x] × [보간: 끔·부드럽게]** | §4 |
 | 프론트 | 만든다 — 업로드 + 옵션 + 진행 + 전후 비교(stabilize 페이지 구조 재사용) | §6 P3 |
@@ -121,7 +121,7 @@ enhance:
 **P1 — 코어 파이프라인 (CLI 로 end-to-end)** ✅ 완료
 - `packages/enhancer/` 골격: `config.py`(config.yaml 로드·바이너리 존재 검증), `pipeline.py`(§1 단계),
   `plan.py`(옵션→프레임수·RIFE 배수·출력 fps 산출 순수 함수)
-- stabilizer `job.py` 재사용 검토 — 그대로 쓸 수 있으면 import, 결합이 어색하면 최소 복제 후 후속 공용화
+- `job.py`: 잡 스키마(`new_job`)만 두고 저장·목록·정리는 공용 `packages/jobstore.py` 의 `JobStore` 를 쓴다
 - CLI: `python -m packages.enhancer.cli run <입력> [옵션]` (pyproject `flay-enhance` 스크립트)
 - 단위 테스트: `tests/test_enhancer.py` — `plan.py` 수식(배속×보간 조합, 세로/가로 해상도), 바이너리는 mock
 
@@ -157,8 +157,8 @@ enhance:
 
 - **`packages/enhancer/`** — `config.py`(enhance 블록+기본값 병합, `check_binaries` 조기 검증),
   `plan.py`(§1 수식 순수 함수: RIFE 목표 프레임수·출력 fps(유리수)·목표 해상도(짧은변 2160, h264
-  4096 상한 캡)·**단계 진행 구간을 예상 소요 시간 비례로 배분**·총 예상 초), `job.py`(status.json
-  잡 저장소 — stabilizer 패턴 최소 복제), `pipeline.py`, `cli.py`(`run <job_id>` | `local <파일> [옵션]`
+  4096 상한 캡)·**단계 진행 구간을 예상 소요 시간 비례로 배분**·총 예상 초), `job.py`(잡 스키마 —
+  저장소는 공용 `packages/jobstore.py`, 잡 ID 는 16자리 16진수만), `pipeline.py`, `cli.py`(`run <job_id>` | `local <파일> [옵션]`
   | `cleanup`, pyproject `flay-enhance`).
 - **파이프라인 증분·멱등**: extract/interpolate 는 `.done` 마커, **upscale 은 누락·불완전 프레임만
   재처리**(PNG 꼬리 IEND 검사 O(1) — 중단된 쓰기 감지). 각 단계 후 프레임수 일치 검증(§3).
@@ -170,12 +170,14 @@ enhance:
 - **인코딩**: `h264_nvenc`(p5·vbr·cq19) → 실패 시 `libx264 slow crf18` 자동 폴백. PNG 시퀀스
   `-framerate <유리수>` 입력, lanczos 스케일 + yuv420p.
 - **API `apps/api/routers/enhance.py`**: POST/GET `jobs`, `result`(GET+HEAD, `?variant=original`),
-  `cancel`, **`retry`(실패/취소 잡을 멈춘 단계부터 재개 — 증분이라 안전)**, DELETE.
+  `cancel`(대기·실행 중인 잡만 바꾸고 끝난 잡은 지금 상태를 돌려줌), **`retry`(실패/취소 잡을 멈춘 단계부터
+  재개 — 증분이라 안전, 워커 종료까지 감시)**, DELETE. 워커 띄우기·종료 감시는 `apps/api/routers/_jobs.py`.
   업로드 직후 동기 ffprobe 로 길이 제한을 **잡 시작 전에** 거부. localhost-only.
   `GET /jobs/{id}/events` — **SSE 스트림**(웹 화면의 기본 갱신 경로): 변화 시만
   `{"type":"status","job":{…}}` push, 종료 상태 후 스트림 종료. 공용 유틸 `apps/api/sse.py`.
-- **GPU 상호배제 공용화 `apps/api/routers/_gpu.py`**: `gpu_busy()` 가 안정화·화질개선·인덱싱
-  셋을 모두 검사 — stabilize 라우터도 이걸 쓰도록 교체(양방향 배제). `kill_tree()` 는
+- **GPU 상호배제 공용화 `apps/api/routers/_gpu.py`**: `gpu_busy()` 가 영상 잡(연출·안정화·
+  화질개선 — 실행 중이거나 최근 60초 안에 갱신된 `queued`)·사진 지시 편집·GPU 인덱서 잡을 모두 검사 —
+  영상 잡 라우터와 인덱서 잡 시작·재개가 함께 쓴다(양방향 배제). `kill_tree()` 는
   `taskkill /F /T` 로 워커의 ncnn/ffmpeg 자식까지 종료(고아 GPU 프로세스 방지) — stabilize
   취소/삭제에도 적용.
 - **웹 UI `apps/web/src/app/enhance/page.tsx`** (+ 헤더 "화질" 메뉴): stabilize 페이지 골격 재사용
@@ -204,7 +206,6 @@ enhance:
 
 - [ ] **P4 항목**(별도 합의 후): 안정화→화질개선 체이닝, 0.25x 품질 검증, 60fps 출력,
       사람 없는 프레임 제거, 배속 변경 시 오디오 처리 옵션(atempo/무음 선택)
-- [ ] 잡 저장소 공용화 — stabilizer/enhancer `job.py` 중복(최소 복제)을 공용 모듈로 승격
 - [ ] encode 단계 진행률 세분화(현재는 시작→끝 점프. ffmpeg `-progress` 파싱)
 - [ ] 실사 x2 전용 모델 검토(현재 2x 는 x4 후 다운스케일 — 품질은 좋으나 비용 동일)
 - [ ] 예상 소요(estimates.\*\_spf)를 실측 누적으로 자동 보정

@@ -7,8 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from apps.api import main
+from apps.api.routers import diary, talk
 from apps.api.sse import HEARTBEAT_FRAME, Broadcaster, event_stream, poll_stream, sse_frame
 
 # --- sse_frame ---------------------------------------------------
@@ -133,3 +140,96 @@ def test_event_stream_heartbeat_and_unsubscribe():
         assert bc.subscriber_count == 0
 
     asyncio.run(run())
+
+
+# --- 검색·일기·대화 스트림 ----------------------------------------
+
+EVENTS = [{"type": "token", "text": "한글 \"따옴표\"\n"}, {"type": "x", "path": Path("a"), "n": None}]
+BODY = (
+    'data: {"type": "token", "text": "한글 \\"따옴표\\"\\n"}\n\n'
+    'data: {"type": "x", "path": "a", "n": null}\n\n'
+    'data: {"type": "error", "message": "고장"}\n\n'
+).encode()
+
+
+async def _broken_stream(*_: Any, **__: Any):
+    """이벤트 둘을 내보낸 뒤 실패하는 가짜 라우팅."""
+    for ev in EVENTS:
+        yield ev
+    raise RuntimeError("고장")
+
+
+def _assert_stream(r) -> None:
+    """본문 바이트와 헤더가 화면이 읽는 모양 그대로인지."""
+    assert r.content == BODY
+    assert r.headers["content-type"] == "text/event-stream; charset=utf-8"
+    assert r.headers["cache-control"] == "no-cache"
+
+
+def test_search_stream_bytes(monkeypatch):
+    logged: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(main, "route_search", _broken_stream)
+    monkeypatch.setattr(main, "keep_only", lambda *_: None)
+    monkeypatch.setattr(main, "_log_query", lambda *a: logged.append(a))
+    # `with` 로 열지 않는다 — 기동 절차가 실제 DB·편집 엔진을 건드린다
+    _assert_stream(TestClient(main.app).post("/api/search", json={"query": "q"}))
+    assert [a[:2] for a in logged] == [("q", [])]
+
+
+def test_talk_stream_bytes(monkeypatch):
+    monkeypatch.setattr(talk, "route_talk", _broken_stream)
+    monkeypatch.setattr(talk, "keep_only", lambda *_: None)
+    monkeypatch.setattr(talk.store, "get_session", lambda sid: {"id": sid} if sid == 1 else None)
+    app = FastAPI()
+    app.include_router(talk.router)
+    client = TestClient(app)
+    _assert_stream(client.post("/api/talk/sessions/1/continue"))
+    assert client.post("/api/talk/sessions/2/continue").status_code == 404
+
+
+class _Conn:
+    """닫혔는지만 기억하는 가짜 DB 연결."""
+
+    closed = False
+
+    def close(self) -> None:
+        """닫힘을 기록한다."""
+        self.closed = True
+
+
+@pytest.fixture
+def diary_env(monkeypatch):
+    """DB·모델을 가짜로 바꾼 일기 라우터의 클라이언트와 열린 연결 목록."""
+    conns: list[_Conn] = []
+
+    def connect() -> _Conn:
+        conns.append(_Conn())
+        return conns[-1]
+
+    monkeypatch.setattr(diary, "connect", connect)
+    monkeypatch.setattr(diary, "keep_only", lambda *_: None)
+    app = FastAPI()
+    app.include_router(diary.router)
+    return TestClient(app, raise_server_exceptions=False), conns
+
+
+def test_diary_recall_stream_bytes(monkeypatch, diary_env):
+    client, conns = diary_env
+    monkeypatch.setattr(diary.store, "open_session", lambda _: None)
+    monkeypatch.setattr(diary, "route_diary_chat", _broken_stream)
+    _assert_stream(client.post("/api/diary/chat", json={"query": "?어제"}))
+    assert [c.closed for c in conns] == [True]
+
+
+def test_diary_closes_connections_when_saving_fails(monkeypatch, diary_env):
+    client, conns = diary_env
+
+    def fail(*_: Any, **__: Any) -> int:
+        raise RuntimeError("고장")
+
+    monkeypatch.setattr(diary.store, "get_or_create_session", lambda _: 1)
+    monkeypatch.setattr(diary.store, "session_entry", lambda *_: None)
+    monkeypatch.setattr(diary.store, "append_entry", fail)
+    r = client.post("/api/diary/chat", json={"query": "오늘은 쉬었다", "as_entry": True})
+    assert r.status_code == 500
+    assert [c.closed for c in conns] == [True, True]

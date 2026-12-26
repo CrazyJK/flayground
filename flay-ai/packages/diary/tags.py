@@ -33,7 +33,7 @@ from typing import Any
 import httpx
 
 from packages.diary import prompts
-from packages.rag.router import _ollama_url
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -196,7 +196,7 @@ async def extract_tags_llm(
         "options": {"temperature": 0.2, "top_p": 0.9, "num_predict": 400},
     }
     async with httpx.AsyncClient() as client:
-        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=180.0)
+        r = await client.post(ollama_url("/api/chat"), json=payload, timeout=180.0)
         r.raise_for_status()
         content = (r.json().get("message") or {}).get("content") or "{}"
     try:

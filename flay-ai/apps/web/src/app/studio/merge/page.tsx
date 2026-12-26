@@ -2,56 +2,74 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { API_BASE } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import {
+  deleteResult,
+  EDGE_SNAP,
   EDIT_REDO_KEY,
-  GALLERY_CHANNEL,
-  type GalleryMessage,
+  fetchModels,
+  fetchSource,
+  FILL_MARGIN,
+  isMerge,
+  type LoraFile,
+  MAX_PROMPT,
   MERGE_REDO_KEY,
+  type Model,
   notifyGallery,
   openGallery,
+  PAD_MAX,
   POPUP_BLOCKED,
-  REDO_MESSAGE,
-  REDO_REPLY,
-  type RedoMessage,
-  type RedoReply,
+  resultUrl,
   runEdit,
+  type StoredResult,
+  useGalleryLink,
 } from "../edit/editApi";
-import type { StoredResult } from "../edit/Gallery";
 import { ExtraFields } from "../edit/PromptFields";
 import type { Extra } from "../edit/promptForm";
+import { FIELD, SMALL_BUTTON } from "../ui";
+import {
+  angleTo,
+  clamp01,
+  clampPan,
+  clampSize,
+  clampTo,
+  composeImage,
+  cropCut,
+  cropImage,
+  type Cut,
+  EDGES,
+  type Erased,
+  ERASED_COLOR,
+  isWhole,
+  loadImage,
+  MARK_COLOR,
+  moveSide,
+  oppositeCorner,
+  ratioOf,
+  type Rect,
+  type Side,
+  SIZE_MIN,
+  spanRect,
+  toDataUrl,
+  turn,
+  WHOLE_PHOTO,
+} from "./compose";
+import {
+  buildPrompt,
+  type Fields,
+  FILL_ERASED,
+  MATCH_HAIR,
+  type Mode,
+  REMOVE_TEXT,
+} from "./prompt";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
-const MAX_SIDE = 2048; // 화면에서 그려 보내는 사진의 긴 변 상한(픽셀)
-// 상자 표시 색 — 모델에 그려 보내는 표시와 화면 표시를 같은 색으로 맞추려고 토큰 색 대신 쓴다
-const MARK_COLOR = "#ff0000";
 // 흐리게 슬라이더 한 칸이 흐리게 하는 정도(오려 붙인 그림 높이 대비 비율) — 100 칸이면 높이의 1%
 const SOFT_UNIT = 0.0001;
 // 배경에 겹쳐 보이는 오려 낸 그림이 처음에 비치는 정도(%) — 배경이 비쳐 어울림을 보기 쉽게 화면에서만 옅게
 // 보인다(보내는 그림은 불투명 그대로)
 const SEE_THROUGH = 20;
-// "글자 제거" 를 켜면 지시문에 붙이는 문장
-const REMOVE_TEXT =
-  "Remove all text, captions, logos and watermarks from the image, and fill those areas naturally with the surrounding background.";
-// 오려 붙이기 지시문에 늘 넣는 문장 — 대상의 끊긴 곳(잘린 머리카락·몸)을 장면에 이어 그리게 한다
-const EXTEND_CUT =
-  "Where the subject is cut off or fades out, extend the hair and body naturally so they continue and blend into the scene, leaving no straight cut edge.";
-// "머리 모양 맞추기" 를 켜면 지시문에 넣는 문장 — 대상의 머리카락과 배경에 있던 머리카락이 만나는 곳을 한 머리로 잇게 한다
-const MATCH_HAIR =
-  "Where the subject's hair meets hair already in the scene, blend them into one natural hairstyle with matching color, length and flow, leaving no visible seam.";
-// 어느 방식의 지시문에나 늘 넣는 문장 — 배경의 모자이크와 그 둘레는 다시 그리지 않고 그대로 두게 한다
-const KEEP_MOSAIC =
-  "Where the scene has mosaic (pixelated) areas, leave those areas and their immediate surroundings exactly as they are: do not redraw, sharpen, smooth or remove them.";
-// 배경 사진을 지운 것이 있으면 지시문에 붙이는 문장
-const FILL_ERASED = "Fill the blank white areas naturally so they match the surrounding scene.";
-// 지운 자리를 칠하는 색 — 화면의 칠과 모델에 보내는 그림을 같게 하려고 토큰 색 대신 쓴다(지시문의 "blank white")
-const ERASED_COLOR = "#ffffff";
-// 배경의 경계를 사진 밖으로 늘린 것이 있으면 지시문에 붙이는 문장
-const FILL_MARGIN =
-  "Extend the scene naturally into the blank white margins around the photo so the whole image looks like one continuous photo.";
-const PAD_MAX = 0.5; // 배경의 경계를 사진 밖으로 늘릴 수 있는 한도(사진 가로·세로 대비 비율)
-const EDGE_SNAP = 0.015; // 배경의 경계 변이 사진 가장자리에서 이 안(사진 대비 비율)이면 가장자리에 붙인다
 const ZOOM_MAX = 8; // 지우개를 켠 동안 배경을 확대하는 한도(배)
 const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
 const POINT_HIT = 12; // 대상 사진의 점에서 이 픽셀 안을 누르면 그 점을 누른 것으로 본다
@@ -67,40 +85,10 @@ const HANDLES = [
 ];
 const CURSORS = ["cursor-nwse-resize", "cursor-nesw-resize"];
 const HANDLE = "absolute h-3 w-3 rounded-full border border-background bg-primary";
-// 경계 사각형(대상 사진의 오려 낸 범위 · 배경 사진의 쓸 범위)의 네 변 가운데의 네모 손잡이 — 끌면 그 변을 옮긴다
-const EDGES = [
-  {
-    side: "top",
-    at: "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2",
-    cursor: "cursor-ns-resize",
-  },
-  {
-    side: "bottom",
-    at: "left-1/2 bottom-0 -translate-x-1/2 translate-y-1/2",
-    cursor: "cursor-ns-resize",
-  },
-  {
-    side: "left",
-    at: "left-0 top-1/2 -translate-x-1/2 -translate-y-1/2",
-    cursor: "cursor-ew-resize",
-  },
-  {
-    side: "right",
-    at: "right-0 top-1/2 translate-x-1/2 -translate-y-1/2",
-    cursor: "cursor-ew-resize",
-  },
-] as const;
-const BOUND_MIN = 0.02; // 경계 사각형의 가로·세로는 이보다(사진 대비 비율) 작아지지 않는다
 // 위쪽 가운데의 손잡이 — 끌면 기울인다
 const TURN_HANDLE =
   "absolute -top-6 left-1/2 h-3 w-3 -translate-x-1/2 cursor-grab rounded-full border border-primary bg-background";
 
-/** 위치를 정하는 방식 — 지시문(글로) · 상자(배경 위에 그린 상자) · 오려 붙이기(오려 낸 대상을 배경에 놓음) */
-type Mode = "text" | "box" | "paste";
-
-/** 사진 위의 사각형 — 모두 그 사진 크기 대비 0~1 비율 */
-type Rect = { left: number; top: number; width: number; height: number };
-const WHOLE_PHOTO: Rect = { left: 0, top: 0, width: 1, height: 1 }; // 사진 전체
 // 배경의 경계를 고치는 동안 보이는 범위 — 사진 둘레에 늘릴 수 있는 한도만큼 빈 자리를 둔다
 const FRAME_ROOM: Rect = {
   left: -PAD_MAX,
@@ -108,44 +96,6 @@ const FRAME_ROOM: Rect = {
   width: 1 + 2 * PAD_MAX,
   height: 1 + 2 * PAD_MAX,
 };
-/**
- * 고를 수 있는 편집 모델 — ready 는 서버에 파일이 모두 있는지, multi 는 사진을 두 장 받는지,
- * lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열)
- */
-type Model = {
-  name: string;
-  label: string;
-  note: string;
-  ready: boolean;
-  multi: boolean;
-  lora: string;
-};
-
-/**
- * 서버 LoRA 폴더에 있는 파일 하나 — tag 는 기능을 한 단어로 적은 이름(없으면 빈 문자열), note 는 용도,
- * models 는 쓸 수 있는 모델 이름(null = 가리지 않음), strength 는 붙일 때의 세기,
- * prompt 는 이 LoRA 를 켜면 지시문 끝에 붙일 문장(없으면 빈 문자열)
- */
-type LoraFile = {
-  name: string;
-  tag: string;
-  note: string;
-  models: string[] | null;
-  strength: number;
-  prompt: string;
-};
-
-/**
- * 오려 낸 대상 — image 는 투명 PNG data URL, width·height 는 그 픽셀 크기, box 는 그 그림이 대상 사진에서
- * 차지하는 사각형(사진 대비 비율)
- */
-type Cut = { image: string; width: number; height: number; box: Rect };
-
-/**
- * 지시문을 조립할 입력 칸의 값 — 비어 있어도 된다. extra 는 한 문장씩 적는 추가 지시 칸들(켠 것만 지시문에 들어가고,
- * 꺼도 적은 내용은 남는다)
- */
-type Fields = { subject: string; where: string; pose: string; extra: Extra[] };
 
 /**
  * 오려 붙이기에서 오려 낼 범위 — "" 는 누른 대상 전체, 상반신(upper)·얼굴(face)은 서버가 얼굴을 기준으로
@@ -164,12 +114,6 @@ type Saved = {
   noText: boolean;
   hair: boolean;
 };
-
-/** 경계 사각형의 변 */
-type Side = (typeof EDGES)[number]["side"];
-
-/** 배경 사진을 지운 칠 하나 — r 은 반지름(배경 가로 대비 비율), pts 는 지나간 점(배경 대비 비율) */
-type Erased = { r: number; pts: [number, number][] };
 
 /** 배경을 확대해 보는 상태 — z 는 배율, x·y 는 옮긴 거리(보이는 칸의 가로·세로 대비 비율, 0 이하) */
 type View = { z: number; x: number; y: number };
@@ -287,10 +231,6 @@ const FIELD_ITEMS: {
   { key: "pose", label: "포즈", placeholder: "예: waving at the camera", modes: ["text", "box"] },
 ];
 
-const SMALL_BUTTON =
-  "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
-const FIELD =
-  "rounded-full border border-border bg-card text-sm outline-none focus:border-primary disabled:opacity-40";
 const PHOTO = "block max-w-full max-h-[60vh] landscape:lg:max-h-[calc(100vh-15rem)]";
 // 배경 칸에서 작은 사진을 칸에 맞게 키울 때 쓰는 최대 높이 — PHOTO 의 max-h 와 같은 값이다
 const PHOTO_MAX = "[--photo-max:60vh] landscape:lg:[--photo-max:calc(100vh-15rem)]";
@@ -299,157 +239,6 @@ const PHOTO_BOX =
   "relative inline-block max-w-full overflow-hidden rounded-[18px] border border-border bg-muted";
 const EMPTY_SLOT =
   "flex min-h-48 items-center justify-center rounded-[18px] border border-dashed border-border bg-muted p-4 text-center text-xs text-muted-foreground";
-
-/**
- * 값을 0~1 로 자른다.
- * @param v 값
- * @returns 0~1 의 값
- */
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
-
-/**
- * 값을 구간 안으로 자른다.
- * @param v 값
- * @param lo 구간의 아래 끝
- * @param hi 구간의 위 끝
- * @returns lo~hi 의 값
- */
-const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-
-/**
- * 경계 사각형의 한 변을 포인터 자리로 옮긴다 — 맞은편 변과 BOUND_MIN 은 떨어지게 한다.
- * @param b 지금 사각형(사진 대비 비율)
- * @param side 옮길 변
- * @param x 포인터의 가로 비율
- * @param y 포인터의 세로 비율
- * @param pad 사진 밖으로 나갈 수 있는 거리(사진 대비 비율) — 0 이면 사진 안에서만
- * @param snap 사진 가장자리에서 이 거리 안이면 가장자리에 붙인다 — 0 이면 붙이지 않는다
- * @returns 옮긴 사각형
- */
-function moveSide(b: Rect, side: Side, x: number, y: number, pad: number, snap: number): Rect {
-  const at = (v: number) => {
-    const c = clampTo(v, -pad, 1 + pad);
-    return Math.abs(c) < snap ? 0 : Math.abs(c - 1) < snap ? 1 : c;
-  };
-  const [right, bottom] = [b.left + b.width, b.top + b.height];
-  if (side === "left") {
-    const left = Math.min(at(x), right - BOUND_MIN);
-    return { ...b, left, width: right - left };
-  }
-  if (side === "top") {
-    const top = Math.min(at(y), bottom - BOUND_MIN);
-    return { ...b, top, height: bottom - top };
-  }
-  if (side === "right") return { ...b, width: Math.max(at(x) - b.left, BOUND_MIN) };
-  return { ...b, height: Math.max(at(y) - b.top, BOUND_MIN) };
-}
-
-/**
- * 사각형이 사진 전체와 같은지 본다(변을 끌어 계산한 값의 오차는 넘긴다).
- * @param r 사각형(사진 대비 비율)
- * @returns 사진 전체면 true
- */
-const isWhole = (r: Rect) =>
-  [r.left, r.top, r.width - 1, r.height - 1].every((v) => Math.abs(v) < 1e-6);
-
-// 오려 붙인 그림의 가장 작은 크기(배경 높이 대비 높이) — 멀리 있는 작은 대상도 넣을 수 있게 2%
-const SIZE_MIN = 0.02;
-
-/**
- * 오려 붙인 그림의 크기(배경 높이 대비 높이)를 크기 슬라이더와 같은 범위로 자른다.
- * @param v 크기
- * @returns SIZE_MIN~1 의 크기
- */
-const clampSize = (v: number) => Math.min(1, Math.max(SIZE_MIN, v));
-
-/**
- * 확대한 배경을 옮긴 거리를 사진이 보이는 칸을 벗어나지 않는 범위로 맞춘다.
- * @param v 옮긴 거리(칸 크기 대비 비율)
- * @param z 배율
- * @returns 1 - z ~ 0 으로 자른 값
- */
-const clampPan = (v: number, z: number) => Math.min(0, Math.max(1 - z, v));
-
-/**
- * 포인터 위치를 이벤트를 건 요소(그림과 크기가 같은 래퍼) 대비 0~1 비율로 바꾼다.
- * @param e 마우스·포인터 이벤트
- * @returns [가로 비율, 세로 비율]
- */
-function ratioOf(e: React.MouseEvent<HTMLElement>): [number, number] {
-  const r = e.currentTarget.getBoundingClientRect();
-  return [clamp01((e.clientX - r.left) / r.width), clamp01((e.clientY - r.top) / r.height)];
-}
-
-/**
- * 사진 대비 비율로 적은 벡터를 사진 위에서 시계 방향으로 돌린다 — 사진의 가로·세로 길이가 달라 가로를
- * 세로 단위로 환산해 돌린 뒤 되돌린다.
- * @param dx 가로 성분(사진 가로 대비 비율)
- * @param dy 세로 성분(사진 세로 대비 비율)
- * @param deg 돌릴 각도(도, 시계 방향이 +)
- * @param aspect 사진의 가로 ÷ 세로
- * @returns 돌린 벡터 [가로, 세로]
- */
-function turn(dx: number, dy: number, deg: number, aspect: number): [number, number] {
-  const a = (deg * Math.PI) / 180;
-  const px = dx * aspect;
-  return [(px * Math.cos(a) - dy * Math.sin(a)) / aspect, px * Math.sin(a) + dy * Math.cos(a)];
-}
-
-/**
- * 고정점과 포인터를 대각선의 두 끝으로 하는 기운 상자를 만든다.
- * @param ax 고정점의 가로 비율
- * @param ay 고정점의 세로 비율
- * @param x 포인터의 가로 비율
- * @param y 포인터의 세로 비율
- * @param deg 상자의 기울기(도)
- * @param aspect 사진의 가로 ÷ 세로
- * @returns 기울이기 전의 상자(한가운데를 축으로 deg 만큼 기울여 보인다)
- */
-function spanRect(ax: number, ay: number, x: number, y: number, deg: number, aspect: number): Rect {
-  // 대각선을 상자 자신의 방향으로 돌려 보면 가로·세로 길이가 나온다
-  const [w, h] = turn(x - ax, y - ay, -deg, aspect).map(Math.abs);
-  return { left: (ax + x) / 2 - w / 2, top: (ay + y) / 2 - h / 2, width: w, height: h };
-}
-
-/**
- * 상자의 모서리 손잡이를 눌렀으면 맞은편 모서리가 보이는 자리를 돌려준다 — 그 자리를 고정점으로 삼아 끌면
- * 상자의 크기가 바뀐다.
- * @param e 사진 래퍼의 포인터 이벤트
- * @param box 지금 상자
- * @param deg 상자의 기울기(도)
- * @param aspect 사진의 가로 ÷ 세로
- * @returns 맞은편 모서리 [가로 비율, 세로 비율]. 손잡이를 누른 것이 아니면 null
- */
-function oppositeCorner(
-  e: React.PointerEvent<HTMLElement>,
-  box: Rect | null,
-  deg: number,
-  aspect: number
-): [number, number] | null {
-  const corner = (e.target as HTMLElement).dataset.corner;
-  if (!corner || !box) return null;
-  const [dx, dy] = turn(
-    ((corner[1] === "l" ? 1 : -1) * box.width) / 2,
-    ((corner[0] === "t" ? 1 : -1) * box.height) / 2,
-    deg,
-    aspect
-  );
-  return [box.left + box.width / 2 + dx, box.top + box.height / 2 + dy];
-}
-
-/**
- * 중심에서 포인터로 가는 방향이 위쪽에서 시계 방향으로 몇 도인지 잰다 — 위쪽 손잡이를 끌어 기울일 때 쓴다.
- * @param cx 중심의 가로 비율
- * @param cy 중심의 세로 비율
- * @param x 포인터의 가로 비율
- * @param y 포인터의 세로 비율
- * @param aspect 사진의 가로 ÷ 세로
- * @returns 각도(도, 정수) — 바로 선 자리 가까이(±3°)는 0
- */
-function angleTo(cx: number, cy: number, x: number, y: number, aspect: number): number {
-  const deg = (Math.atan2((x - cx) * aspect, cy - y) * 180) / Math.PI;
-  return Math.abs(deg) < 3 ? 0 : Math.round(deg);
-}
 
 /**
  * 상자의 손잡이를 그린다 — 네 모서리(끌면 크기)와 위쪽 가운데(끌면 기울기).
@@ -468,75 +257,6 @@ const boxHandles = (mirrored: boolean) => (
     <span data-rotate title="끌어서 기울입니다" className={`pointer-events-auto ${TURN_HANDLE}`} />
   </>
 );
-
-/**
- * 방식과 입력 칸으로 모델에 넘길 영어 지시문을 조립한다.
- * @param mode 위치를 정하는 방식
- * @param f 입력 칸의 값
- * @param tilted 상자 방식에서 배경의 상자를 기울였는지 — 기울였으면 그 각도에 맞추라고 덧붙인다
- * @param hair 대상과 배경의 머리 모양을 자연스럽게 잇게 할지 — 켜면 머리 모양을 그대로 두라는 말을 빼고
- *   `MATCH_HAIR` 를 넣는다
- * @returns 지시문
- */
-function buildPrompt(mode: Mode, f: Fields, tilted: boolean, hair: boolean): string {
-  const subject = f.subject.trim();
-  const where = f.where.trim();
-  const pose = f.pose.trim();
-  // 켠 추가 지시만 한 문장씩 잇는다 — 문장 부호 없이 끝나면 마침표를 붙여 다음 문장과 붙지 않게 한다
-  const extra = f.extra
-    .map((x) => (x.on ? x.value.trim() : ""))
-    .filter(Boolean)
-    .map((text) => ` ${/[.!?]$/.test(text) ? text : `${text}.`}`)
-    .join("");
-  if (mode === "paste") {
-    return (
-      "The subject in this photo was pasted in from another photo. Blend it naturally into the scene: " +
-      "match the lighting direction, color tone, sharpness and grain of the background and add realistic " +
-      "contact shadows. " +
-      // 붙인 얼굴·몸과 배경에 있던 사람의 피부색이 달라 이어 붙인 티가 나지 않게 — 붙인 쪽은 그대로 두고(변형을
-      // 줄인다) 배경에 있던 피부를 붙인 쪽 색에 맞춘다
-      "The pasted subject's skin is the skin tone reference: do not change its color. Recolor the skin " +
-      "that was already in the scene and now belongs to the same person, such as the neck, body and " +
-      "hands, to that reference tone so the skin looks continuous, like one person. " +
-      // 끊긴 곳은 늘 이어 그리게 하므로 머리 모양·배경은 "그대로" 라고 못 박지 않는다
-      `Keep the subject's position, size, pose, face and clothing the same. ${EXTEND_CUT}` +
-      (hair ? ` ${MATCH_HAIR}` : "") +
-      ` Keep the rest of the background unchanged. ${KEEP_MOSAIC}` +
-      // 얼굴을 지키라는 말을 끝에 한 번 더 — 앞의 긴 문장만으로는 얼굴이 바뀌는 일이 있어 짧게 따로 적는다
-      " Keep her face." +
-      extra
-    );
-  }
-  const who = subject || "the person";
-  const posed = pose ? ` Pose: ${pose}.` : "";
-  // 넣을 대상을 적지 않으면 인물로 보고 얼굴·옷을 지키게 한다
-  const keep = subject
-    ? " Keep its shape, colors and details the same as in image 2."
-    : ` Keep the person's face, ${hair ? "" : "hairstyle, "}body shape and clothing the same as in image 2.`;
-  const scene =
-    ` Keep the scene of image 1 unchanged. ${KEEP_MOSAIC} Match the lighting, color tone and perspective` +
-    " of the scene and add natural shadows so it looks photographed there." +
-    (hair ? ` ${MATCH_HAIR}` : "");
-  if (mode === "box")
-    return (
-      `Place ${who} from image 2 into image 1, inside the red rectangle, scaled to fit it${
-        tilted ? " and tilted to the same angle as the rectangle" : ""
-      }.` +
-      posed +
-      " Remove the red rectangle completely from the result." +
-      keep +
-      scene +
-      extra
-    );
-  return (
-    `Place ${who} from image 2 into the scene of image 1.` +
-    (where ? ` Position: ${where}.` : "") +
-    posed +
-    keep +
-    scene +
-    extra
-  );
-}
 
 /**
  * 브라우저에 기억해 둔 직전 선택을 읽는다 — 항목마다 모양이 맞는 것만 쓰고 나머지는 기본값으로 둔다.
@@ -592,187 +312,6 @@ function readSaved(): Saved | null {
     noText: s.noText === true,
     hair: s.hair === true,
   };
-}
-
-/**
- * 그림을 읽어 그릴 수 있는 상태로 만든다.
- * @param src 그림 URL
- * @returns 읽은 그림
- */
-async function loadImage(src: string): Promise<HTMLImageElement> {
-  const img = new Image();
-  img.src = src;
-  await img.decode();
-  return img;
-}
-
-/**
- * canvas 에 그린 것을 PNG 로 만든다.
- * @param canvas 그린 canvas
- * @returns 만든 PNG
- */
-function toPng(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) =>
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error("PNG 를 만들지 못했습니다"))),
-      "image/png"
-    )
-  );
-}
-
-/**
- * 사진에서 상자 안만 잘라 PNG 로 만든다.
- * @param url 사진 URL
- * @param w 사진의 원래 가로(픽셀)
- * @param h 사진의 원래 세로(픽셀)
- * @param box 남길 상자(사진 대비 비율) — null 이면 사진 전체
- * @param flip 좌우를 뒤집을지
- * @param tilt 상자의 기울기(도) — 그 각도로 잘라 바로 세운다
- * @returns 만든 PNG
- */
-async function cropImage(
-  url: string,
-  w: number,
-  h: number,
-  box: Rect | null,
-  flip: boolean,
-  tilt: number
-): Promise<Blob> {
-  const rect = box ?? { left: 0, top: 0, width: 1, height: 1 };
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(rect.width * w));
-  canvas.height = Math.max(1, Math.round(rect.height * h));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas 를 쓸 수 없습니다");
-  // 상자의 한가운데를 그림 한가운데에 두고, 상자가 기운 만큼 거꾸로 돌려 바로 세운 뒤 그린다
-  ctx.translate(canvas.width / 2, canvas.height / 2);
-  if (flip) ctx.scale(-1, 1);
-  ctx.rotate((-tilt * Math.PI) / 180);
-  ctx.drawImage(
-    await loadImage(url),
-    -(rect.left + rect.width / 2) * w,
-    -(rect.top + rect.height / 2) * h,
-    w,
-    h
-  );
-  return toPng(canvas);
-}
-
-/**
- * 대상 사진 위의 사각형 안을 잘라 붙일 그림을 만든다 — 그림이 덮지 않은 곳은 투명하게 남는다.
- * @param src 그릴 그림 URL — 대상 사진이나 오려 낸 대상 전체(투명 PNG)
- * @param at 그 그림이 대상 사진에서 차지하는 사각형(사진 대비 비율) — 대상 사진이면 WHOLE_PHOTO
- * @param w 대상 사진의 가로(픽셀)
- * @param h 대상 사진의 세로(픽셀)
- * @param rect 잘라 남길 사각형(사진 대비 비율)
- * @returns 붙일 그림(PNG data URL)과 그 픽셀 크기, 자리(rect)
- */
-async function cropCut(src: string, at: Rect, w: number, h: number, rect: Rect): Promise<Cut> {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(rect.width * w));
-  canvas.height = Math.max(1, Math.round(rect.height * h));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas 를 쓸 수 없습니다");
-  // 사진 좌표에서 사각형의 왼쪽 위를 원점으로 옮겨 그린다
-  ctx.translate(-Math.round(rect.left * w), -Math.round(rect.top * h));
-  ctx.drawImage(await loadImage(src), at.left * w, at.top * h, at.width * w, at.height * h);
-  return {
-    image: canvas.toDataURL("image/png"),
-    width: canvas.width,
-    height: canvas.height,
-    box: rect,
-  };
-}
-
-/**
- * 배경 사진에서 지운 자리를 흰색으로 칠하고, 그 위에 상자 테두리나 오려 낸 그림을 그려 PNG 로 만든다. 경계가
- * 있으면 그 안만 남기고, 경계가 사진 밖으로 나간 자리는 흰색으로 둔다. 긴 변은 MAX_SIDE 로 줄인다.
- * @param bgUrl 배경 사진 URL
- * @param bgW 배경의 원래 가로(픽셀)
- * @param bgH 배경의 원래 세로(픽셀)
- * @param mark 그릴 것 — box + tilt(빨간 테두리 상자와 그 기울기) 또는 image + rect + flip + tilt + blur + fade(오려 낸
- *   그림과 그 자리, 좌우를 뒤집을지, 시계 방향으로 기울일 각도, 흐리게 할 정도, 아래쪽 끝을 서서히 지우는 길이 — 뒤의
- *   둘은 그림 높이 대비 비율). 그릴 것이 없으면 null
- * @param erased 배경에서 지운 칠들
- * @param frame 남길 경계(배경 대비 비율, 사진 밖으로 나가도 된다) — null 이면 사진 전체
- * @returns 만든 PNG
- */
-async function composeImage(
-  bgUrl: string,
-  bgW: number,
-  bgH: number,
-  mark:
-    | { box: Rect; tilt: number }
-    | { image: string; rect: Rect; flip: boolean; tilt: number; blur: number; fade: number }
-    | null,
-  erased: Erased[],
-  frame: Rect | null
-): Promise<Blob> {
-  const rect = frame ?? WHOLE_PHOTO;
-  const scale = Math.min(1, MAX_SIDE / Math.max(rect.width * bgW, rect.height * bgH));
-  // 배경 사진을 그리는 크기 — 아래의 자리 계산은 모두 이 크기의 사진 좌표로 한다
-  const [w, h] = [Math.round(bgW * scale), Math.round(bgH * scale)];
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(rect.width * w));
-  canvas.height = Math.max(1, Math.round(rect.height * h));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas 를 쓸 수 없습니다");
-  // 사진 밖으로 나간 자리는 지운 자리와 같은 색으로 두고, 경계의 왼쪽 위를 원점으로 옮겨 그린다
-  ctx.fillStyle = ERASED_COLOR;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.translate(-Math.round(rect.left * w), -Math.round(rect.top * h));
-  ctx.drawImage(await loadImage(bgUrl), 0, 0, w, h);
-  // 지운 자리 — 화면의 칠과 같게 끝이 둥근 선과 첫 점의 원(점 하나짜리 칠)으로 칠한다
-  ctx.save();
-  ctx.strokeStyle = ctx.fillStyle = ERASED_COLOR;
-  ctx.lineCap = ctx.lineJoin = "round";
-  for (const stroke of erased) {
-    ctx.lineWidth = 2 * stroke.r * w;
-    ctx.beginPath();
-    ctx.arc(stroke.pts[0][0] * w, stroke.pts[0][1] * h, stroke.r * w, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.beginPath();
-    for (const [x, y] of stroke.pts) ctx.lineTo(x * w, y * h);
-    ctx.stroke();
-  }
-  ctx.restore();
-  if (!mark) return toPng(canvas);
-  if ("box" in mark) {
-    const b = mark.box;
-    ctx.strokeStyle = MARK_COLOR;
-    ctx.lineWidth = Math.max(4, Math.max(canvas.width, canvas.height) * 0.006);
-    ctx.translate((b.left + b.width / 2) * w, (b.top + b.height / 2) * h);
-    ctx.rotate((mark.tilt * Math.PI) / 180);
-    ctx.strokeRect((-b.width * w) / 2, (-b.height * h) / 2, b.width * w, b.height * h);
-  } else {
-    const r = mark.rect;
-    const img = await loadImage(mark.image);
-    const [rw, rh] = [r.width * w, r.height * h];
-    // 그림 자리의 한가운데를 축으로 기울이고(뒤집은 뒤에 기울인 모습 — 화면의 겹친 그림과 같다) 그린다
-    ctx.translate((r.left + r.width / 2) * w, (r.top + r.height / 2) * h);
-    ctx.rotate((mark.tilt * Math.PI) / 180);
-    if (mark.flip) ctx.scale(-1, 1);
-    if (mark.blur) ctx.filter = `blur(${mark.blur * rh}px)`;
-    let piece: CanvasImageSource = img;
-    if (mark.fade) {
-      // 아래쪽 끝을 서서히 투명하게 — 같은 크기로 따로 그린 뒤 아래로 갈수록 사라지는 그라디언트만큼만 남긴다
-      const part = document.createElement("canvas");
-      part.width = Math.max(1, Math.round(rw));
-      part.height = Math.max(1, Math.round(rh));
-      const pc = part.getContext("2d");
-      if (!pc) throw new Error("canvas 를 쓸 수 없습니다");
-      pc.drawImage(img, 0, 0, part.width, part.height);
-      const gone = pc.createLinearGradient(0, part.height * (1 - mark.fade), 0, part.height);
-      gone.addColorStop(0, "#000");
-      gone.addColorStop(1, "transparent");
-      pc.globalCompositeOperation = "destination-in";
-      pc.fillStyle = gone;
-      pc.fillRect(0, 0, part.width, part.height);
-      piece = part;
-    }
-    ctx.drawImage(piece, -rw / 2, -rh / 2, rw, rh);
-  }
-  return toPng(canvas);
 }
 
 /**
@@ -901,6 +440,8 @@ export default function PhotoMergePage() {
       (padded ? ` ${FILL_MARGIN}` : "") +
       loraPrompt;
   const shown = results.find((r) => r.id === shownId) ?? null;
+  // 보던 결과가 목록에서 빠졌으면(지우기) 남은 것 중 가장 최근 것을 보인다(렌더 중 조정, 맞춰지면 멈춘다)
+  if (shownId !== null && !shown) setShownId(results[results.length - 1]?.id ?? null);
   // 오려 낸 그림이 배경 위에서 차지하는 사각형(비율) — 높이가 size, 가로는 두 그림의 비율로 맞춘다
   const cutRect: Rect | null =
     cut && bgSize
@@ -946,9 +487,8 @@ export default function PhotoMergePage() {
       setHair(saved.hair);
     }
     setRestored(true);
-    fetch(`${API_BASE}/api/photo/edit/models`)
-      .then((r) => r.json())
-      .then((j: { models: Model[]; lora_files: LoraFile[] }) => {
+    fetchModels()
+      .then((j) => {
         setModels(j.models);
         setLoraFiles(j.lora_files);
         if (redoText) redoOnOpen(JSON.parse(redoText) as Redo, j.models, j.lora_files);
@@ -1219,17 +759,14 @@ export default function PhotoMergePage() {
     const notes: string[] = []; // 다 되살리지 못한 것 — 끝에 오류 자리에 알린다
     const m = item.merge;
     // 서버가 보관한 사진 하나를 받아 올린 파일 이름의 File 로 — 못 받으면 알릴 말을 남기고 null
-    const fetchSource = async (
+    const getPhoto = async (
       name: string | undefined,
       fileName: string | undefined,
       what: string
     ) => {
       if (!name) return null;
       try {
-        const res = await fetch(`${API_BASE}/api/photo/edit/sources/${encodeURIComponent(name)}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        return new File([blob], fileName ?? name, { type: blob.type });
+        return await fetchSource(name, fileName);
       } catch (e) {
         notes.push(`${what}을 받지 못했습니다(${e instanceof Error ? e.message : String(e)})`);
         return null;
@@ -1237,12 +774,12 @@ export default function PhotoMergePage() {
     };
     const [bg, tg, wholeFile] = await Promise.all([
       m
-        ? fetchSource(m.bg, m.bg_name, "배경 사진")
-        : fetchSource(item.source, item.source_name, "배경 사진"),
+        ? getPhoto(m.bg, m.bg_name, "배경 사진")
+        : getPhoto(item.source, item.source_name, "배경 사진"),
       m
-        ? fetchSource(m.target, m.target_name, "대상 사진")
-        : fetchSource(item.source2, item.source2_name, "대상 사진"),
-      fetchSource(m?.cut, undefined, "오려 낸 그림"),
+        ? getPhoto(m.target, m.target_name, "대상 사진")
+        : getPhoto(item.source2, item.source2_name, "대상 사진"),
+      getPhoto(m?.cut, undefined, "오려 낸 그림"),
     ]);
     const mode = m?.mode ?? "text";
 
@@ -1250,7 +787,7 @@ export default function PhotoMergePage() {
     // 사진에서 자른다(cropToBounds 와 같은 자르기)
     let rebuilt: { whole: { image: string; box: Rect }; cut: Cut } | null = null;
     if (m && tg && wholeFile && m.wholeBox && m.bounds) {
-      const whole = { image: URL.createObjectURL(wholeFile), box: m.wholeBox };
+      const whole = { image: await toDataUrl(wholeFile), box: m.wholeBox };
       const tgObject = URL.createObjectURL(tg);
       try {
         const img = await loadImage(tgObject);
@@ -1333,49 +870,30 @@ export default function PhotoMergePage() {
   // 지시 편집 화면에서 넘겨받은 결과를 화면이 뜰 때 되살린다
   const redoOnOpen = useEffectEvent(restore);
 
-  // 다른 창(갤러리·다른 탭)이 알린 지우기를 이 화면의 결과에 반영한다 — 새 결과·favorite 알림은 넘긴다
-  const onGalleryMessage = useEffectEvent((msg: GalleryMessage) => {
-    if (msg.type !== "deleted") return;
-    const rest = results.filter((x) => x.file !== msg.file);
-    if (rest.length === results.length) return;
-    setResults(rest);
-    if (shown?.file === msg.file) setShownId(rest[rest.length - 1]?.id ?? null);
-  });
+  // 다른 창이 알린 지우기를 이 화면의 결과에 반영하고(새 결과·favorite 알림은 넘긴다), 갤러리 창의 다시 만들기를 받는다
+  useGalleryLink(
+    running ? "사진 합성이 도는 중이라 다시 만들기를 하지 않았습니다" : "",
+    (msg) => {
+      if (msg.type === "deleted") setResults((list) => list.filter((x) => x.file !== msg.file));
+    },
+    redo
+  );
 
-  // 갤러리 창의 다시 만들기 — 받았다고 답하고 이 창을 앞으로 가져와 채운다
-  const onRedoMessage = useEffectEvent((e: MessageEvent<RedoMessage>) => {
-    const reply: RedoReply = {
-      type: REDO_REPLY,
-      note: running ? "사진 합성이 도는 중이라 다시 만들기를 하지 않았습니다" : "",
-    };
-    (e.source as Window | null)?.postMessage(reply, e.origin);
-    if (running) return;
-    window.focus();
-    redo(e.data.item);
+  // 화면을 떠날 때 배경·대상 사진의 주소를 놓는다 — 도는 중이면 보낼 그림을 아직 만들고 있을 수 있어 그대로 둔다
+  const releaseUrls = useEffectEvent(() => {
+    if (!running) for (const url of [bgUrl, tgUrl]) if (url) URL.revokeObjectURL(url);
   });
-
-  useEffect(() => {
-    const channel = new BroadcastChannel(GALLERY_CHANNEL);
-    channel.onmessage = (e: MessageEvent<GalleryMessage>) => onGalleryMessage(e.data);
-    const onMessage = (e: MessageEvent<RedoMessage>) => {
-      if (e.origin === window.location.origin && e.data?.type === REDO_MESSAGE) onRedoMessage(e);
-    };
-    window.addEventListener("message", onMessage);
-    return () => {
-      channel.close();
-      window.removeEventListener("message", onMessage);
-    };
-  }, []);
+  useEffect(() => () => releaseUrls(), []);
 
   /**
-   * 갤러리에서 고른 결과를 다시 만든다 — 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면에 되살리고,
+   * 갤러리에서 고른 결과를 다시 만든다 — 사진 합성으로 만든 결과(isMerge)는 이 화면에 되살리고,
    * 지시 편집으로 만든 결과는 그 항목을 sessionStorage 에 담아 지시 편집 화면으로 옮겨 간다. 올려 둔 사진이 있어도
    * 묻지 않는다(갤러리 창이 앞에 있는 동안에는 브라우저가 이 창의 확인 창을 띄우지 않고 거절로 처리한다).
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
    */
   function redo(item: StoredResult) {
     if (running) return;
-    if (item.merge || item.source2) restore(item as Redo, models ?? [], loraFiles);
+    if (isMerge(item)) restore(item as Redo, models ?? [], loraFiles);
     else {
       window.sessionStorage.setItem(EDIT_REDO_KEY, JSON.stringify(item));
       router.push("/studio/edit");
@@ -1545,18 +1063,12 @@ export default function PhotoMergePage() {
    */
   async function remove(r: Result) {
     try {
-      const url = `${API_BASE}/api/photo/edit/results/${encodeURIComponent(r.file)}`;
-      const res = await fetch(url, { method: "DELETE" });
-      // 404 = 파일이 이미 없다 — 화면에서만 뺀다
-      if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+      await deleteResult(r.file);
     } catch (e) {
       setError(`지우지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    const rest = results.filter((x) => x.id !== r.id);
-    setResults(rest);
-    if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
-    notifyGallery({ type: "deleted", file: r.file });
+    setResults((list) => list.filter((x) => x.id !== r.id));
   }
 
   /** 방식에 맞게 보낼 사진을 만들어 편집을 돌리고, 진행과 결과를 화면에 반영한다. */
@@ -1650,7 +1162,15 @@ export default function PhotoMergePage() {
             const id = nextId.current++;
             const { image, file, width, height, seconds } = ev;
             const made = { id, image, file, width, height, seconds, model: m.label };
-            setResults((list) => [...list, made].slice(-KEPT_RESULTS));
+            // 그림을 통째로 들고 있는 것은 방금 만든 결과 하나뿐이게, 앞서 만든 것은 서버 주소로 바꾼다
+            setResults((list) =>
+              [
+                ...list.map((r) =>
+                  r.image.startsWith("data:") ? { ...r, image: resultUrl(r.file) } : r
+                ),
+                made,
+              ].slice(-KEPT_RESULTS)
+            );
             setShownId(id);
             notifyGallery({ type: "added", file });
             setPreview("");
@@ -1825,7 +1345,7 @@ export default function PhotoMergePage() {
                 extras={fields.extra}
                 onChange={(extra) => setFields({ ...fields, extra })}
                 label="추가 지시"
-                maxLength={2000}
+                maxLength={MAX_PROMPT}
                 disabled={running}
               />
             </div>
@@ -1870,7 +1390,7 @@ export default function PhotoMergePage() {
                 onChange={(e) => setCustom({ ...custom, [mode]: e.target.value })}
                 disabled={running}
                 rows={7}
-                maxLength={2000}
+                maxLength={MAX_PROMPT}
                 // 내용만큼 커져 스크롤 없이 다 보인다(field-sizing 을 모르는 브라우저는 rows 높이에 스크롤)
                 className="block field-sizing-content min-h-20 w-full resize-none rounded-[18px] border border-border bg-card px-4 py-3 text-xs outline-none focus:border-primary disabled:opacity-40"
               />

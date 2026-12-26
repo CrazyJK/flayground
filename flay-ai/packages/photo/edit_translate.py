@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import httpx
 
+from packages.ollama import ollama_url
 from packages.photo.edit import EditError
 from packages.settings import load_config
 
@@ -60,7 +61,7 @@ def to_instruction(text: str, kind: str) -> str:
     cfg = load_config()
     try:
         r = httpx.post(
-            cfg["server"]["ollama"].rstrip("/") + "/api/chat",
+            ollama_url("/api/chat"),
             json={
                 "model": cfg["models"]["translator_llm"],
                 "messages": [

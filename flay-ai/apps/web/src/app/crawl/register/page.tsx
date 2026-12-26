@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FLAY_WEB, translateTitle } from "../api";
+import { FLAY_WEB } from "../../_components/api";
+import { translateTitle } from "../api";
 
 const FLAY_API = `${FLAY_WEB}/api/v1`;
 const URL_DONDETH = "http://www.dondetch.com/dvd/database2.cgi?index=";

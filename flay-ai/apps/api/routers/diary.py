@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
+import threading
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -36,6 +36,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from apps.api.routers._gpu import keep_only
+from apps.api.sse import SSE_HEADERS, sse_frame
 from packages.diary import store
 from packages.diary import tags as diary_tags
 from packages.diary.chat import _looks_like_recall, route_diary_chat, summarize_session
@@ -55,6 +56,8 @@ _VIDEO_TYPES = {"video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mo
 # 업로드된 동영상 asset 이름(sha1.확장자) — chat 의 videos URL 검증용
 _VIDEO_ASSET_RE = re.compile(r"^[0-9a-f]{40}\.(mp4|webm|mov)$")
 _ASSET_URL_PREFIX = "/static/diary-assets/"
+# 일기 저장(_save_entry)을 한 번에 하나씩
+_save_lock = threading.Lock()
 
 
 class DiaryChatRequest(BaseModel):
@@ -99,7 +102,7 @@ async def _prepare_media(
     # 비전 묘사는 블로킹 httpx → 이벤트 루프 막지 않게 스레드로
     photos: list[tuple[str, str]] = []  # (URL, 묘사) — 묘사 실패는 ''
     for img in images[:MAX_IMAGES]:
-        u = save_upload_image(img, assets_dir)
+        u = await asyncio.to_thread(save_upload_image, img, assets_dir)
         if u:
             photos.append((u, await asyncio.to_thread(describe_images, [img])))
     # 동영상은 키프레임 추출(ffmpeg) 후 같은 VLM 으로 묘사. 지연을 묶기 위해 앞 2개만.
@@ -125,11 +128,23 @@ async def _prepare_media(
     return store_content, raw_html, reply_query
 
 
+def _save_entry(session_id: int, content: str, raw_html: str | None) -> int:
+    """일기 본문에 이어 붙여 저장하고 임베딩까지 한다 → user 행 id. 스레드에서 부른다(연결을 여기서 연다).
+
+    이어 붙이기는 읽고 고쳐 쓰는 일이라, 동시에 온 글이 서로를 덮지 않게 한 번에 하나씩 한다.
+    """
+    with _save_lock:
+        conn = connect()
+        try:
+            return store.append_entry(conn, session_id, content, raw_html=raw_html, embed=True)
+        finally:
+            conn.close()
+
+
 @router.post("/api/diary/chat")
 async def diary_chat(req: DiaryChatRequest):
     await asyncio.to_thread(keep_only, "ollama", "embed")  # 일기가 쓰는 LLM·임베딩만 남긴다
     cfg = load_config()
-    conn = connect()
     text = (req.query or "").strip()
 
     # 회상 질문(첨부 없는 순수 회상 요청)은 '기억'이 아니라 '물음' — 색인은 물론
@@ -140,42 +155,45 @@ async def diary_chat(req: DiaryChatRequest):
     )
     history: list[dict] = []
     user_msg_id: int | None = None
-    if is_recall:
-        session_id = store.open_session(conn)  # 열린 일기가 있으면 그 id 만 알림(없으면 None)
-        reply_query = text
-    else:
-        # 세션(=일기 한 편)은 서버가 결정: 첫 작성부터 entry_hours 안이면 이어 쓰고 넘으면 새로.
-        session_id = store.get_or_create_session(conn)
-        prev = store.session_entry(conn, session_id)  # 이 일기에 지금까지 쓴 글(누적 답변 컨텍스트)
-        if prev:
-            history = [{"role": "user", "content": prev["content"]}]
-        if req.images or req.videos:
-            store_content, raw_html, reply_query = await _prepare_media(
-                cfg, text, req.images, req.videos
-            )
+    conn = connect()
+    try:
+        if is_recall:
+            session_id = store.open_session(conn)  # 열린 일기가 있으면 그 id 만 알림(없으면 None)
+            reply_query = text
         else:
-            store_content, raw_html, reply_query = text, None, text
-        # 일기 본문에 이어 붙여 저장(user 행 1개 유지, 재색인·재임베딩). 이미지 묘사가
-        # content 에 합류해 회상 가능.
-        user_msg_id = store.append_entry(
-            conn, session_id, store_content, raw_html=raw_html, embed=True
-        )
+            # 세션(=일기 한 편)은 서버가 결정: 첫 작성부터 entry_hours 안이면 이어 쓰고 넘으면 새로.
+            session_id = store.get_or_create_session(conn)
+            prev = store.session_entry(conn, session_id)  # 이 일기에 지금까지 쓴 글(누적 답변 컨텍스트)
+            if prev:
+                history = [{"role": "user", "content": prev["content"]}]
+            if req.images or req.videos:
+                store_content, raw_html, reply_query = await _prepare_media(
+                    cfg, text, req.images, req.videos
+                )
+            else:
+                store_content, raw_html, reply_query = text, None, text
+            # 일기 본문에 이어 붙여 저장(user 행 1개 유지, 재색인·재임베딩). 이미지 묘사가
+            # content 에 합류해 회상 가능.
+            user_msg_id = await asyncio.to_thread(_save_entry, session_id, store_content, raw_html)
+    except BaseException:  # 연결이 끊겨 취소된 경우도 — 스트림이 시작되지 않으면 닫을 곳이 여기뿐이다
+        conn.close()
+        raise
 
     async def sse() -> AsyncGenerator[bytes, None]:
-        # 세션 식별자를 먼저 알려 프론트가 같은 일기인지 판단하게(회상만 한 경우 생략될 수 있음)
-        if session_id is not None:
-            yield _sse_bytes({"type": "session", "session_id": session_id})
         try:
+            # 세션 식별자를 먼저 알려 프론트가 같은 일기인지 판단하게(회상만 한 경우 생략될 수 있음)
+            if session_id is not None:
+                yield sse_frame({"type": "session", "session_id": session_id})
             if is_recall:
                 # 회상: 답만 스트리밍, 저장 없음
                 async for ev in route_diary_chat(conn, reply_query, history=history):
-                    yield _sse_bytes(ev)
+                    yield sse_frame(ev)
             else:
                 # 일기 저장: LLM 반응은 만들지 않는다(화면의 '반응' 버튼 → /react).
                 # 대신 이 일기 전체의 태그를 다시 뽑아 보낸다(글을 이어 쓰면 태그도 갱신).
                 assert user_msg_id is not None
                 tag_list = await diary_tags.tag_entry(conn, user_msg_id)
-                yield _sse_bytes(
+                yield sse_frame(
                     {
                         "type": "tags",
                         "message_id": user_msg_id,
@@ -183,20 +201,14 @@ async def diary_chat(req: DiaryChatRequest):
                         "extracted": len(tag_list),
                     }
                 )
-                yield _sse_bytes({"type": "done", "message": ""})
+                yield sse_frame({"type": "done", "message": ""})
         except Exception as e:
             log.exception("diary chat error: %s", e)
-            yield _sse_bytes({"type": "error", "message": str(e)})
+            yield sse_frame({"type": "error", "message": str(e)})
         finally:
             conn.close()
 
-    return StreamingResponse(
-        sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
-    )
-
-
-def _sse_bytes(ev: dict[str, Any]) -> bytes:
-    return ("data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n").encode()
+    return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 class DiaryReactRequest(BaseModel):
@@ -225,16 +237,14 @@ async def diary_session_react(session_id: int, req: DiaryReactRequest | None = N
     async def sse() -> AsyncGenerator[bytes, None]:
         try:
             async for ev in route_diary_chat(conn, "", history=history, avoid=avoid):
-                yield _sse_bytes(ev)
+                yield sse_frame(ev)
         except Exception as e:
             log.exception("diary react error: %s", e)
-            yield _sse_bytes({"type": "error", "message": str(e)})
+            yield sse_frame({"type": "error", "message": str(e)})
         finally:
             conn.close()
 
-    return StreamingResponse(
-        sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
-    )
+    return StreamingResponse(sse(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.get("/api/diary/sessions")

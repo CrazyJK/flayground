@@ -23,6 +23,7 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
                  loras?, source?, source_name?, source2?, source2_name?, merge?, width?, height?, seconds?}]}
                  — 저장한 결과 전부(최근 것부터). ?limit=N 을 주면 N 개만 주고 more(더 오래된 것이 남았는지)를
                  덧붙인다 — &after=파일이름 은 그 결과 다음부터, &origin=edit|merge 는 그 화면에서 만든 것만
+  GET  /edit/used  -> {changes: [지시문, ...]} — 지시 편집 결과들의 바꿀 것(최근 것부터, 겹치지 않게)
   GET  /edit/similar  -> {groups: [[file, ...], ...]} — 거의 같은 그림끼리 묶은 결과(두 장 이상인 묶음만)
   GET  /edit/results/{name}  -> 결과 PNG 파일
   GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
@@ -50,6 +51,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api.deps import require_local
 from apps.api.routers._gpu import MODELS, gpu_busy, keep_only
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
 from packages.photo.cutout import CutoutError, cutout
@@ -92,9 +94,8 @@ _latest = 0
 
 
 def _localhost_only(request: Request) -> None:
-    client_host = request.client.host if request.client else ""
-    if client_host not in ("127.0.0.1", "localhost", "::1", "ai.kamoru.jk"):
-        raise HTTPException(403, "photo endpoints are localhost-only")
+    """로컬 접속이 아니면 403."""
+    require_local(request, "photo endpoints are localhost-only")
 
 
 @router.post("/cutout")
@@ -134,7 +135,7 @@ async def cutout_photo(
     """
     _localhost_only(request)
     # 오려 내기(SAM2·YOLO)·얼굴 복원·얼굴 인식(범위 지정과 복원의 얼굴 찾기)만 남긴다
-    busy = gpu_busy("cutout", "restore", "faces")
+    busy = await asyncio.to_thread(gpu_busy, "cutout", "restore", "faces")
     if busy:
         raise HTTPException(409, busy)
     try:
@@ -287,9 +288,14 @@ def edit_result_file(name: str) -> FileResponse:
 
 @router.get("/edit/sources/{name}")
 def edit_source_file(name: str) -> FileResponse:
-    """결과를 만들 때 쓴 원본 사진 하나(결과 정보의 source). 없는 파일이면 404."""
+    """결과를 만들 때 쓴 원본 사진 하나(결과 정보의 source). 없는 파일이면 404.
+
+    이름이 내용의 해시라 같은 주소의 내용은 바뀌지 않으므로 브라우저가 오래 갖고 있게 한다.
+    """
     try:
-        return FileResponse(source_path(name))
+        return FileResponse(
+            source_path(name), headers={"Cache-Control": "private, max-age=31536000, immutable"}
+        )
     except EditError as e:
         raise HTTPException(404, str(e)) from e
 
@@ -498,7 +504,8 @@ async def edit_photo(
     seed, seconds = 전체 시간, stages = [[단계 이름, 초], ...]) · error(message).
     """
     _localhost_only(request)
-    busy = gpu_busy(*MODELS)  # 여기서는 내리지 않는다 — 입력 확인이 끝난 뒤 _edit_events 가 내린다
+    # 여기서는 내리지 않는다 — 입력 확인이 끝난 뒤 _edit_events 가 내린다
+    busy = await asyncio.to_thread(gpu_busy, *MODELS)
     if busy:
         raise HTTPException(409, busy)
     picked = None

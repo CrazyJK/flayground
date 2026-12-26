@@ -108,6 +108,7 @@ Invoke-RestMethod http://127.0.0.1:6333/collections/videos/count
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m mypy apps packages   # 타입 검사(설정은 pyproject.toml [tool.mypy])
 ```
 
 ## 평가 (M6)
@@ -177,3 +178,4 @@ schtasks /Create /SC DAILY /ST 03:00 /TN flayAI-Nightly `
 - 도구: [`packages/rag/tools.py`](../../flay-ai/packages/rag/tools.py)
 - 검색기: [`packages/rag/retriever.py`](../../flay-ai/packages/rag/retriever.py)
 - CLI: [`packages/indexer/cli.py`](../../flay-ai/packages/indexer/cli.py)
+- 프론트 공용 API 모듈(주소·JSON 호출·SSE 읽기): [`apps/web/src/app/_components/api.ts`](../../flay-ai/apps/web/src/app/_components/api.ts)

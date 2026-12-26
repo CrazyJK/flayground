@@ -28,7 +28,7 @@ def main():
         # posters 테이블 컬럼 확인
         cols = [r[1] for r in conn.execute("PRAGMA table_info(posters)").fetchall()]
 
-        print(f"=== DB 실제 상태 ===")
+        print("=== DB 실제 상태 ===")
         print(f"total_videos:        {total_videos}")
         print(f"total_posters:       {total_posters}")
         print(f"translated (title_ko != ''): {translated}  ({translated*100//total_videos}%)")
@@ -41,6 +41,7 @@ def main():
 
         # Qdrant 확인
         from qdrant_client import QdrantClient
+
         from packages.settings import load_config
 
         cfg = load_config()

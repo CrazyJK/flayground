@@ -16,10 +16,10 @@ description: 'flay-ai FastAPI 엔드포인트 추가. Use when: flay-ai/apps/api
 3. **DB/검색 재사용** — `packages/indexer/db.connect()`, `packages/rag/*` 의 기존 함수. 새로 만들지 말 것.
 4. **보안**
    - 메서드는 GET/POST 만(CORS `allow_methods`).
-   - 관리/쓰기 계열은 `_localhost_only(request)` 또는 client IP 검증(127.0.0.1/localhost/::1/ai.kamoru.jk) 추가.
+   - 관리/쓰기 계열은 `apps/api/deps.py` 의 `require_local(request, 문구)` 로 로컬 접속(127.0.0.1/localhost/::1/ai.kamoru.jk) 검사 추가.
    - 업로드는 `config.yaml.server.upload_max_bytes` + `upload_allowed_extensions` 화이트리스트 준수.
    - LLM 경유 도구는 read-only — 쓰기는 명시적 라우트로 분리.
-5. **SSE** — 잡 진행·모니터링은 `apps/api/sse.py` 의 `poll_stream` 패턴(변화 시만 push). SSE 이벤트 타입을 바꾸면 `apps/web` 파서도 함께.
+5. **SSE** — 잡 진행·모니터링은 `apps/api/sse.py` 의 `poll_stream` 패턴(변화 시만 push). SSE 이벤트 타입을 바꾸면 `apps/web` 파서도 함께. 프론트 호출은 `apps/web/src/app/_components/api.ts`(`API_BASE`·`api`·`failure`·`readSse`)를 쓴다.
 6. **문서/계약** — 변경이 `docs/flay-ai/api-reference.md` 에 영향을 주면 갱신.
 7. **테스트 + 재시작** — `flay-ai/tests/` (httpx TestClient), 그 후 API 재시작(스킬 `ai-restart-services`).
 

@@ -5,8 +5,8 @@
 // 데이터는 첫 활성화(active=true) 때 처음 불러온다.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { API_BASE } from "../_components/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 const PAGE = 60; // 한 번에 불러올 미디어 수(화면 채울 만큼)
 
 type MediaItem = {
@@ -210,6 +210,9 @@ export default function MediaPane({
       {/* 라이트박스 — 원본 보기/재생 (배경 클릭·ESC 닫기, ←→·버튼으로 이전/다음) */}
       {viewer && viewerIdx != null && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={viewer.kind === "image" ? "사진 크게 보기" : "동영상 크게 보기"}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6"
           onClick={() => setViewerIdx(null)}
         >

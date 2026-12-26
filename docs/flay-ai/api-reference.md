@@ -16,18 +16,22 @@ SSE 스트리밍. RAG + LLM 응답. UI 의 메인 흐름.
   "history": [
     { "role": "user", "content": "..." },
     { "role": "assistant", "content": "..." }
-  ]
+  ],
+  "limit": 10,
+  "kind": "instance"
 }
 ```
+
+`limit`(1~100, 기본 10)은 검색 결과 최대 개수(질문에 "5편" 처럼 개수가 있으면 그것이 우선), `kind`(`instance` | `archive`, 옵션)는 비우면 전체.
 
 응답: `text/event-stream`. `data:` 줄 마다 JSON 1건.
 
 이벤트 타입:
 
 - `tool_call`  — `{type, name, args}`
-- `tool_result` — `{type, name, result: {items: [hit, ...]}}`
+- `tool_result` — `{type, name, result}` (`result` 는 도구의 반환값 그대로 — `search_videos`·`similar_to` 는 `[hit, ...]` 배열, `get_video` 는 `hit` 또는 `null`, `get_actress`·`stats` 는 객체)
 - `token`       — `{type, text}`
-- `done`        — `{type, message}`
+- `done`        — `{type, message, tool_calls: [{name, args}]}`
 - `error`       — `{type, message}`
 
 `hit` 구조 (자주 등장):
@@ -118,10 +122,13 @@ SSE 스트리밍. RAG + LLM 응답. UI 의 메인 흐름.
 
 ```
 multipart/form-data:
-  image: <file>
-  limit: 10
+  file: <image>
+query:
+  limit: 1~50 (기본 12)
   kind:  instance | archive   (옵션)
 ```
+
+응답: `{ "items": [hit, ...] }`
 
 ## 얼굴 검색
 
@@ -154,9 +161,9 @@ query:
 
 ## 얼굴 라벨링 (관리)
 
-### `GET /api/face/clusters?min_size=5&labeled=auto|manual|none&page=...`
+### `GET /api/face/clusters?limit=50&offset=0&min_size=2&only_unlabeled=false&has_instance=false`
 
-얼굴 클러스터 목록. 라벨링 UI 가 사용.
+얼굴 클러스터 목록. 라벨링 UI 가 사용. `limit` 1~500, `min_size` 는 클러스터의 최소 얼굴 수, `only_unlabeled` 는 라벨 없는 것만, `has_instance` 는 보유(`instance`) 영상의 얼굴이 있는 것만.
 
 ### `GET /api/face/clusters/{cluster_id}/samples?limit=12`
 
@@ -165,10 +172,10 @@ query:
 ### `POST /api/face/clusters/{cluster_id}/label`
 
 ```json
-{ "label": "alice" }
+{ "canonical_name": "alice", "confidence": 1.0 }
 ```
 
-사람이 직접 라벨 부여. (`null` 로 보내면 제거)
+사람이 직접 라벨 부여. (`canonical_name` 을 `null` 로 보내면 제거, `confidence` 는 옵션 — 비우면 1.0)
 
 ## 포스터 OCR 검색
 
@@ -213,7 +220,7 @@ query:
 
 첨부 사진·동영상은 `data/talk_assets` 에 내용 SHA1 이름으로 저장하고 메시지의 `attachments`(`[{kind: "image"|"video", url, caption}]`)에 기록한다. 대화 모델에는 이미지를 직접 넣지 않는다. 메시지를 저장한 뒤 비전 모델(`config.yaml.models.vision`, 일기와 같은 묘사 프롬프트)이 하나씩 묘사해 `caption` 을 채우고, 모델 입력에서는 본문 뒤에 `[사진: 묘사]`·`[동영상: 묘사]` 줄로 붙인다(요약에도 같은 형태로 들어간다). 크기 상한은 `server.upload_max_bytes`(사진)·`server.upload_video_max_bytes`(동영상).
 
-SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}` × N → `done {message, user_message}` / `error {message}`. 스트림이 도중에 끊기면 그때까지 받은 답을 저장한다.
+SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}` × N → `done {message, user_message, tokens}` / `error {message}`. 스트림이 도중에 끊기면 그때까지 받은 답을 저장한다.
 
 ## 크롤링
 
@@ -271,7 +278,7 @@ SSE 이벤트: `start {runId, sessionId}` → `tool {phase: "started" | "complet
 
 ## 인증 / 보안 메모
 
-- CORS: `config.yaml` 의 `server.cors_origins` 화이트리스트만 (기본 localhost:3000).
+- CORS: `config.yaml` 의 `server.cors_origins` 화이트리스트만 (`ai.kamoru.jk:3000`·`localhost:3000` 의 http/https, `https://flay.kamoru.jk`).
 - 인증 없음. **로컬 전용 운영 전제.** 외부로 절대 노출 금지.
 - `/api/admin/*` 는 추가로 client IP 검증.
 - LLM 도구는 read-only. write 는 별도 라우트 (`/api/face/clusters/.../label` 처럼 명시적).

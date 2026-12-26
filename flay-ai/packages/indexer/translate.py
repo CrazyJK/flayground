@@ -24,6 +24,7 @@ import httpx
 
 from packages.indexer.db import connect, init_schema
 from packages.indexer.state import update_stage
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ def _llm_translate(text: str, target: str = "ko", model: str | None = None) -> s
     """
     cfg = load_config()
     try:
-        url = cfg["server"]["ollama"].rstrip("/") + "/api/generate"
+        url = ollama_url("/api/generate")
         if target == "ko" and model:
             # 번역 LLM(주 엔진)용. 아래 Qwen 폴백용 프롬프트는 제약이 많아 번역이 직역투가 된다.
             prompt = (

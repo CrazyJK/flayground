@@ -16,7 +16,6 @@ talk.summarize_at_tokens 를 넘으면 다음 턴 시작 때 자동 요약이 �
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from collections.abc import AsyncGenerator
@@ -25,6 +24,7 @@ from typing import Any
 import httpx
 
 from packages.diary.vision import describe_image_file, describe_video
+from packages.ollama import ollama_url, stream_chunks
 from packages.settings import load_config
 from packages.talk import prompts, store
 
@@ -36,10 +36,6 @@ MANUAL_KEEP_RECENT = 2
 
 # 오래된 [있었던 일] 줄들을 뭉친 글의 최대 토큰(두세 문장)
 DIGEST_MAX_TOKENS = 200
-
-
-def _ollama_url(path: str) -> str:
-    return load_config()["server"]["ollama"].rstrip("/") + path
 
 
 async def _stream_chat(messages: list[dict], temperature: float) -> AsyncGenerator[dict, None]:
@@ -65,16 +61,11 @@ async def _stream_chat(messages: list[dict], temperature: float) -> AsyncGenerat
     }
     async with httpx.AsyncClient() as client:
         async with client.stream(
-            "POST", _ollama_url("/api/chat"), json=payload, timeout=None
+            "POST", ollama_url("/api/chat"), json=payload, timeout=None
         ) as resp:
             resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            async for chunk in stream_chunks(resp):
+                yield chunk
 
 
 async def _complete(messages: list[dict], max_tokens: int) -> tuple[str, bool]:
@@ -101,7 +92,7 @@ async def _complete(messages: list[dict], max_tokens: int) -> tuple[str, bool]:
         },
     }
     async with httpx.AsyncClient() as client:
-        r = await client.post(_ollama_url("/api/chat"), json=payload, timeout=300.0)
+        r = await client.post(ollama_url("/api/chat"), json=payload, timeout=300.0)
         r.raise_for_status()
         data = r.json()
         text = ((data.get("message") or {}).get("content") or "").strip()

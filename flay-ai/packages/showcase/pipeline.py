@@ -22,7 +22,7 @@ from typing import Any
 
 from packages.enhancer import job as EJ
 from packages.enhancer.pipeline import probe_input
-from packages.settings import REPO_ROOT
+from packages.settings import REPO_ROOT, VENV_PYTHON
 from packages.stabilizer import job as SJ
 
 from . import job as J
@@ -93,10 +93,6 @@ def plan_stages(params: dict[str, Any], duration: float) -> dict[str, tuple[int,
     return out
 
 
-def _venv_python() -> str:
-    return str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
-
-
 def _run_sub(module: str, jobmod: Any, sub_id: str, stage: str,
              rng: tuple[int, int], set_status: Any) -> dict[str, Any]:
     """서브 잡을 별도 프로세스로 실행하고 완료까지 폴링. done 이 아니면 예외.
@@ -113,7 +109,7 @@ def _run_sub(module: str, jobmod: Any, sub_id: str, stage: str,
         완료된 서브 잡의 status dict.
     """
     lo, hi = rng
-    proc = subprocess.Popen([_venv_python(), "-m", module, "run", sub_id],
+    proc = subprocess.Popen([VENV_PYTHON, "-m", module, "run", sub_id],
                             cwd=str(REPO_ROOT))
     while proc.poll() is None:
         sub = jobmod.get_status(sub_id) or {}

@@ -40,6 +40,7 @@ from typing import Any
 
 import numpy as np
 
+from packages.jsonfile import write_json_atomic
 from packages.settings import load_config, repo_path
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,8 @@ _PERSON_MARGIN = 0.20  # 누른 사람을 자를 때 윤곽 둘레에 두는 여
 _KEY = re.compile(r"^[\w.]+$")
 
 _SCAN_LOCK = threading.Lock()  # 훑기·조합 만들기는 한 번에 하나만(GPU)
+# 영상 경로 -> (수정 시각, 크기, 길이(초)) — 바뀌지 않은 영상을 다시 열지 않는다(list_sources)
+_durations: dict[Path, tuple[int, int, float]] = {}
 
 
 class PortraitError(ValueError):
@@ -262,6 +265,11 @@ def _video_info(path: Path) -> tuple[float, int]:
         cap.release()
 
 
+def _all_sources() -> list[dict[str, Any]]:
+    """소스 폴더의 파일을 소스로 묶은 목록(`group_sources`)."""
+    return group_sources([p.name for p in source_dir().iterdir() if p.is_file()])
+
+
 def list_sources() -> list[dict[str, Any]]:
     """소스 폴더의 소스 목록 — `group_sources` 결과에 영상 길이와 훑은 결과를 붙인다.
 
@@ -269,14 +277,22 @@ def list_sources() -> list[dict[str, Any]]:
         [{name, kind, image, video, duration: 영상 길이(초) | None, candidates: 후보 수 | None(안 훑음)}]
     """
     folder = source_dir()
-    out = group_sources([p.name for p in folder.iterdir() if p.is_file()])
+    out = _all_sources()
+    for gone in set(_durations).difference(folder / src["video"] for src in out if src["video"]):
+        _durations.pop(gone, None)
     for src in out:
         src["duration"] = None
         if src["video"]:
             try:
-                fps, total = _video_info(folder / src["video"])
-                src["duration"] = round(total / fps, 1)
-            except PortraitError:
+                path = folder / src["video"]
+                stat = path.stat()
+                hit = _durations.get(path)
+                if not hit or hit[:2] != (stat.st_mtime_ns, stat.st_size):
+                    fps, total = _video_info(path)
+                    hit = (stat.st_mtime_ns, stat.st_size, round(total / fps, 1))
+                    _durations[path] = hit
+                src["duration"] = hit[2]
+            except (PortraitError, OSError):
                 pass
         scan_file = _source_work(src["name"]) / "scan.json"
         src["candidates"] = (
@@ -289,8 +305,7 @@ def list_sources() -> list[dict[str, Any]]:
 
 def _source(name: str) -> dict[str, Any]:
     """이름으로 소스를 찾는다 — 소스 폴더에 실제로 있는 것만(경로를 받지 않는다)."""
-    folder = source_dir()
-    for src in group_sources([p.name for p in folder.iterdir() if p.is_file()]):
+    for src in _all_sources():
         if src["name"] == name:
             return src
     raise PortraitError(f"소스를 찾을 수 없습니다: {name}")
@@ -515,14 +530,14 @@ def add_reference(name: str, t: float | None, index: int) -> list[dict[str, Any]
     ref_id = f"{int(time.time() * 1000):x}"
     (_work_dir() / f"ref_{ref_id}.jpg").write_bytes(_thumb(rgb, face["box"]))
     refs.append({"id": ref_id, "source": name, "t": t, "embedding": face["embedding"].tolist()})
-    _refs_file().write_text(json.dumps(refs), encoding="utf-8")
+    write_json_atomic(_refs_file(), refs)
     return list_references()
 
 
 def delete_reference(ref_id: str) -> list[dict[str, Any]]:
     """기준 얼굴 하나를 뺀다. Returns: 남은 기준 얼굴 목록."""
     refs = [r for r in _load_refs() if r["id"] != ref_id]
-    _refs_file().write_text(json.dumps(refs), encoding="utf-8")
+    write_json_atomic(_refs_file(), refs)
     thumb = reference_file(ref_id)
     if thumb.is_file():
         thumb.unlink()
@@ -706,7 +721,7 @@ def scan(
 
         candidates.sort(key=lambda c: c["score"], reverse=True)
         result = {"scanned": int(time.time()), "candidates": candidates}
-        (work / "scan.json").write_text(json.dumps(result), encoding="utf-8")
+        write_json_atomic(work / "scan.json", result)
     return result
 
 
@@ -904,42 +919,47 @@ def extract_person(
             c["blurry"] = c["t"] is not None and c["sharp"] < best * cfg["blur_ratio"]
 
         result = {"picked": int(time.time()), "t": t, "point": [x, y], "note": note, "items": items}
-        (out_dir / "picks.json").write_text(json.dumps(result), encoding="utf-8")
+        write_json_atomic(out_dir / "picks.json", result)
     return result
 
 
-def load_picks(name: str) -> dict[str, Any]:
-    """소스에서 뽑아 둔 것(`extract_person` 의 반환과 같다). 아직 없으면 picked 는 None, items 는 빈 목록."""
-    path = _source_work(_source(name)["name"]) / "picks" / "picks.json"
+def load_picks(name: str, src: dict[str, Any] | None = None) -> dict[str, Any]:
+    """소스에서 뽑아 둔 것(`extract_person` 의 반환과 같다). 아직 없으면 picked 는 None, items 는 빈 목록.
+
+    src 는 이미 찾아 둔 소스 — 주면 소스 폴더를 다시 훑지 않는다.
+    """
+    path = _source_work((src or _source(name))["name"]) / "picks" / "picks.json"
     if not path.is_file():
         return {"picked": None, "t": None, "point": None, "note": "", "items": []}
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def pick_file(name: str, pick_id: str) -> Path:
-    """뽑아 둔 그림 하나의 PNG 경로. 없으면 PortraitError."""
+def pick_file(name: str, pick_id: str, src: dict[str, Any] | None = None) -> Path:
+    """뽑아 둔 그림 하나의 PNG 경로. 없으면 PortraitError. src 는 `load_picks` 와 같다."""
     if not _PICK_ID.match(pick_id):
         raise PortraitError("잘못된 이름입니다")
-    path = _source_work(_source(name)["name"]) / "picks" / f"{pick_id}.png"
+    path = _source_work((src or _source(name))["name"]) / "picks" / f"{pick_id}.png"
     if not path.is_file():
         raise PortraitError("그 그림을 찾을 수 없습니다. 사람을 다시 눌러 주세요.")
     return path
 
 
-def keep_picks(name: str, ids: list[str]) -> list[str]:
+def keep_picks(name: str, ids: list[str], src: dict[str, Any] | None = None) -> list[str]:
     """뽑아 둔 그림 중 고른 것을 결과 폴더에 복사한다 — 파일 이름은 소스이름-id-누른자리.png.
 
     누른 자리(가로·세로 각 0~99)를 이름에 넣어, 같은 소스에서 다른 사람을 뽑아 보관해도 겹치지 않는다.
+    src 는 `load_picks` 와 같다.
 
     Returns:
         보관한 파일 이름들(같은 이름이 있으면 덮어쓴다).
     """
-    stem = re.sub(r"[^\w.-]", "_", Path(name).stem if _source(name)["kind"] != "live" else name)
-    px, py = (min(int(v * 100), 99) for v in load_picks(name)["point"] or (0, 0))
+    src = src or _source(name)
+    stem = re.sub(r"[^\w.-]", "_", Path(name).stem if src["kind"] != "live" else name)
+    px, py = (min(int(v * 100), 99) for v in load_picks(name, src)["point"] or (0, 0))
     saved = []
     for pick_id in ids:
         target = result_dir() / f"{stem}-{pick_id}-{px:02d}{py:02d}.png"
-        shutil.copyfile(pick_file(name, pick_id), target)
+        shutil.copyfile(pick_file(name, pick_id, src), target)
         # 같은 이름으로 덮어썼으면 예전 그림으로 만들어 둔 화질 개선 조합은 버린다
         shutil.rmtree(_work_dir() / "_enhance" / target.stem, ignore_errors=True)
         saved.append(target.name)
@@ -960,11 +980,12 @@ def keep_all_picks(chosen: dict[str, list[str]]) -> list[str]:
         PortraitError: chosen 에 적힌 id 의 그림이 없을 때(그 앞까지 보관한 것은 남는다).
     """
     saved: list[str] = []
-    for src in list_sources():
+    for src in _all_sources():
         name = src["name"]
-        items = load_picks(name)["items"]
+        items = load_picks(name, src)["items"]
         if items:
-            saved += keep_picks(name, chosen.get(name, [c["id"] for c in items if not c.get("blurry")]))
+            ids = chosen.get(name, [c["id"] for c in items if not c.get("blurry")])
+            saved += keep_picks(name, ids, src)
     return saved
 
 
@@ -1148,11 +1169,13 @@ def make_variants(
         )
 
 
-def variant_file(name: str, cand_id: str, key: str) -> Path:
-    """만들어 둔 조합의 PNG 경로. 없으면 PortraitError."""
+def variant_file(
+    name: str, cand_id: str, key: str, src: dict[str, Any] | None = None
+) -> Path:
+    """만들어 둔 조합의 PNG 경로. 없으면 PortraitError. src 는 `load_picks` 와 같다."""
     if not _CAND_ID.match(cand_id) or not _KEY.match(key):
         raise PortraitError("잘못된 이름입니다")
-    path = _source_work(_source(name)["name"]) / "variants" / cand_id / f"{key}.png"
+    path = _source_work((src or _source(name))["name"]) / "variants" / cand_id / f"{key}.png"
     if not path.is_file():
         raise PortraitError("그 조합을 찾을 수 없습니다. 다시 만들어 주세요.")
     return path
@@ -1167,11 +1190,12 @@ def keep_variants(name: str, cand_id: str, keys: list[str]) -> list[str]:
     Returns:
         보관한 파일 이름들(같은 이름이 있으면 덮어쓴다).
     """
-    stem = re.sub(r"[^\w.-]", "_", Path(name).stem if _source(name)["kind"] != "live" else name)
+    src = _source(name)
+    stem = re.sub(r"[^\w.-]", "_", Path(name).stem if src["kind"] != "live" else name)
     saved = []
     for key in keys:
         target = result_dir() / f"{stem}-{cand_id}-{key}.png"
-        shutil.copyfile(variant_file(name, cand_id, key), target)
+        shutil.copyfile(variant_file(name, cand_id, key, src), target)
         shutil.rmtree(_work_dir() / "_enhance" / target.stem, ignore_errors=True)
         saved.append(target.name)
     return saved

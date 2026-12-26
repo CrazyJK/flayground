@@ -20,6 +20,7 @@ from PIL import Image
 
 from packages.diary.htmlutil import to_base64_payload
 from packages.diary.prompts import vision_describe_prompt
+from packages.ollama import ollama_url
 from packages.settings import load_config
 
 log = logging.getLogger(__name__)
@@ -44,7 +45,7 @@ def describe_images(images: list[str], prompt: str | None = None) -> str:
     if not model:
         log.warning("config.models.vision 미설정 — 이미지 묘사 생략")
         return ""
-    url = cfg["server"]["ollama"].rstrip("/") + "/api/chat"
+    url = ollama_url("/api/chat")
     b64s: list[str] = []
     for img in images:
         if not img:

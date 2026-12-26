@@ -19,21 +19,25 @@ import {
   type RedoReply,
   runEdit,
 } from "./editApi";
-import { type StoredResult, WHEEL_GAP_MS } from "./Gallery";
+import { clampPan, type StoredResult, WHEEL_GAP_MS, ZOOM_MAX, ZOOM_STEP } from "./Gallery";
 import PromptFields from "./PromptFields";
 import {
   type ChangeForm,
   changeText,
+  FRAMING,
   KEEP_ITEMS,
   type KeepForm,
   keepText,
   LIGHTING,
+  matchChange,
   parseChange,
   parseKeep,
   parsePrompt,
   restoreChange,
   restoreKeep,
+  SHARP,
   storeForm,
+  WIDE,
 } from "./promptForm";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
@@ -45,6 +49,86 @@ const PROMPT_STORAGE_KEY = "flayai-edit-prompt"; // 바꿀 것 — 끈 항목까
 const KEEP_STORAGE_KEY = "flayai-edit-keep"; // 지킬 것 — 끈 항목까지 입력한 그대로
 const SMALL_SOURCE = 1_000_000; // 원본의 화소 수가 이보다 작으면 강조해 보인다(편집 크기 약 100만 화소)
 const MEMO_STORAGE_KEY = "flayai-edit-memo"; // 임시 메모 — 적는 대로 브라우저에 둔다
+const CROP_STORAGE_KEY = "flayai-edit-crop"; // 원본의 경계 — 쓰는지 · 비율 · 사각형의 자리와 크기
+const MAX_SIDE = 2048; // 경계 안만 잘라 보낼 때 긴 변의 상한(픽셀) — 사진 합성과 같다
+const MIN_CROP = 0.05; // 경계 사각형 가로의 하한(사진 가로 대비)
+const CROP_PAD = 0.5; // "사진 밖까지"를 켰을 때 경계가 사진 밖으로 나갈 수 있는 한도(사진 가로·세로 대비) — 사진 합성과 같다
+const CROP_SNAP = 0.015; // 경계의 변이 사진 가장자리에서 이 안(사진 대비 비율)이면 가장자리에 붙인다
+// 경계가 사진 밖으로 나가 있으면 지시문 끝에 붙이는 문장 — 사진 합성과 같은 문장
+const FILL_MARGIN =
+  "Extend the scene naturally into the blank white margins around the photo so the whole image looks like one continuous photo.";
+const MARGIN_COLOR = "#ffffff"; // 사진 밖의 자리를 칠하는 색 — 화면과 모델에 보내는 그림을 같게 하려고 토큰 색 대신 쓴다
+const CORNERS = [
+  ["-1,-1", "left-0 top-0 cursor-nwse-resize"],
+  ["1,-1", "right-0 top-0 cursor-nesw-resize"],
+  ["-1,1", "bottom-0 left-0 cursor-nesw-resize"],
+  ["1,1", "bottom-0 right-0 cursor-nwse-resize"],
+]; // 경계 사각형 모서리 손잡이 — [가로·세로 방향(-1 = 왼쪽·위), 자리와 포인터 모양]
+
+/**
+ * 원본의 경계 — on 은 쓰는지, out 은 사진 밖까지 나갈 수 있는지, rw·rh 는 가로:세로 비율(입력한 글자 그대로),
+ * cx·cy 는 사각형 가운데, w 는 사각형 가로(셋 다 사진 대비 비율이라 크기가 다른 사진에도 같은 자리에 놓인다).
+ */
+type Crop = {
+  on: boolean;
+  out: boolean;
+  rw: string;
+  rh: string;
+  cx: number;
+  cy: number;
+  w: number;
+};
+const DEFAULT_CROP: Crop = { on: true, out: false, rw: "2", rh: "3", cx: 0.5, cy: 0.5, w: 1 };
+
+/**
+ * 기억한 경계를 이 사진 위의 사각형으로 바꾼다 — 비율을 지키며 갈 수 있는 범위(사진 안, "사진 밖까지"를 켰으면
+ * 사진 둘레로 CROP_PAD 만큼 더) 안에 들어오게 줄이고 밀어 넣는다. 비율 칸이 비었거나 0 이면 2:3 으로 본다.
+ * @param crop 기억한 경계
+ * @param size 사진 크기 [가로, 세로](픽셀)
+ * @returns 사각형 [왼쪽, 위, 가로, 세로](사진 픽셀 — 사진 밖은 음수이거나 사진 크기를 넘는다)
+ */
+function cropRect(crop: Crop, [W, H]: [number, number]): [number, number, number, number] {
+  const r = Number(crop.rw) / Number(crop.rh);
+  const ratio = Number.isFinite(r) && r > 0 ? Math.min(Math.max(r, 0.1), 10) : 2 / 3;
+  const pad = crop.out ? CROP_PAD : 0;
+  const span = 1 + 2 * pad;
+  const w = Math.min(Math.max(crop.w, MIN_CROP) * W, span * W, span * H * ratio);
+  const h = w / ratio;
+  return [
+    Math.min(Math.max(crop.cx * W - w / 2, -pad * W), (1 + pad) * W - w),
+    Math.min(Math.max(crop.cy * H - h / 2, -pad * H), (1 + pad) * H - h),
+    w,
+    h,
+  ];
+}
+
+/**
+ * 사진에서 사각형 안만 잘라 PNG 파일로 만든다 — 사각형이 사진 밖으로 나간 자리는 흰색으로 두고,
+ * 긴 변은 MAX_SIDE 로 줄인다.
+ * @param img 화면에 떠 있는 사진
+ * @param rect 잘라 낼 사각형 [왼쪽, 위, 가로, 세로](사진 픽셀)
+ * @param name 사진의 파일 이름 — 확장자만 png 로 바꿔 쓴다
+ * @returns 잘라 낸 사진
+ */
+async function cutPhoto(
+  img: HTMLImageElement,
+  [x, y, w, h]: [number, number, number, number],
+  name: string
+): Promise<File> {
+  const scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = MARGIN_COLOR;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, -x * scale, -y * scale, img.naturalWidth * scale, img.naturalHeight * scale);
+  }
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
+  if (!ctx || !blob) throw new Error("경계 안을 잘라 내지 못했습니다");
+  return new File([blob], `${name.replace(/\.[^.]+$/, "")}.png`, { type: "image/png" });
+}
 const MAX_PROMPT = 2000; // 서버가 받는 지시문 길이 상한(바꿀 것과 지킬 것을 합친 길이)
 
 /** 요청마다 바꿀 수 있는 값 하나 — value 는 서버 설정의 기본값 */
@@ -168,6 +252,9 @@ export default function PhotoEditPage() {
   const [file, setFile] = useState<File | null>(null);
   const [srcUrl, setSrcUrl] = useState("");
   const [srcSize, setSrcSize] = useState<[number, number] | null>(null); // 원본 크기 [가로, 세로](픽셀)
+  const [crop, setCrop] = useState<Crop>(DEFAULT_CROP); // 원본의 경계 — 브라우저가 기억한다
+  // 지금 사진은 경계 없이 전체를 쓴다 — 이미 잘라 보낸 원본이나 결과를 다시 올렸을 때
+  const [whole, setWhole] = useState(false);
   const [changeForm, setChangeForm] = useState(() => parseChange("")); // 지시문 중 바꿀 것
   const [keepForm, setKeepForm] = useState(() => parseKeep("")); // 지시문 중 지킬 것 — 비면 바꿀 것만 보낸다
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
@@ -199,11 +286,34 @@ export default function PhotoEditPage() {
   const aborter = useRef<AbortController | null>(null);
   const nextId = useRef(1);
   const fileRef = useRef<HTMLInputElement>(null);
+  const srcImg = useRef<HTMLImageElement>(null); // 원본 그림 — 경계 안을 잘라 낼 때 쓴다
+  // 경계를 끄는 중 — 누른 자리 · 그때의 사각형 · 화면 1px 의 사진 픽셀 수 · 잡은 모서리(없으면 옮기기) · 마지막 값
+  const cropDrag = useRef<{
+    px: number;
+    py: number;
+    rect: [number, number, number, number];
+    k: number;
+    corner: number[] | null;
+    last: Crop | null;
+  } | null>(null);
   const resultBox = useRef<HTMLDivElement>(null); // 결과 그림 자리 — 휠로 결과를 넘긴다
   const wheeledAt = useRef(0); // 휠로 마지막에 결과를 넘긴 때
 
   const shown = results.find((r) => r.id === shownId) ?? null;
   const zoomed = results.find((r) => r.id === zoomId) ?? null;
+  const cropping = crop.on && !whole; // 이 사진에 경계를 쓰는지
+  const rect = cropping && srcSize ? cropRect(crop, srcSize) : null; // 경계 사각형(사진 픽셀)
+  const pad = cropping && crop.out ? CROP_PAD : 0; // 원본 칸이 사진 둘레에 보이는 빈 자리(사진 대비)
+  // 경계가 사진 밖으로 나가 있는지 — 그 자리는 흰색으로 보내고 지시문에 이어 그리라는 문장을 붙인다
+  const padded =
+    !!rect &&
+    !!srcSize &&
+    (rect[0] < -0.5 ||
+      rect[1] < -0.5 ||
+      rect[0] + rect[2] > srcSize[0] + 0.5 ||
+      rect[1] + rect[3] > srcSize[1] + 0.5);
+  // 모델에 보내는 화소 수 — 경계가 있으면 그 안만
+  const srcArea = rect ? rect[2] * rect[3] : srcSize ? srcSize[0] * srcSize[1] : 0;
   const picked = models?.find((m) => m.name === model) ?? null;
   const change = changeText(changeForm); // 켠 항목과 자유 문장을 모은 지시문
   const keep = keepText(keepForm);
@@ -255,12 +365,20 @@ export default function PhotoEditPage() {
     window.sessionStorage.removeItem(EDIT_REDO_KEY);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setChangeForm(restoreChange(window.localStorage.getItem(PROMPT_STORAGE_KEY) ?? ""));
-    // 처음 쓰는 브라우저에서는 배경을 바꿀 때만 쓰는 조명 항목을 빼고 모두 켜 둔다
+    // 처음 쓰는 브라우저에서는 배경을 바꿀 때만 쓰는 조명 항목, 화면을 넓힐 때만 쓰는 항목, 선명하게 항목을 빼고 모두 켜 둔다
     const lastKeep = window.localStorage.getItem(KEEP_STORAGE_KEY);
     setKeepForm(
-      lastKeep === null ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING) } : restoreKeep(lastKeep)
+      lastKeep === null
+        ? { on: KEEP_ITEMS.map((_, i) => i !== LIGHTING && i !== WIDE && i !== SHARP) }
+        : restoreKeep(lastKeep)
     );
     setMemo(window.localStorage.getItem(MEMO_STORAGE_KEY) ?? "");
+    try {
+      const last = JSON.parse(window.localStorage.getItem(CROP_STORAGE_KEY) ?? "null");
+      if (last && typeof last === "object") setCrop({ ...DEFAULT_CROP, ...last });
+    } catch {
+      // 읽지 못하면 처음 값으로 둔다
+    }
     fetch(`${API_BASE}/api/photo/edit/models`)
       .then((r) => r.json())
       .then(
@@ -339,10 +457,12 @@ export default function PhotoEditPage() {
   /**
    * 원본 사진을 바꾼다.
    * @param f 새 사진(없으면 그대로 둔다)
+   * @param cut 이미 잘라 보낸 원본이나 결과인지 — 그러면 이 사진에는 경계를 쓰지 않는다
    */
-  const onPick = useCallback((f: File | null) => {
+  const onPick = useCallback((f: File | null, cut = false) => {
     if (!f) return;
     setFile(f);
+    setWhole(cut);
     setSrcUrl((old) => {
       if (old) URL.revokeObjectURL(old);
       return URL.createObjectURL(f);
@@ -353,6 +473,15 @@ export default function PhotoEditPage() {
   const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
 
   /**
+   * 경계를 바꾸고 브라우저에 기억한다.
+   * @param next 새 경계
+   */
+  function storeCrop(next: Crop) {
+    setCrop(next);
+    window.localStorage.setItem(CROP_STORAGE_KEY, JSON.stringify(next));
+  }
+
+  /**
    * 고른 모델로 편집을 장수만큼 한 장씩 이어 돌려 진행을 화면에 반영하고, 나오는 대로 결과를 목록에 더해
    * 보여 준다. 시드를 적었으면 장마다 1씩 올려 서로 다른 결과가 나오게 한다. 실패하거나 중지하면 남은 장은
    * 만들지 않는다.
@@ -360,8 +489,9 @@ export default function PhotoEditPage() {
   async function run() {
     const m = picked;
     if (!file || !change || !m?.ready || running) return;
+    const asked = padded ? `${change}\n${FILL_MARGIN}` : change;
     // 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 여기서는 길이 확인과 결과 표시에 쓴다
-    const text = [change, keep].filter(Boolean).join(" ");
+    const text = [asked, keep].filter(Boolean).join(" ");
     if (text.length > MAX_PROMPT) {
       setError(`바꿀 것과 지킬 것을 합쳐 ${MAX_PROMPT}자를 넘습니다(지금 ${text.length}자)`);
       return;
@@ -389,10 +519,12 @@ export default function PhotoEditPage() {
     const batch = nextId.current; // 이번 요청의 묶음 — 첫 결과가 받을 번호
     let failed = false;
     try {
+      // 경계가 있으면 그 안만 잘라 보낸다
+      const sent = rect && srcImg.current ? await cutPhoto(srcImg.current, rect, file.name) : file;
       for (let i = 0; i < total && !failed; i++) {
         const form = new FormData();
-        form.append("file", file);
-        form.append("prompt", change);
+        form.append("file", sent);
+        form.append("prompt", asked);
         form.append("keep", keep);
         form.append("model", m.name);
         if (seed.trim()) form.append("seed", String(Number(seed) + i));
@@ -595,7 +727,7 @@ export default function PhotoEditPage() {
   async function continueFromResult() {
     if (!shown) return;
     const blob = await (await fetch(shown.image)).blob();
-    onPick(new File([blob], shown.file, { type: "image/png" }));
+    onPick(new File([blob], shown.file, { type: "image/png" }), true);
     if (fileRef.current) fileRef.current.value = "";
   }
 
@@ -603,6 +735,8 @@ export default function PhotoEditPage() {
    * 갤러리에서 고른 결과를 만들 때의 설정을 이 화면에 채운다 — 원본 사진, 모델, 바꿀 수 있는 값, 시드, 지시문,
    * 그 모델에 붙일 LoRA. 올려 둔 사진이 있어도 묻지 않고 바꾼다(갤러리 창이 앞에 있는 동안에는 브라우저가 이 창의
    * 확인 창을 띄우지 않고 거절로 처리한다).
+   * 지시문 칸의 바꿀 것은 지금 칸을 지우지 않고 그 결과의 문장과 같은 것만 켜며, 없는 문장은 추가 칸으로 더한다
+   * (matchChange). 지킬 것은 그 결과에서 켠 항목대로 켜고 끈다.
    * 사진 합성으로 만든 결과(merge 나 source2 가 있다)는 이 화면을 건드리지 않고 그 항목을 sessionStorage 에 담아
    * 사진 합성 화면으로 옮겨 간다 — 그 화면이 넘겨받아 되살린다.
    * @param item 갤러리에서 고른 결과(만든 정보가 있는 것)
@@ -625,7 +759,7 @@ export default function PhotoEditPage() {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
-      onPick(new File([blob], item.source_name ?? item.source, { type: blob.type }));
+      onPick(new File([blob], item.source_name ?? item.source, { type: blob.type }), true);
     } catch (e) {
       setError(`원본 사진을 가져오지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return;
@@ -636,7 +770,7 @@ export default function PhotoEditPage() {
     setTweaks((t) => ({ ...t, [m.name]: Object.fromEntries(values) }));
     setSeed(String(item.seed ?? ""));
     const form = parsePrompt(item.change ?? "", item.keep ?? "");
-    setChangeForm(form.change);
+    setChangeForm((current) => matchChange(current, form.change));
     setKeepForm(form.keep);
     await storeLoras(m.name, item.loras ?? []);
   }
@@ -1065,35 +1199,262 @@ export default function PhotoEditPage() {
               {srcUrl && (
                 <div className="grid gap-8 md:grid-cols-2 items-start">
                   <section className="space-y-2">
-                    <h2 className="text-sm font-semibold tracking-tight">원본</h2>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={srcUrl}
-                      alt="원본 사진"
-                      onLoad={(e) =>
-                        setSrcSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])
-                      }
-                      className={`${PHOTO} rounded-[18px] border border-border bg-muted`}
-                    />
+                    {/* 제목 옆의 "경계" — 켜면 원본 위에 비율을 지키는 사각형이 뜨고 그 안만 모델에 보낸다 */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold tracking-tight">원본</h2>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs text-muted-foreground">
+                        <label
+                          className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap"
+                          title={
+                            whole && crop.on
+                              ? "이미 잘라 보낸 사진이나 결과라 전체를 씁니다. 켜면 이 사진에도 경계를 씁니다."
+                              : "켜면 사각형 안만 모델에 보내고, 끄면 사진 전체를 보냅니다."
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cropping}
+                            onChange={(e) => {
+                              setWhole(false);
+                              storeCrop({ ...crop, on: e.target.checked });
+                            }}
+                            className="accent-primary"
+                          />
+                          경계
+                        </label>
+                        {cropping && (
+                          <>
+                            <input
+                              type="number"
+                              min="1"
+                              step="any"
+                              value={crop.rw}
+                              onChange={(e) => storeCrop({ ...crop, rw: e.target.value })}
+                              aria-label="경계 비율의 가로"
+                              title="경계의 가로:세로 비율"
+                              className={`${FIELD} w-14 px-2 py-1 text-center`}
+                            />
+                            :
+                            <input
+                              type="number"
+                              min="1"
+                              step="any"
+                              value={crop.rh}
+                              onChange={(e) => storeCrop({ ...crop, rh: e.target.value })}
+                              aria-label="경계 비율의 세로"
+                              title="경계의 가로:세로 비율"
+                              className={`${FIELD} w-14 px-2 py-1 text-center`}
+                            />
+                            <label
+                              className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap"
+                              title="켜면 원본 칸이 사진 둘레의 빈 자리까지 보이고, 경계를 사진보다 크게 늘리거나 사진 밖으로 옮길 수 있습니다. 사진 밖의 자리는 흰색으로 보내고 그 여백으로 장면을 이어 그리라는 문장을 지시문에 붙입니다."
+                            >
+                              <input
+                                type="checkbox"
+                                checked={crop.out}
+                                onChange={(e) => {
+                                  // 지금 보이는 사각형에서 시작한다 — 켜는 순간 크기가 튀지 않게
+                                  const at =
+                                    rect && srcSize
+                                      ? {
+                                          cx: (rect[0] + rect[2] / 2) / srcSize[0],
+                                          cy: (rect[1] + rect[3] / 2) / srcSize[1],
+                                          w: rect[2] / srcSize[0],
+                                        }
+                                      : {};
+                                  storeCrop({ ...crop, ...at, out: e.target.checked });
+                                }}
+                                className="accent-primary"
+                              />
+                              사진 밖까지
+                            </label>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {/* 그림 틀은 그림에 딱 맞게 — 경계 사각형을 그림 대비 비율로 놓는다.
+                        폭 = min(자리 폭, 높이 한도 × 가로세로 비). "사진 밖까지"를 켜면 틀이 사진 둘레의 빈 자리
+                        (모델에 보내는 흰색)까지 담아, 사진은 그 가운데에 작게 놓인다 */}
+                    <div className="flex justify-center overflow-hidden rounded-[18px] border border-border bg-muted [--photo-h:70vh] landscape:lg:[--photo-h:calc(100vh-17rem)]">
+                      <div
+                        className="relative overflow-hidden"
+                        style={{
+                          width: srcSize
+                            ? `min(100%, calc(var(--photo-h) * ${srcSize[0] / srcSize[1]}))`
+                            : "100%",
+                          ...(pad && srcSize
+                            ? {
+                                aspectRatio: `${srcSize[0]} / ${srcSize[1]}`,
+                                backgroundColor: MARGIN_COLOR,
+                              }
+                            : {}),
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          ref={srcImg}
+                          src={srcUrl}
+                          alt="원본 사진"
+                          draggable={false}
+                          onLoad={(e) =>
+                            setSrcSize([
+                              e.currentTarget.naturalWidth,
+                              e.currentTarget.naturalHeight,
+                            ])
+                          }
+                          style={
+                            pad
+                              ? {
+                                  position: "absolute",
+                                  left: `${(pad / (1 + 2 * pad)) * 100}%`,
+                                  top: `${(pad / (1 + 2 * pad)) * 100}%`,
+                                  width: `${100 / (1 + 2 * pad)}%`,
+                                }
+                              : undefined
+                          }
+                          className="block max-h-[var(--photo-h)] w-full object-contain"
+                        />
+                        {rect && srcSize && (
+                          // 경계 사각형 — 안쪽을 끌어 옮기고 모서리 손잡이를 끌어 비율을 지킨 채 크기를 바꾼다.
+                          // 경계 밖은 화면 바탕색으로 덮어 흐리게 보인다
+                          <div
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              const wrap = e.currentTarget.parentElement;
+                              if (!wrap) return;
+                              const corner = (e.target as HTMLElement).dataset.corner;
+                              cropDrag.current = {
+                                px: e.clientX,
+                                py: e.clientY,
+                                rect,
+                                k: ((1 + 2 * pad) * srcSize[0]) / wrap.clientWidth,
+                                corner: corner ? corner.split(",").map(Number) : null,
+                                last: null,
+                              };
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            }}
+                            onPointerMove={(e) => {
+                              const d = cropDrag.current;
+                              if (!d) return;
+                              const [W, H] = srcSize;
+                              const [x0, y0, w0, h0] = d.rect;
+                              const dx = (e.clientX - d.px) * d.k;
+                              const dy = (e.clientY - d.py) * d.k;
+                              // 경계가 갈 수 있는 범위 — 사진 안, "사진 밖까지"를 켰으면 둘레의 빈 자리까지
+                              const [l, t] = [-pad * W, -pad * H];
+                              const [r, b] = [(1 + pad) * W, (1 + pad) * H];
+                              let [x, y, w, h] = d.rect;
+                              if (d.corner) {
+                                // 사각형의 가운데를 제자리에 두고 네 변이 함께 움직이게 비율대로 늘이거나 줄인다 —
+                                // 모서리를 끈 만큼 맞은편도 같이 움직이므로 가로는 끈 거리의 두 배씩 바뀐다
+                                const [sx, sy] = d.corner;
+                                const [mx, my] = [x0 + w0 / 2, y0 + h0 / 2];
+                                const ratio = w0 / h0;
+                                const room = Math.min(r - l, (b - t) * ratio);
+                                const want = Math.max(w0 + 2 * sx * dx, (h0 + 2 * sy * dy) * ratio);
+                                w = Math.min(Math.max(want, MIN_CROP * W), room);
+                                // 어느 변이 사진 가장자리 가까이 오면 가장자리에 붙인다
+                                const edges = [
+                                  2 * mx,
+                                  2 * (W - mx),
+                                  2 * my * ratio,
+                                  2 * (H - my) * ratio,
+                                ];
+                                const snapped = edges.find(
+                                  (edge) => Math.abs(w - edge) < CROP_SNAP * W
+                                );
+                                w = Math.min(snapped ?? w, room);
+                                h = w / ratio;
+                                // 갈 수 있는 범위의 끝에 닿은 쪽은 거기서 멈추고 나머지 쪽으로 커진다
+                                x = Math.min(Math.max(mx - w / 2, l), r - w);
+                                y = Math.min(Math.max(my - h / 2, t), b - h);
+                              } else {
+                                // 옮길 때도 변이 사진 가장자리 가까이 오면 가장자리에 붙인다
+                                x = Math.min(Math.max(x0 + dx, l), r - w0);
+                                y = Math.min(Math.max(y0 + dy, t), b - h0);
+                                x =
+                                  [0, W - w0].find((edge) => Math.abs(x - edge) < CROP_SNAP * W) ??
+                                  x;
+                                y =
+                                  [0, H - h0].find((edge) => Math.abs(y - edge) < CROP_SNAP * H) ??
+                                  y;
+                              }
+                              d.last = {
+                                ...crop,
+                                cx: (x + w / 2) / W,
+                                cy: (y + h / 2) / H,
+                                w: w / W,
+                              };
+                              setCrop(d.last);
+                            }}
+                            onPointerUp={() => {
+                              const last = cropDrag.current?.last;
+                              cropDrag.current = null;
+                              if (last) storeCrop(last);
+                            }}
+                            onPointerCancel={() => (cropDrag.current = null)}
+                            className="absolute cursor-move touch-none border border-dashed border-primary"
+                            style={{
+                              left: `${((rect[0] / srcSize[0] + pad) / (1 + 2 * pad)) * 100}%`,
+                              top: `${((rect[1] / srcSize[1] + pad) / (1 + 2 * pad)) * 100}%`,
+                              width: `${(rect[2] / srcSize[0] / (1 + 2 * pad)) * 100}%`,
+                              height: `${(rect[3] / srcSize[1] / (1 + 2 * pad)) * 100}%`,
+                              boxShadow:
+                                "0 0 0 100vmax color-mix(in srgb, var(--background) 65%, transparent)",
+                            }}
+                          >
+                            {CORNERS.map(([corner, at]) => (
+                              <span
+                                key={corner}
+                                data-corner={corner}
+                                className={`absolute h-2.5 w-2.5 border border-background bg-primary ${at}`}
+                              />
+                            ))}
+                            {/* 사각형의 가운데 — 크기를 바꿀 때의 기준점이라 십자로 보여 준다(끌기는 밑의 사각형이 받는다) */}
+                            <svg
+                              aria-hidden
+                              viewBox="0 0 15 15"
+                              className="pointer-events-none absolute left-1/2 top-1/2 h-[15px] w-[15px] -translate-x-1/2 -translate-y-1/2"
+                            >
+                              <path
+                                d="M7.5 0v15M0 7.5h15"
+                                className="stroke-background"
+                                strokeWidth="3"
+                              />
+                              <path d="M7.5 0v15M0 7.5h15" className="stroke-primary" />
+                            </svg>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                     {/* 화소 수는 편집 크기(약 100만 화소)보다 작으면 강조색으로 — 선명하게 하는 LoRA 를 붙일 만한 사진 */}
                     <p className="break-all text-xs text-muted-foreground">
                       {file?.name}
                       {srcSize && (
                         <>
                           {` · ${srcSize[0]}×${srcSize[1]}px · `}
+                          {rect && `경계 ${Math.round(rect[2])}×${Math.round(rect[3])}px · `}
                           <span
-                            className={srcSize[0] * srcSize[1] < SMALL_SOURCE ? "text-primary" : ""}
+                            className={srcArea < SMALL_SOURCE ? "text-primary" : ""}
                             title={
-                              srcSize[0] * srcSize[1] < SMALL_SOURCE
+                              srcArea < SMALL_SOURCE
                                 ? "편집 크기(약 100만 화소)보다 작은 사진입니다. 흐리면 선명하게 하는 LoRA 를 붙여 보세요."
                                 : undefined
                             }
                           >
-                            {Math.round((srcSize[0] * srcSize[1]) / 10000).toLocaleString()}만 화소
+                            {Math.round(srcArea / 10000).toLocaleString()}만 화소
                           </span>
                         </>
                       )}
                     </p>
+                    {padded && (
+                      <p className="text-xs text-muted-foreground">
+                        경계가 사진 밖으로 나가 있습니다. 그 자리는 흰색으로 보내고, 여백으로 장면을
+                        이어 그리라는 문장을 지시문 끝에 붙입니다.
+                        {keepForm.on[FRAMING] &&
+                          " 지킬 것의 구도 항목이 켜져 있으면 여백을 채우지 않을 수 있습니다 — 그 아래의 화면을 넓힐 때 항목으로 바꿔 켜 보세요."}
+                      </p>
+                    )}
                   </section>
 
                   <section className="space-y-2">
@@ -1549,28 +1910,104 @@ export default function PhotoEditPage() {
         </div>
       )}
 
-      {/* 화면 가득 크게 보기 — 아무 곳이나 누르거나 Esc 로 닫는다 */}
-      {zoomed && (
-        <div
-          role="dialog"
-          aria-label={`${zoomed.model} 결과 크게 보기`}
-          onClick={() => setZoomId(null)}
-          className="fixed inset-0 z-50 flex cursor-zoom-out flex-col gap-2 bg-background/95 p-3"
-        >
-          <p className="text-sm font-semibold tracking-tight">
-            {zoomed.model}{" "}
-            <span className="font-normal text-muted-foreground">
-              {zoomed.seconds}초 · {zoomed.settings}
-            </span>
-          </p>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={zoomed.image}
-            alt={`${zoomed.model} 결과`}
-            className="min-h-0 w-full flex-1 object-contain"
-          />
-        </div>
-      )}
+      {/* 화면 가득 크게 보기 — 다른 결과를 열면 확대가 풀리게 결과마다 새로 만든다 */}
+      {zoomed && <ZoomLayer key={zoomed.id} result={zoomed} onClose={() => setZoomId(null)} />}
+    </div>
+  );
+}
+
+/**
+ * 화면 가득 크게 보기 — 휠은 포인터 자리를 기준으로 확대·축소하고(배율 한도와 걸음은 갤러리의 자세히 보기와 같다)
+ * 확대한 뒤에는 끌어서 옮긴다. 끌지 않고 아무 곳이나 누르면 닫는다(Esc 는 화면이 처리한다).
+ * 휠이 뒤의 화면을 스크롤하지 않게 막아야 해서(React 의 onWheel 로는 막지 못한다) 직접 건다.
+ * @param result 크게 볼 결과
+ * @param onClose 닫을 때 부르는 함수
+ * @returns 화면을 덮는 층
+ */
+function ZoomLayer({ result, onClose }: { result: Result; onClose: () => void }) {
+  // z 는 배율, x·y 는 옮긴 거리(px, 그림 칸 가운데 기준)
+  const [zoom, setZoom] = useState({ z: 1, x: 0, y: 0 });
+  const layer = useRef<HTMLDivElement | null>(null);
+  const box = useRef<HTMLDivElement | null>(null); // 그림 칸 — 포인터 자리와 옮길 수 있는 한도의 기준
+  const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
+  const moved = useRef(false); // 이번 누름이 끌기였는지 — 끌고 난 뒤의 클릭으로는 닫지 않는다
+
+  useEffect(() => {
+    const el = layer.current;
+    const pane = box.current;
+    if (!el || !pane) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // 포인터 아래의 그림 자리가 확대한 뒤에도 포인터 아래에 오게 옮긴 거리를 다시 잡는다
+      const r = pane.getBoundingClientRect();
+      const [mx, my] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
+      const up = e.deltaY < 0;
+      setZoom((v) => {
+        const z = Math.min(ZOOM_MAX, Math.max(1, v.z * (up ? ZOOM_STEP : 1 / ZOOM_STEP)));
+        const k = z / v.z;
+        return {
+          z,
+          x: clampPan(mx - (mx - v.x) * k, z, r.width),
+          y: clampPan(my - (my - v.y) * k, z, r.height),
+        };
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  return (
+    <div
+      ref={layer}
+      role="dialog"
+      aria-label={`${result.model} 결과 크게 보기`}
+      onPointerDown={(e) => {
+        moved.current = false;
+        if (zoom.z > 1 && e.button === 0)
+          panFrom.current = { px: e.clientX, py: e.clientY, x: zoom.x, y: zoom.y };
+      }}
+      onPointerMove={(e) => {
+        const from = panFrom.current;
+        const pane = box.current;
+        if (!from || !pane) return;
+        const [dx, dy] = [e.clientX - from.px, e.clientY - from.py];
+        if (!moved.current) {
+          if (Math.hypot(dx, dy) < 4) return; // 손떨림은 클릭으로 본다
+          moved.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+        const r = pane.getBoundingClientRect();
+        setZoom({
+          z: zoom.z,
+          x: clampPan(from.x + dx, zoom.z, r.width),
+          y: clampPan(from.y + dy, zoom.z, r.height),
+        });
+      }}
+      onPointerUp={() => (panFrom.current = null)}
+      onPointerCancel={() => (panFrom.current = null)}
+      onClick={() => {
+        if (!moved.current) onClose();
+      }}
+      className={`fixed inset-0 z-50 flex touch-none select-none flex-col gap-2 bg-background/95 p-3 ${
+        zoom.z > 1 ? "cursor-grab" : "cursor-zoom-out"
+      }`}
+    >
+      <p className="text-sm font-semibold tracking-tight">
+        {result.model}{" "}
+        <span className="font-normal text-muted-foreground">
+          {result.seconds}초 · {result.settings}
+        </span>
+      </p>
+      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={result.image}
+          alt={`${result.model} 결과`}
+          draggable={false}
+          style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
+          className="h-full w-full object-contain"
+        />
+      </div>
     </div>
   );
 }

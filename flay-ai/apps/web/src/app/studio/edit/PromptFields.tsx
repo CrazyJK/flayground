@@ -1,13 +1,17 @@
 "use client";
 
+import { useEffect, useRef } from "react";
+
 import {
   BACKGROUND,
   CHANGE_ITEMS,
   type ChangeForm,
   type Extra,
+  FRAMING,
   KEEP_ITEMS,
   type KeepForm,
   LIGHTING,
+  WIDE,
 } from "./promptForm";
 
 // 글을 적는 칸 — 길게 적어도 줄을 바꾸지 않고 한 줄로 보인다(넘치는 글은 커서를 옮겨 본다)
@@ -16,10 +20,18 @@ const TEXT_BOX =
 
 const SMALL_BUTTON =
   "rounded-lg border border-border px-2 py-1 text-xs cursor-pointer active:scale-95 transition-transform";
+// 항목 이름 칸과 글 칸 — 항목 줄과 추가 칸 줄이 같은 너비를 써서 글 칸이 나란히 선다
+const ROW = "grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2";
+const LABEL_MAX = 20; // 추가 칸 이름의 최대 길이
+
+// 마지막으로 칸을 지운 ExtraFields — 한 화면에 여럿 있어도 Ctrl+Z 는 마지막으로 지운 쪽만 되살린다
+let lastRemover: object | null = null;
 
 /**
  * 자유롭게 적는 칸들 — 칸마다 한 문장을 적고 체크박스로 켜고 끈다. 꺼도 적은 내용은 칸에 남고, 꺼진 칸에 적기 시작하면 켜진다.
- * 아래의 버튼으로 칸을 더하고, 칸이 둘 이상이면 칸 옆의 x 로 지운다.
+ * 체크박스 옆의 이름("추가")은 눌러서 고칠 수 있다 — 무슨 지시인지 알아보는 이름으로, 지시문에는 들어가지 않는다.
+ * 아래의 버튼으로 칸을 더하고, 칸이 둘 이상이면 칸 옆의 x 로 지운다. 마지막으로 지운 칸 하나는 기억해 두어,
+ * 글을 적는 칸 밖에서 Ctrl(⌘)+Z 를 누르면 지우기 전 자리에 되살린다(글 칸 안의 Ctrl+Z 는 브라우저의 글 되돌리기).
  * @param extras 자유 문장들
  * @param onChange 켜고 끄거나 내용을 고치거나 칸을 더하고 지웠을 때
  * @param label 무엇을 적는 칸인지
@@ -42,30 +54,67 @@ export function ExtraFields({
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   disabled?: boolean;
 }) {
+  const self = useRef({}); // 이 칸들을 가리키는 표시(lastRemover 와 견준다)
+  const removed = useRef<{ index: number; extra: Extra } | null>(null); // 마지막으로 지운 칸과 그 자리
+
   /** 칸 하나를 고친다. */
   const setExtra = (index: number, next: Extra) =>
     onChange(extras.map((x, i) => (i === index ? next : x)));
 
+  /** 칸 하나를 지우고, Ctrl+Z 로 되살릴 수 있게 기억한다. */
+  const removeExtra = (index: number) => {
+    removed.current = { index, extra: extras[index] };
+    lastRemover = self.current;
+    onChange(extras.filter((_, j) => j !== index));
+  };
+
+  // Ctrl(⌘)+Z — 마지막으로 지운 칸을 지우기 전 자리에 되살린다. 글을 적는 칸에서는 브라우저의 글 되돌리기에 맡긴다
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyZ") return;
+      const t = e.target;
+      const typing =
+        t instanceof HTMLTextAreaElement ||
+        (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "range");
+      if (typing || disabled || lastRemover !== self.current || !removed.current) return;
+      e.preventDefault();
+      const { index, extra } = removed.current;
+      removed.current = null;
+      onChange([...extras.slice(0, index), extra, ...extras.slice(index)]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   return (
     <>
       {extras.map((extra, i) => (
-        <div key={i} className="grid grid-cols-[4rem_minmax(0,1fr)] items-start gap-2">
-          <label className="flex cursor-pointer items-center gap-2 pt-1.5 text-sm">
+        <div key={i} className={`${ROW} items-start`}>
+          <div className="flex items-center gap-2 pt-1.5 text-sm">
             <input
               type="checkbox"
               checked={extra.on}
               onChange={(e) => setExtra(i, { ...extra, on: e.target.checked })}
               disabled={disabled}
               aria-label={`${label} ${i + 1} 켜기`}
-              className="accent-primary"
+              className="cursor-pointer accent-primary"
             />
-            추가
-          </label>
+            <input
+              value={extra.label ?? ""}
+              onChange={(e) => setExtra(i, { ...extra, label: e.target.value })}
+              maxLength={LABEL_MAX}
+              disabled={disabled}
+              placeholder="추가"
+              title={`${extra.label || "추가"} — 이 칸의 이름입니다. 눌러서 고칩니다(지시문에는 들어가지 않습니다).`}
+              aria-label={`${label} ${i + 1} 이름`}
+              className={`min-w-0 flex-1 border-b border-transparent bg-transparent outline-none placeholder:text-foreground hover:border-border focus:border-primary ${extra.on ? "" : "opacity-40"}`}
+            />
+          </div>
           <div className="flex items-start gap-2">
             <textarea
               value={extra.value}
               onChange={(e) =>
-                setExtra(i, { on: true, value: e.target.value.replace(/\s*\n\s*/g, " ") })
+                setExtra(i, { ...extra, on: true, value: e.target.value.replace(/\s*\n\s*/g, " ") })
               }
               onKeyDown={onKeyDown}
               rows={1}
@@ -77,9 +126,9 @@ export function ExtraFields({
             />
             {extras.length > 1 && (
               <button
-                onClick={() => onChange(extras.filter((_, j) => j !== i))}
+                onClick={() => removeExtra(i)}
                 disabled={disabled}
-                title="이 칸을 지웁니다"
+                title="이 칸을 지웁니다 — 글 칸 밖에서 Ctrl+Z 를 누르면 되살립니다"
                 aria-label={`${label} ${i + 1} 지우기`}
                 className={`${SMALL_BUTTON} mt-1`}
               >
@@ -92,7 +141,7 @@ export function ExtraFields({
       <button
         onClick={() => onChange([...extras, { on: false, value: "" }])}
         disabled={disabled}
-        className={`${SMALL_BUTTON} ml-[4.5rem]`}
+        className={`${SMALL_BUTTON} ml-[7rem]`}
       >
         추가 칸 더하기
       </button>
@@ -128,9 +177,14 @@ export default function PromptFields({
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   action?: React.ReactNode;
 }) {
-  /** 지킬 것의 항목 하나를 켜거나 끈다. */
-  const setKeepOn = (index: number, on: boolean) =>
-    onKeep({ ...keep, on: keep.on.map((x, i) => (i === index ? on : x)) });
+  /** 지킬 것의 항목 하나를 켜거나 끈다 — 구도 항목과 넓힐 때 항목은 하나를 켜면 다른 하나를 끈다. */
+  const setKeepOn = (index: number, on: boolean) => {
+    const other = index === FRAMING ? WIDE : index === WIDE ? FRAMING : -1;
+    onKeep({
+      ...keep,
+      on: keep.on.map((x, i) => (i === index ? on : on && i === other ? false : x)),
+    });
+  };
 
   /** 바꿀 것의 항목 하나를 고친다 — 배경이 켜지거나 꺼지면 조명 항목도 따라간다. */
   const setItem = (index: number, next: ChangeForm["items"][number]) => {
@@ -147,11 +201,7 @@ export default function PromptFields({
       {CHANGE_ITEMS.map((item, i) => {
         const { on, value } = change.items[i];
         return (
-          <div
-            key={item.label}
-            title={item.note}
-            className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2"
-          >
+          <div key={item.label} title={item.note} className={`${ROW} items-center`}>
             <label className="flex cursor-pointer items-center gap-2 text-sm">
               <input
                 type="checkbox"

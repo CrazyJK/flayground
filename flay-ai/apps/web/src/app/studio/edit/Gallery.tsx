@@ -38,8 +38,8 @@ const STAR = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14
 export const WHEEL_GAP_MS = 200; // 휠로 그림을 넘긴 뒤 다음 넘김까지 기다리는 시간 — 한 번 굴림에 여러 장 넘어가지 않게
 const REPLY_WAIT_MS = 500; // 다시 만들기를 보낸 뒤 연 화면의 답을 기다리는 시간 — 넘으면 연 화면이 없다고 본다
 const VIEW_KEY = "flayai-gallery-view"; // 보기 설정(정렬·보기 방식·그림 크기·묶기)을 기억하는 localStorage 키
-const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
-const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
+export const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
+export const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
 const SIZE_MIN = 120; // 격자 칸의 최소 너비(px) 슬라이더 범위
 const SIZE_MAX = 360;
 const NO_MODEL = "-"; // 모델 필터에서 만든 정보가 없는 결과를 가리키는 값(모델 이름과 겹치지 않는다)
@@ -116,7 +116,7 @@ const originOf = (r: StoredResult): Origin | null =>
  * @param size 칸의 그 방향 길이(px)
  * @returns 자른 거리
  */
-const clampPan = (v: number, z: number, size: number) => {
+export const clampPan = (v: number, z: number, size: number) => {
   const lim = ((z - 1) * size) / 2;
   return Math.max(-lim, Math.min(lim, v));
 };
@@ -137,7 +137,7 @@ type DetailProps = {
 
 /**
  * 자세히 보기 — 목록 위를 덮는 층으로 결과 한 장이 창을 가득 쓴다. 그림 위의 휠은 포인터 자리를 기준으로 확대·축소하고
- * 확대한 뒤에는 끌어서 옮긴다. 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다
+ * 확대한 뒤에는 끌어서 옮긴다. 만들 때 보낸 원본은 왼쪽 아래에 작게, 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다
  * (겹친 것들은 그림 위에서도 읽히게 bg-card). 확대 상태를 여기에 두어, 확대하거나 끄는 동안 밑의 목록은 다시 그리지 않는다.
  * @param props 보는 결과·순번·알림과 버튼이 부를 동작(DetailProps)
  * @returns 창을 덮는 바탕과 그림 칸
@@ -209,6 +209,26 @@ function Detail({
           style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
           className={`max-h-full max-w-full rounded-[18px] object-contain ${zoom.z > 1 ? "cursor-grab" : ""}`}
         />
+        {/* 만들 때 보낸 원본(사진 합성은 둘째 그림까지) — 왼쪽 아래에 작게 떠 있다. 휠과 끌기는 밑의 그림이 받고,
+            서버에 원본이 없으면(만든 정보를 적기 전의 결과 등) 그 그림은 보이지 않는다. 확대한 동안에는 그림을 가리지 않게 숨긴다 */}
+        <div
+          className={`pointer-events-none absolute bottom-3 left-3 items-end gap-2 ${zoom.z > 1 ? "hidden" : "flex"}`}
+        >
+          {[item.source, item.source2].map(
+            (name) =>
+              name && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  key={name}
+                  src={`${API_BASE}/api/photo/edit/sources/${encodeURIComponent(name)}`}
+                  alt="원본"
+                  draggable={false}
+                  onError={(e) => (e.currentTarget.style.display = "none")}
+                  className="max-h-[24vh] max-w-[16vw] rounded-lg border border-border bg-card object-contain"
+                />
+              )
+          )}
+        </div>
         {order && (
           <p className="absolute right-3 top-3 rounded-lg border border-border bg-card px-2 py-1 text-xs tabular-nums text-muted-foreground">
             {order}
@@ -222,9 +242,10 @@ function Detail({
           </p>
         )}
         {infoOpen && (
+          // 그림 칸은 끌 때 글자가 긁히지 않게 select-none 이라, 지시문을 복사할 수 있게 이 칸만 선택을 되살린다
           <div
             onWheel={(e) => e.stopPropagation()}
-            className="absolute bottom-14 right-3 max-h-[60%] w-[min(40rem,calc(100%-1.5rem))] space-y-1 overflow-y-auto rounded-[18px] border border-border bg-card p-4 text-xs text-muted-foreground"
+            className="absolute bottom-14 right-3 max-h-[60%] w-[min(40rem,calc(100%-1.5rem))] select-text space-y-1 overflow-y-auto rounded-[18px] border border-border bg-card p-4 text-xs text-muted-foreground"
           >
             <p className="break-all tabular-nums">
               {/* 필터에서 빠진 결과(보는 중에 favorite 에서 뺀 것)는 순번 없이 보인다 */}
@@ -249,11 +270,13 @@ function Detail({
                   ].join(" · ")}
                 </p>
                 <p className="whitespace-pre-wrap break-words">
-                  <span className="text-foreground">바꿀 것</span> {item.change}
+                  <span className="block text-foreground">바꿀 것</span>
+                  {item.change}
                 </p>
                 {item.keep && (
                   <p className="whitespace-pre-wrap break-words">
-                    <span className="text-foreground">지킬 것</span> {item.keep}
+                    <span className="block text-foreground">지킬 것</span>
+                    {item.keep}
                   </p>
                 )}
               </>
@@ -296,7 +319,7 @@ function Detail({
           <button
             onClick={() => onRemove()}
             aria-label="지우기"
-            title="지우기 — 저장된 파일도 지웁니다"
+            title="지우기 (R) — 저장된 파일도 지웁니다"
             className={`${ROUND_BUTTON} border-border text-destructive`}
           >
             <svg {...ICON}>
@@ -349,14 +372,15 @@ function Detail({
  * 그림을 누르면 그 결과만 목록 위를 덮어 창 가득 크게 보이고(Detail), 오른쪽 아래에 동그란 SVG 아이콘 버튼(다시 만들기(강조색
  * 화살표) · favorite 로 이동(주황색 별 — 옮긴 것은 채운 별) · 지우기(붉은색 휴지통) · 목록으로 · 만든 정보(!) — 이름은
  * 툴팁, 원 테두리는 모두 같은 색)이 늘 떠 있으며, ! 를 누르면 만든 정보(모델·쓴
- * 값·시드·LoRA·지시문)가 그림 위에 겹쳐 보이며(원본 사진은 보이지 않는다),
- * 방향키를 누르면 이전(← ↑)·다음(→ ↓) 결과로 넘어가고, 오른쪽 위에 보이는 목록에서 몇 번째인지(4/20) 나온다. 그림 위의
+ * 값·시드·LoRA·지시문)가 그림 위에 겹쳐 보이며, 만들 때 보낸 원본 사진(사진 합성은 둘째 그림까지)은 왼쪽 아래에 작게 떠 있다.
+ * 방향키나 A · D 를 누르면 이전(← ↑ A)·다음(→ ↓ D) 결과로 넘어가고, 오른쪽 위에 보이는 목록에서 몇 번째인지(4/20) 나온다. 그림 위의
  * 휠은 포인터 자리를 기준으로 확대·축소(1~8배)하고, 확대한 뒤에는 끌어서 옮긴다 — 다른 결과로 넘기면 처음 크기로 돌아간다.
  * "favorite 로 이동"은 파일을 서버의 favorite 폴더로 옮기고(목록과 자세히 보기의 별이 주황색 — warning 토큰 — 으로 채워져 보인다) 다시 누르면 저장 폴더로 되돌린다.
  * 이전·다음과 지운 뒤 넘어가는 결과는 정렬·필터를 거친 보이는 순서를 따른다.
  * "이 설정으로 다시 만들기"는 그 결과를 갤러리를 (마지막으로) 연 화면에 보내고(window.opener), 그 화면이 지시 편집
  * 화면에(사진 합성으로 만든 결과는 사진 합성 화면에) 채운다. 답이 없으면 연 화면이 없다고 알린다.
- * "지우기"는 저장된 파일을 지운다.
+ * "지우기"(버튼이나 R)는 지울지 묻는 창을 띄우고, 그 창의 지우기 버튼이나 R 을 한 번 더 누르면 저장된 파일을 지운다
+ * (Esc · 취소 · 창 바깥을 누르면 그만둔다).
  * 만든 정보가 없는 결과(정보를 적기 전에 만든 파일)는 그림만 보고 지울 수 있다.
  * Esc 는 자세히 보기에서 목록으로, 목록에서는 선택 해제, 선택이 없으면 펼친 묶음 닫기(창은 닫지 않는다).
  */
@@ -364,6 +388,7 @@ export default function Gallery() {
   const [items, setItems] = useState<StoredResult[] | null>(null);
   const [saveDir, setSaveDir] = useState(""); // 서버의 저장 폴더(안내용)
   const [openFile, setOpenFile] = useState<string | null>(null); // 자세히 보는 결과의 파일 이름
+  const [removing, setRemoving] = useState<string | null>(null); // 지울지 묻는 중인 결과의 파일 이름
   const [onlyFavorite, setOnlyFavorite] = useState(false); // favorite 폴더의 결과만 보는지
   const [query, setQuery] = useState(""); // 파일 이름 검색어
   const [modelFilter, setModelFilter] = useState(""); // 빈 값 = 전체, NO_MODEL = 정보 없음, 그 밖 = 모델 이름
@@ -435,6 +460,7 @@ export default function Gallery() {
   const openFirst = openMembers[0] as StoredResult | undefined; // 펼친 묶음의 대표
   const models = [...new Set((items ?? []).map((r) => r.model ?? NO_MODEL))].sort(); // 모델 필터의 항목
   const open = items?.find((r) => r.file === openFile) ?? null;
+  const asked = items?.find((r) => r.file === removing) ?? null; // 지울지 묻는 결과(다른 창이 먼저 지웠으면 없다)
   // 고를 수 있는 결과 — 접힌 묶음 목록에서는 묶음 칸의 체크박스가 그 묶음의 그림 전체를 고르므로 조건에 맞는 것 전부
   const selectable = collapsed ? matched : shown;
   const picked = selectable.filter((r) => selected.has(r.file)); // 선택한 결과(보이는 순서)
@@ -595,6 +621,18 @@ export default function Gallery() {
         t instanceof HTMLTextAreaElement ||
         t instanceof HTMLSelectElement ||
         (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "range");
+      // 글자 키는 한글 입력 상태와 상관없이 자리(code)로 알아보고, Ctrl+R 같은 조합은 브라우저에 맡긴다
+      const letter =
+        typing || e.ctrlKey || e.metaKey || e.altKey
+          ? ""
+          : e.code.replace(/^Key/, "").toLowerCase();
+      if (asked) {
+        // 지울지 묻는 창 — R 을 한 번 더 누르면 지우고 Esc 는 그만둔다(Enter 는 초점이 있는 지우기 버튼이 받는다).
+        // 그 밖의 키는 밑의 자세히 보기에 닿지 않는다. 누르고 있어 반복되는 R 은 세지 않는다
+        if (e.key === "Escape") setRemoving(null);
+        else if (letter === "r" && !e.repeat) void remove(asked);
+        return;
+      }
       if (e.key === "Escape") {
         if (typing && t instanceof HTMLInputElement && t.value) return; // 검색 칸의 글은 브라우저가 지운다
         if (openFile) closeDetail();
@@ -606,12 +644,14 @@ export default function Gallery() {
       } else if (!openFile && !typing && e.key === "Delete" && picked.length > 0) {
         e.preventDefault();
         void removeMany();
-      } else if (openFile && (e.key === "ArrowLeft" || e.key === "ArrowUp")) {
+      } else if (openFile && (e.key === "ArrowLeft" || e.key === "ArrowUp" || letter === "a")) {
         e.preventDefault();
         step(-1);
-      } else if (openFile && (e.key === "ArrowRight" || e.key === "ArrowDown")) {
+      } else if (openFile && (e.key === "ArrowRight" || e.key === "ArrowDown" || letter === "d")) {
         e.preventDefault();
         step(1);
+      } else if (open && letter === "r" && !e.repeat) {
+        setRemoving(open.file);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -619,12 +659,13 @@ export default function Gallery() {
   });
 
   /**
-   * 결과 하나를 지운다 — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다). 자세히 보던 결과면 목록으로 돌아가지 않고
-   * 보이는 목록의 이전 결과(처음이었으면 다음 결과, 남은 것이 없으면 목록)를 보여 준다.
+   * 결과 하나를 지운다(지울지 묻는 창에서 지우기로 답했을 때) — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다).
+   * 자세히 보던 결과면 목록으로 돌아가지 않고 보이는 목록의 이전 결과(처음이었으면 다음 결과, 남은 것이 없으면 목록)를
+   * 보여 준다.
    * @param r 지울 결과
    */
   async function remove(r: StoredResult) {
-    if (!window.confirm(`${r.file} 을(를) 지울까요? 저장된 파일도 지웁니다.`)) return;
+    setRemoving(null);
     const at = shown.findIndex((x) => x.file === r.file);
     const next = shown[at - 1] ?? shown[at + 1];
     try {
@@ -960,9 +1001,43 @@ export default function Gallery() {
           onInfo={() => setInfoOpen(!infoOpen)}
           onRedo={() => redo(open)}
           onFavorite={() => void toggleFavorite(open)}
-          onRemove={() => void remove(open)}
+          onRemove={() => setRemoving(open.file)}
           onClose={closeDetail}
         />
+      )}
+
+      {/* 지울지 묻는 창 — 자세히 보기 위에 뜬다. 지우기 버튼에 초점을 두어 Enter 로도 지우고, 바깥을 누르면 그만둔다 */}
+      {asked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="지우기 확인"
+          onClick={() => setRemoving(null)}
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm space-y-4 rounded-[18px] border border-border bg-card p-5"
+          >
+            <h2 className="text-base font-semibold tracking-tight">이 결과를 지울까요?</h2>
+            <p className="break-all text-sm text-muted-foreground">
+              {asked.file} — 저장된 파일도 지웁니다. 되돌릴 수 없습니다.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <span className="mr-auto text-xs text-muted-foreground">R 지우기 · Esc 취소</span>
+              <button onClick={() => setRemoving(null)} className={SMALL_BUTTON}>
+                취소
+              </button>
+              <button
+                autoFocus
+                onClick={() => void remove(asked)}
+                className="cursor-pointer rounded-full bg-destructive px-[22px] py-[11px] text-sm text-white transition-transform active:scale-95"
+              >
+                지우기
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* 목록 — 보이는 것만 그림을 불러온다. Shift 클릭이 글자를 긁지 않게 select-none */}

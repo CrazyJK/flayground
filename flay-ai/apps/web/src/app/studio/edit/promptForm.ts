@@ -247,6 +247,28 @@ export function matchChange(current: ChangeForm, used: ChangeForm): ChangeForm {
   return { items, extra };
 }
 
+/** 이전에 쓴 지시문에서 칸마다 고를 수 있는 내용 — items 는 CHANGE_ITEMS 순서(to 다음에 온 내용), extra 는 자유 문장 */
+export type UsedValues = { items: string[][]; extra: string[] };
+
+/**
+ * 이전에 쓴 지시문들을 칸별로 나눠, 칸마다 고를 수 있는 내용을 모은다 — 같은 내용은 한 번만, 받은 순서대로.
+ * @param changes 결과를 만들 때 쓴 지시문(바꿀 것)들 — 최근 것부터
+ * @param skip 목록에 넣지 않을 자유 문장(화면이 스스로 붙이는 문장)
+ */
+export function usedValues(changes: string[], skip: string[] = []): UsedValues {
+  const items: string[][] = CHANGE_ITEMS.map(() => []);
+  const extra: string[] = [];
+  const add = (list: string[], value: string) => {
+    if (bare(value) && !list.some((x) => bare(x) === bare(value))) list.push(value);
+  };
+  for (const text of changes) {
+    const form = parseChange(text);
+    form.items.forEach((item, i) => item.on && add(items[i], item.value));
+    for (const x of form.extra) if (x.on && !skip.includes(x.value)) add(extra, x.value);
+  }
+  return { items, extra };
+}
+
 /**
  * 입력한 그대로(끈 항목과 끈 자유 문장까지) 브라우저에 둘 글로 만든다.
  * @param form 바꿀 것 또는 지킬 것

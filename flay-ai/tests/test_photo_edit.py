@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ from packages.photo.edit import (
     source_path,
     stop_engine,
     tunables,
+    used_changes,
 )
 from packages.photo.edit_translate import to_instruction
 
@@ -273,6 +275,28 @@ def test_request_loras_are_validated(tmp_path, monkeypatch) -> None:
     assert check_loras([one]) == [one]
 
 
+def test_keep_alone_is_a_prompt(tmp_path, monkeypatch) -> None:
+    """바꿀 것이 비어도 지킬 것이 있으면 그 문장만 모델에 넘기고, 둘 다 비면 거절한다."""
+    monkeypatch.setattr("packages.photo.edit.loras_file", lambda: tmp_path / "loras.json")
+    got: list = []
+
+    class Reached(Exception):
+        """build_graph 까지 왔다는 표시."""
+
+    def fake_build_graph(model, *args, **kwargs):  # noqa: ARG001
+        got.extend(args)
+        raise Reached
+
+    monkeypatch.setattr("packages.photo.edit.build_graph", fake_build_graph)
+    buf = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(buf, "PNG")
+    with pytest.raises(Reached):
+        asyncio.run(anext(edit(buf.getvalue(), " ", "klein9", 1, keep="Keep her face")))
+    assert "Keep her face." in got
+    with pytest.raises(EditError):
+        asyncio.run(anext(edit(buf.getvalue(), " ", "klein9", 1, keep=" ")))
+
+
 def test_lora_catalog_joins_files_with_configured_notes(monkeypatch) -> None:
     """폴더에 있는 파일마다 설정의 설명이 붙는다 — 설정 키는 / 로 적고, 설명이 없으면 기본값이다."""
     notes = {
@@ -491,6 +515,50 @@ def test_sources_are_stored_once_and_results_list_their_info(save_folder) -> Non
     with pytest.raises(EditError):
         source_path(source)
     assert [r["file"] for r in list_results()] == ["plain.png"]
+
+
+def test_list_results_in_pages(save_folder) -> None:
+    """limit·after 로 최근 것부터 나눠 받고, origin 으로 만든 화면을 가린다. 없는 after 는 빈 목록이다."""
+    infos = [
+        {"model": "qwen"},
+        {"model": "qwen", "merge": {"mode": "text"}},
+        {"model": "klein9"},
+        {"model": "qwen", "source2": "p.png"},
+        {"model": "qwen"},
+    ]
+    names = []
+    for i, info in enumerate(infos):  # 뒤에 만든 것이 더 최근이게 만든 때를 벌려 둔다
+        names.append(save_result(b"x", f"{i}.png", i, info))
+        os.utime(save_folder / names[-1], (1000 + i, 1000 + i))
+    (save_folder / "plain.png").write_bytes(b"x")  # 만든 정보가 없는 가장 오래된 결과
+    os.utime(save_folder / "plain.png", (1, 1))
+
+    def files(**kwargs) -> list[str]:
+        return [r["file"] for r in list_results(**kwargs)]
+
+    newest_first = [*reversed(names), "plain.png"]
+    assert files() == newest_first
+    assert files(limit=2) == newest_first[:2]
+    assert files(limit=2, after=newest_first[1]) == newest_first[2:4]
+    assert files(after="none.png") == []
+    assert files(origin="edit") == [names[4], names[2], names[0]]
+    assert files(origin="merge") == [names[3], names[1]]
+    assert files(limit=1, after=names[4], origin="edit") == [names[2]]
+
+
+def test_used_changes_are_recent_first_and_distinct(save_folder) -> None:
+    """지시 편집 결과의 바꿀 것만 최근 것부터 한 번씩 — 사진 합성 결과와 바꿀 것이 빈 결과는 빠진다."""
+    infos = [
+        {"model": "qwen", "change": "a"},
+        {"model": "qwen", "change": "b"},
+        {"model": "qwen", "change": "m", "merge": {"mode": "text"}},
+        {"model": "qwen", "change": ""},
+        {"model": "qwen", "change": "a"},
+    ]
+    for i, info in enumerate(infos):  # 뒤에 만든 것이 더 최근이게 만든 때를 벌려 둔다
+        name = save_result(b"x", f"{i}.png", i, info)
+        os.utime(save_folder / name, (1000 + i, 1000 + i))
+    assert used_changes() == ["a", "b"]
 
 
 def test_set_favorite_moves_result_with_its_info_and_back(save_folder) -> None:

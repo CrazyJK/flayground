@@ -21,7 +21,8 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
                  | {type: error, message}
   GET  /edit/results  -> {results: [{file, created, favorite, model?, label?, change?, keep?, seed?, options?, lora?,
                  loras?, source?, source_name?, source2?, source2_name?, merge?, width?, height?, seconds?}]}
-                 — 저장한 결과 전부(최근 것부터)
+                 — 저장한 결과 전부(최근 것부터). ?limit=N 을 주면 N 개만 주고 more(더 오래된 것이 남았는지)를
+                 덧붙인다 — &after=파일이름 은 그 결과 다음부터, &origin=edit|merge 는 그 화면에서 만든 것만
   GET  /edit/similar  -> {groups: [[file, ...], ...]} — 거의 같은 그림끼리 묶은 결과(두 장 이상인 묶음만)
   GET  /edit/results/{name}  -> 결과 PNG 파일
   GET  /edit/sources/{name}  -> 결과를 만들 때 쓴 원본 사진 파일
@@ -43,9 +44,9 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -73,6 +74,7 @@ from packages.photo.edit import (
     similar_groups,
     source_path,
     stop_engine,
+    used_changes,
 )
 from packages.photo.edit import (
     running as edit_running,
@@ -239,9 +241,33 @@ def put_edit_loras(request: Request, model: str, body: Loras) -> dict[str, Any]:
 
 
 @router.get("/edit/results")
-def edit_results() -> dict[str, Any]:
-    """저장 폴더의 편집 결과 전부(최근 것부터) — 결과마다 파일 이름·만든 때·favorite 여부와, 있으면 만든 정보."""
-    return {"results": list_results()}
+def edit_results(
+    limit: int | None = Query(None, ge=1, le=200),
+    after: str = "",
+    origin: Literal["edit", "merge"] | None = None,
+) -> dict[str, Any]:
+    """저장 폴더의 편집 결과(최근 것부터) — 결과마다 파일 이름·만든 때·favorite 여부와, 있으면 만든 정보.
+
+    limit 을 주지 않으면 전부(갤러리), 주면 그만큼만 준다(지시 편집의 만든 결과 목록 — 스크롤하는 대로 이어 받는다).
+
+    Args:
+        limit: 한 번에 받을 수(1~200).
+        after: 이 파일 이름의 결과 다음(더 오래된 것)부터. 없는 이름이면 빈 목록.
+        origin: edit 면 지시 편집으로 만든 결과만, merge 면 사진 합성으로 만든 결과만.
+
+    Returns:
+        {results, more} — more 는 이 뒤에 더 오래된 결과가 남았는지(limit 을 주지 않으면 늘 false).
+    """
+    if limit is None:
+        return {"results": list_results(after=after, origin=origin or ""), "more": False}
+    rows = list_results(limit + 1, after, origin or "")
+    return {"results": rows[:limit], "more": len(rows) > limit}
+
+
+@router.get("/edit/used")
+def edit_used() -> dict[str, list[str]]:
+    """지시 편집으로 만든 결과들의 지시문(바꿀 것) — 최근 것부터 겹치지 않게. 지시문 칸의 고르는 목록에 쓴다."""
+    return {"changes": used_changes()}
 
 
 @router.get("/edit/similar")
@@ -439,7 +465,7 @@ async def edit_photo(
     file: UploadFile = File(...),
     # 함께 참고할 둘째 사진(사진 합성의 인물 사진) — 두 장을 받는 모델(GET /edit/models 의 multi)만
     file2: UploadFile | None = File(None),
-    prompt: str = Form(...),  # 지시문 중 바꿀 것
+    prompt: str = Form(""),  # 지시문 중 바꿀 것 — 지킬 것이 있으면 비워도 된다
     keep: str = Form(""),  # 지시문 중 지킬 것 — 바꿀 것 뒤에 붙여 모델에 넘긴다
     model: str = Form(...),  # 모델 이름(photo.edit.models 의 키)
     seed: int | None = Form(None),  # 잡음 시드 — 비우면 무작위. 같은 시드면 같은 결과

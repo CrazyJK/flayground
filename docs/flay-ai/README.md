@@ -79,7 +79,7 @@
   켜 두면 그 안만 잘라 `file` 로 보내고(경계를 사진 밖까지 늘렸으면 그 자리는 흰색으로 두고 여백으로 장면을 이어 그리라는
   문장을 `prompt` 끝에 붙인다), 끄면 사진 전체를 보낸다. `GET /api/photo/edit/models` → `{models: [{name, label, note, ready, multi, params}], save_dir}`(`save_dir` = 결과를 자동 저장하는 폴더, `ready` =
   그 모델의 파일이 모두 있음, `params` = 요청마다 바꿀 수 있는 값 `[{name, value(기본값), min, max, step}]` — 모델 계열마다
-  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(선택 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
+  다르다: `steps` 는 전부, `cfg` 는 longcat, `guidance` 는 longcat, `megapixels` 는 flux2·longcat). `POST /api/photo/edit` — multipart `file` + 지시문 중 바꿀 것 `prompt` + 지킬 것 `keep`(둘 중 한쪽은 비워도 된다 — 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 문장 부호 없이 끝나는 줄에는 마침표를 붙인다, 합쳐 1~2000자) + 모델 이름 `model` +
   `seed`(선택 — 비우면 무작위, 같은 시드면 같은 결과) + 그 모델의 `params` 에 있는 값(선택 — 비우면 설정값, 없는 값이나
   범위 밖이면 `error`) → SSE: `stage`(단계 이름 `label`) · `progress`(그리는 단계
   `value`/`max`) · `preview`(그리는 단계마다 지금까지 예측한 모습 — 작은 JPEG data URL `image`) · `done`(`image` PNG data URL, 저장한 파일 이름 `file`, `width`·`height`, `seed`, 전체 시간 `seconds`, 단계별 시간 `stages`) ·
@@ -112,7 +112,8 @@
   함께 적는다(받은 상태에 같은 이름의 키가 있으면 서버 값이 이기고, 사진이 없는 키는 뺀다). 사진이 그림이 아니면 편집을 시작하지 않고 `error` 다.
   갤러리에서 합성 결과를 합성 화면으로 되살리는 데 쓴다.
   `GET /api/photo/edit/results` → `{results: [{file, created, favorite, bytes, …만든 정보}]}` 는 저장 폴더와 `favorite/` 의 결과 전부(최근 것부터 — 정보 파일이
-  없는 PNG 는 `file`·`created`·`favorite`·`bytes` 와 그림에서 읽은 `width`·`height` 만), `GET /api/photo/edit/similar` → `{groups: [[file, …], …]}` 는 지각 해시(dHash 256비트, AI 모델 없음)의 해밍 거리가 51(20%) 이하인 결과끼리 묶은 두 장 이상의 묶음만 준다(해시는 `save_dir` 의 `hashes.json` 에 캐시), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
+  없는 PNG 는 `file`·`created`·`favorite`·`bytes` 와 그림에서 읽은 `width`·`height` 만. `?limit=N` 을 주면 N 개만 주고 더 오래된 것이 남았는지 `more` 를 덧붙이며, `after=파일 이름` 은 그
+  결과 다음부터, `origin=edit|merge` 는 그 화면에서 만든 것만 — 지시 편집의 만든 결과 목록이 10개씩 이어 받는다), `GET /api/photo/edit/used` → `{changes: [지시문, …]}` 는 지시 편집으로 만든 결과들의 지시문(바꿀 것)을 최근 것부터 겹치지 않게 준다(지시문 칸의 고르는 목록), `GET /api/photo/edit/similar` → `{groups: [[file, …], …]}` 는 지각 해시(dHash 256비트, AI 모델 없음)의 해밍 거리가 51(20%) 이하인 결과끼리 묶은 두 장 이상의 묶음만 준다(해시는 `save_dir` 의 `hashes.json` 에 캐시), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
   원본 사진을 준다. `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
   `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 저장 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본(`source`·`source2`·`merge` 의 `bg`·`target`·`cut`)을
   쓰는 다른 결과가 없으면 원본도 지운다(없으면 404). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·

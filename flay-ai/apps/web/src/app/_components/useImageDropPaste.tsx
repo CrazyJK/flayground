@@ -5,7 +5,8 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 // 화면 전체 이미지 드래그&드롭 + 클립보드(캡처) 붙여넣기를 받아 onImage 로 전달하는 훅.
 // 반환한 dropProps 를 페이지 루트 요소에 펼치고, dragOver 일 때 <DropOverlay reject={dragReject} /> 를 띄운다.
 // dragReject 는 끌고 있는 파일에 이미지가 하나도 없다는 뜻 — 놓아도 받지 않는다.
-export function useImageDropPaste(onImage: (file: File) => void) {
+// onImage 의 첫 인자는 첫 이미지, 둘째 인자는 한 번에 놓거나 붙여 넣은 이미지 전부(첫 이미지 포함)다.
+export function useImageDropPaste(onImage: (file: File, files: File[]) => void) {
   const [dragOver, setDragOver] = useState(false);
   const [dragReject, setDragReject] = useState(false);
   const dragDepth = useRef(0); // 자식 위를 지날 때 dragleave 오작동 방지(깊이 카운트)
@@ -45,21 +46,21 @@ export function useImageDropPaste(onImage: (file: File) => void) {
       e.preventDefault();
       dragDepth.current = 0;
       setDragOver(false);
-      const img = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith("image/"));
-      if (img) cbRef.current(img);
+      const imgs = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
+      if (imgs.length > 0) cbRef.current(imgs[0], imgs);
     },
   };
 
   // 문서 전역 paste — 클립보드에 이미지가 있을 때만 가로챈다(텍스트 붙여넣기는 그대로)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const item = Array.from(e.clipboardData?.items ?? []).find(
-        (it) => it.kind === "file" && it.type.startsWith("image/")
-      );
-      const f = item?.getAsFile();
-      if (f) {
+      const files = Array.from(e.clipboardData?.items ?? [])
+        .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => f !== null);
+      if (files.length > 0) {
         e.preventDefault();
-        cbRef.current(f);
+        cbRef.current(files[0], files);
       }
     };
     document.addEventListener("paste", onPaste);

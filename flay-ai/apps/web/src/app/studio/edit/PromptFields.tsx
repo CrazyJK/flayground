@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import {
   BACKGROUND,
@@ -11,12 +11,13 @@ import {
   KEEP_ITEMS,
   type KeepForm,
   LIGHTING,
+  type UsedValues,
   WIDE,
 } from "./promptForm";
 
-// 글을 적는 칸 — 길게 적어도 줄을 바꾸지 않고 한 줄로 보인다(넘치는 글은 커서를 옮겨 본다)
+// 글을 적는 칸 — 한 줄 입력 칸이라 길게 적어도 한 줄로 보이고(넘치는 글은 커서를 옮겨 본다), 고를 목록(datalist)을 붙일 수 있다
 const TEXT_BOX =
-  "w-full resize-none overflow-hidden whitespace-pre rounded-full border border-border bg-card px-4 py-1.5 text-sm outline-none focus:border-primary";
+  "w-full rounded-full border border-border bg-card px-4 py-1.5 text-sm outline-none focus:border-primary";
 
 const SMALL_BUTTON =
   "rounded-lg border border-border px-2 py-1 text-xs cursor-pointer active:scale-95 transition-transform";
@@ -38,6 +39,7 @@ let lastRemover: object | null = null;
  * @param maxLength 칸마다 적을 수 있는 길이
  * @param onKeyDown 키를 눌렀을 때(단축키용)
  * @param disabled 고칠 수 없게 막을지(도는 중)
+ * @param suggestions 칸에서 고를 수 있는 문장들(이전에 쓴 것) — 주면 칸마다 고르는 목록이 붙는다
  */
 export function ExtraFields({
   extras,
@@ -46,14 +48,17 @@ export function ExtraFields({
   maxLength,
   onKeyDown,
   disabled,
+  suggestions,
 }: {
   extras: Extra[];
   onChange: (extras: Extra[]) => void;
   label: string;
   maxLength: number;
-  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   disabled?: boolean;
+  suggestions?: string[];
 }) {
+  const listId = useId(); // 고르는 목록의 id — 칸들이 함께 쓴다
   const self = useRef({}); // 이 칸들을 가리키는 표시(lastRemover 와 견준다)
   const removed = useRef<{ index: number; extra: Extra } | null>(null); // 마지막으로 지운 칸과 그 자리
 
@@ -88,6 +93,13 @@ export function ExtraFields({
 
   return (
     <>
+      {suggestions && (
+        <datalist id={listId}>
+          {suggestions.map((text) => (
+            <option key={text} value={text} />
+          ))}
+        </datalist>
+      )}
       {extras.map((extra, i) => (
         <div key={i} className={`${ROW} items-start`}>
           <div className="flex items-center gap-2 pt-1.5 text-sm">
@@ -111,13 +123,12 @@ export function ExtraFields({
             />
           </div>
           <div className="flex items-start gap-2">
-            <textarea
+            <input
               value={extra.value}
-              onChange={(e) =>
-                setExtra(i, { ...extra, on: true, value: e.target.value.replace(/\s*\n\s*/g, " ") })
-              }
+              onChange={(e) => setExtra(i, { ...extra, on: true, value: e.target.value })}
               onKeyDown={onKeyDown}
-              rows={1}
+              list={suggestions && listId}
+              autoComplete="off"
               maxLength={maxLength}
               disabled={disabled}
               placeholder={`${label}을 한 문장으로 적습니다.`}
@@ -159,6 +170,7 @@ export function ExtraFields({
  * @param maxLength 칸마다 적을 수 있는 길이
  * @param onKeyDown 글을 적는 칸에서 키를 눌렀을 때(단축키용)
  * @param action "바꿀 것" 제목 오른쪽에 놓을 버튼
+ * @param used 이전에 쓴 지시문에서 모은 내용 — 주면 바꿀 것의 칸마다 고르는 목록이 붙는다
  */
 export default function PromptFields({
   change,
@@ -168,15 +180,18 @@ export default function PromptFields({
   maxLength,
   onKeyDown,
   action,
+  used,
 }: {
   change: ChangeForm;
   keep: KeepForm;
   onChange: (form: ChangeForm) => void;
   onKeep: (form: KeepForm) => void;
   maxLength: number;
-  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   action?: React.ReactNode;
+  used?: UsedValues;
 }) {
+  const listId = useId(); // 항목마다 고르는 목록의 id 앞머리
   /** 지킬 것의 항목 하나를 켜거나 끈다 — 구도 항목과 넓힐 때 항목은 하나를 켜면 다른 하나를 끈다. */
   const setKeepOn = (index: number, on: boolean) => {
     const other = index === FRAMING ? WIDE : index === WIDE ? FRAMING : -1;
@@ -211,19 +226,25 @@ export default function PromptFields({
               />
               {item.label}
             </label>
-            {/* 한 문장이 되는 칸이라 줄바꿈은 빈칸으로 바꾼다. 꺼진 항목에 적기 시작하면 켜진다 */}
-            <textarea
+            {/* 꺼진 항목에 적기 시작하면 켜진다. 이전에 쓴 내용이 있으면 고르는 목록이 붙는다 */}
+            <input
               value={value}
-              onChange={(e) =>
-                setItem(i, { on: true, value: e.target.value.replace(/\s*\n\s*/g, " ") })
-              }
+              onChange={(e) => setItem(i, { on: true, value: e.target.value })}
               onKeyDown={onKeyDown}
-              rows={1}
+              list={used && `${listId}-${i}`}
+              autoComplete="off"
               maxLength={maxLength}
               placeholder="to 다음에 올 내용"
               aria-label={`${item.label} — 바꿀 내용`}
               className={`${TEXT_BOX} ${on ? "" : "opacity-40"}`}
             />
+            {used && (
+              <datalist id={`${listId}-${i}`}>
+                {used.items[i].map((text) => (
+                  <option key={text} value={text} />
+                ))}
+              </datalist>
+            )}
           </div>
         );
       })}
@@ -233,6 +254,7 @@ export default function PromptFields({
         label="그 밖에 바꿀 것"
         maxLength={maxLength}
         onKeyDown={onKeyDown}
+        suggestions={used?.extra}
       />
 
       <h2 className="pt-1 text-sm font-semibold tracking-tight">지킬 것</h2>

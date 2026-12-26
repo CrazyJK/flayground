@@ -1,6 +1,15 @@
 "use client";
 
-import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type GalleryMessage,
   GALLERY_CHANNEL,
@@ -36,10 +45,11 @@ const FIELD =
   "h-9 rounded-full border border-border bg-card px-3 text-sm outline-none focus:border-primary";
 const STAR = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"; // 별 아이콘의 경로(24 viewBox)
 export const WHEEL_GAP_MS = 200; // 휠로 그림을 넘긴 뒤 다음 넘김까지 기다리는 시간 — 한 번 굴림에 여러 장 넘어가지 않게
+const SOURCE_WAIT_MS = 250; // 자세히 보는 결과에 이만큼 머물러야 원본(그 결과와 앞뒤 결과의 것)을 받기 시작한다 — 빠르게 넘길 때는 받지 않는다
 const REPLY_WAIT_MS = 500; // 다시 만들기를 보낸 뒤 연 화면의 답을 기다리는 시간 — 넘으면 연 화면이 없다고 본다
 const VIEW_KEY = "flayai-gallery-view"; // 보기 설정(정렬·보기 방식·그림 크기·묶기)을 기억하는 localStorage 키
-export const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
-export const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
+const ZOOM_MAX = 8; // 자세히 보기에서 그림을 확대하는 한도(배)
+const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
 const SIZE_MIN = 120; // 격자 칸의 최소 너비(px) 슬라이더 범위
 const SIZE_MAX = 360;
 const NO_MODEL = "-"; // 모델 필터에서 만든 정보가 없는 결과를 가리키는 값(모델 이름과 겹치지 않는다)
@@ -98,8 +108,93 @@ export type StoredResult = {
  * @param file 결과 파일 이름
  * @returns 서버가 그 파일을 주는 주소
  */
-const resultUrl = (file: string) =>
+export const resultUrl = (file: string) =>
   `${API_BASE}/api/photo/edit/results/${encodeURIComponent(file)}`;
+
+/**
+ * 결과를 만들 때 보낸 원본 사진의 주소.
+ * @param name 서버가 보관한 원본의 파일 이름
+ * @returns 원본 사진의 주소
+ */
+const sourceUrl = (name: string) =>
+  `${API_BASE}/api/photo/edit/sources/${encodeURIComponent(name)}`;
+
+/**
+ * 받고 있거나 받아 둔 원본(파일 이름 → 받기를 멈추는 손잡이와 받은 그림의 object URL). 원본은 20MB 안팎까지 있어 그림
+ * 태그에 맡기지 않고 fetch 로 따로 받는다 — 다른 결과로 넘어가면 받기를 멈출 수 있고, 브라우저의 디스크 캐시에 쌓이지
+ * 않으며, 들고 있는 것을 자세히 보는 결과와 그 앞뒤 결과의 것으로 묶어 둔다(keepSources).
+ */
+const heldSources = new Map<string, { ctrl: AbortController; url: Promise<string> }>();
+
+/**
+ * 원본을 받는다 — 이미 받고 있거나 받아 둔 것이면 그것을 준다.
+ * @param name 서버가 보관한 원본의 파일 이름
+ * @returns 받은 그림의 object URL(받지 못했거나 받기를 멈추면 거절된다)
+ */
+function holdSource(name: string): Promise<string> {
+  let held = heldSources.get(name);
+  if (!held) {
+    const ctrl = new AbortController();
+    const url = fetch(sourceUrl(name), { signal: ctrl.signal, cache: "no-store" }).then(
+      async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return URL.createObjectURL(await res.blob());
+      }
+    );
+    url.catch(() => {}); // 기다리는 곳이 없어도(미리 받기) 거절이 오류로 남지 않게
+    held = { ctrl, url };
+    heldSources.set(name, held);
+  }
+  return held.url;
+}
+
+/**
+ * 남길 원본만 두고 나머지는 놓는다 — 받는 중이면 받기를 멈추고, 받아 둔 그림은 메모리에서 푼다.
+ * @param names 남길 원본의 파일 이름
+ */
+function keepSources(names: Set<string>) {
+  for (const [name, held] of heldSources)
+    if (!names.has(name)) {
+      heldSources.delete(name);
+      held.ctrl.abort();
+      void held.url.then(URL.revokeObjectURL, () => {});
+    }
+}
+
+/**
+ * 자세히 보기의 작은 원본 그림 — 원본을 결과 그림과 따로 받아(holdSource) 다 받으면 보인다. 이미 들고 있는 원본은
+ * 바로 쓰고, 아니면 이 결과에 잠깐(SOURCE_WAIT_MS) 머문 뒤에 받기 시작한다. 받는 중이거나 받지 못한 원본(서버에 없다
+ * 등)은 아무것도 그리지 않는다. 받기를 멈추는 것은 갤러리가 맡는다(다른 결과로 넘어갈 때).
+ * @param props name 은 서버가 보관한 원본의 파일 이름
+ * @returns 받은 원본 그림(없으면 null)
+ */
+function SourceThumb({ name }: { name: string }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let alive = true;
+    const start = () =>
+      holdSource(name).then(
+        (u) => alive && setUrl(u),
+        () => {}
+      );
+    const timer = heldSources.has(name) ? void start() : window.setTimeout(start, SOURCE_WAIT_MS);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [name]);
+  if (!url) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt="원본"
+      draggable={false}
+      decoding="async"
+      className="max-h-[24vh] max-w-[16vw] rounded-lg border border-border bg-card object-contain"
+    />
+  );
+}
 
 /**
  * 결과를 만든 화면.
@@ -116,7 +211,7 @@ const originOf = (r: StoredResult): Origin | null =>
  * @param size 칸의 그 방향 길이(px)
  * @returns 자른 거리
  */
-export const clampPan = (v: number, z: number, size: number) => {
+const clampPan = (v: number, z: number, size: number) => {
   const lim = ((z - 1) * size) / 2;
   return Math.max(-lim, Math.min(lim, v));
 };
@@ -133,11 +228,12 @@ type DetailProps = {
   onFavorite: () => void;
   onRemove: () => void;
   onClose: () => void;
+  onStep: (delta: number) => void; // 이전(-1)·다음(1) 결과로
 };
 
 /**
  * 자세히 보기 — 목록 위를 덮는 층으로 결과 한 장이 창을 가득 쓴다. 그림 위의 휠은 포인터 자리를 기준으로 확대·축소하고
- * 확대한 뒤에는 끌어서 옮긴다. 만들 때 보낸 원본은 왼쪽 아래에 작게, 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다
+ * 확대한 뒤에는 끌어서 옮긴다. 그림 밖(칸의 빈 자리·버튼)의 휠은 이전(위)·다음(아래) 결과로 넘긴다. 만들 때 보낸 원본은 왼쪽 아래에 작게, 아이콘 버튼은 오른쪽 아래에 늘 떠 있고, 만든 정보는 그중 ! 를 누르면 그림 위에 겹쳐 보인다
  * (겹친 것들은 그림 위에서도 읽히게 bg-card). 확대 상태를 여기에 두어, 확대하거나 끄는 동안 밑의 목록은 다시 그리지 않는다.
  * @param props 보는 결과·순번·알림과 버튼이 부를 동작(DetailProps)
  * @returns 창을 덮는 바탕과 그림 칸
@@ -153,11 +249,12 @@ function Detail({
   onFavorite,
   onRemove,
   onClose,
+  onStep,
 }: DetailProps) {
-  // 확대 — z 는 배율, x·y 는 옮긴 거리(px). 어느 결과에 한 확대인지 함께 두어 다른 결과로 넘기면 풀린다
-  const [zoomed, setZoomed] = useState({ file: "", z: 1, x: 0, y: 0 });
+  // 확대 — z 는 배율, x·y 는 옮긴 거리(px). 다른 결과로 넘겨도 그대로 두어 같은 배율·같은 자리로 이어 본다
+  const [zoom, setZoom] = useState({ z: 1, x: 0, y: 0 });
   const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null); // 확대한 그림을 끄는 중
-  const zoom = zoomed.file === item.file ? zoomed : { z: 1, x: 0, y: 0 };
+  const wheeledAt = useRef(0); // 휠로 마지막으로 결과를 넘긴 때
   // 아이콘 버튼 이름 — 툴팁과 aria-label 이 함께 쓴다
   const redoText =
     item.merge || item.source2 ? "사진 합성에서 다시 만들기" : "이 설정으로 다시 만들기";
@@ -168,13 +265,19 @@ function Detail({
       <div className="absolute inset-0 z-20 bg-background" />
       <div
         onWheel={(e) => {
+          // 그림 밖에서는 결과를 넘긴다(위 = 이전, 아래 = 다음) — 한 번 굴림에 여러 장 넘어가지 않게 사이를 둔다
+          if (!(e.target instanceof HTMLImageElement)) {
+            if (e.timeStamp - wheeledAt.current < WHEEL_GAP_MS) return;
+            wheeledAt.current = e.timeStamp;
+            onStep(e.deltaY > 0 ? 1 : -1);
+            return;
+          }
           // 포인터 아래의 그림 자리가 확대한 뒤에도 포인터 아래에 오게 옮긴 거리를 다시 잡는다(칸 가운데가 원점)
           const r = e.currentTarget.getBoundingClientRect();
           const [mx, my] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
           const z = Math.min(ZOOM_MAX, Math.max(1, zoom.z * (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
           const k = z / zoom.z;
-          setZoomed({
-            file: item.file,
+          setZoom({
             z,
             x: clampPan(mx - (mx - zoom.x) * k, z, r.width),
             y: clampPan(my - (my - zoom.y) * k, z, r.height),
@@ -190,9 +293,8 @@ function Detail({
           const from = panFrom.current;
           if (!from) return;
           const r = e.currentTarget.getBoundingClientRect();
-          setZoomed({
+          setZoom({
             ...zoom,
-            file: item.file,
             x: clampPan(from.x + e.clientX - from.px, zoom.z, r.width),
             y: clampPan(from.y + e.clientY - from.py, zoom.z, r.height),
           });
@@ -215,18 +317,7 @@ function Detail({
           className={`pointer-events-none absolute bottom-3 left-3 items-end gap-2 ${zoom.z > 1 ? "hidden" : "flex"}`}
         >
           {[item.source, item.source2].map(
-            (name) =>
-              name && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  key={name}
-                  src={`${API_BASE}/api/photo/edit/sources/${encodeURIComponent(name)}`}
-                  alt="원본"
-                  draggable={false}
-                  onError={(e) => (e.currentTarget.style.display = "none")}
-                  className="max-h-[24vh] max-w-[16vw] rounded-lg border border-border bg-card object-contain"
-                />
-              )
+            (name) => name && <SourceThumb key={name} name={name} />
           )}
         </div>
         {order && (
@@ -269,10 +360,12 @@ function Detail({
                     ),
                   ].join(" · ")}
                 </p>
-                <p className="whitespace-pre-wrap break-words">
-                  <span className="block text-foreground">바꿀 것</span>
-                  {item.change}
-                </p>
+                {item.change && (
+                  <p className="whitespace-pre-wrap break-words">
+                    <span className="block text-foreground">바꿀 것</span>
+                    {item.change}
+                  </p>
+                )}
                 {item.keep && (
                   <p className="whitespace-pre-wrap break-words">
                     <span className="block text-foreground">지킬 것</span>
@@ -359,6 +452,234 @@ function Detail({
 }
 
 /**
+ * 목록의 칸들이 받는 것 — cells 는 보이는 순서의 칸(낱장이거나, 접힌 묶음 목록에서 두 장 이상인 묶음),
+ * bySource 는 묶음 이름을 대표의 올린 파일 이름으로 적는지(같은 원본으로 묶었을 때)
+ */
+type CellsProps = {
+  view: ViewPrefs["view"];
+  cells: (StoredResult | StoredResult[])[];
+  bySource: boolean;
+  selected: Set<string>;
+  onOpen: (file: string) => void; // 자세히 보기
+  onSelect: (files: Set<string>) => void;
+  onOpenGroup: (files: string[]) => void; // 묶음 펼치기
+};
+
+/**
+ * 목록의 칸들 — 격자의 칸(낱장·묶음)이나 표의 행. 받는 것이 그대로면 다시 그리지 않아(memo), 자세히 보기에서 결과를
+ * 넘기거나 알림이 바뀌는 동안 수백 칸을 다시 만들지 않는다 — 그래서 받는 것은 렌더마다 새로 만들지 않은 값이어야 한다.
+ * 결과를 그냥 누르면 자세히 보기, Ctrl(⌘) 이면 선택 토글, Shift 면 범위 선택이다.
+ * @param props 칸과 선택, 누를 때 부를 동작(CellsProps)
+ * @returns 격자의 칸들이나 표의 행들
+ */
+const ResultCells = memo(function ResultCells({
+  view,
+  cells,
+  bySource,
+  selected,
+  onOpen,
+  onSelect,
+  onOpenGroup,
+}: CellsProps) {
+  const anchor = useRef<string | null>(null); // Shift 범위 선택의 시작 — 마지막으로 토글한 결과의 파일 이름
+  const shown = cells.filter((c): c is StoredResult => !Array.isArray(c)); // 낱장 칸 — 범위 선택의 기준
+  const any = selected.size > 0; // 선택이 하나라도 있는지 — 있으면 체크박스를 늘 보인다
+
+  /**
+   * 선택을 바꾼다 — range 이고 범위의 시작이 보이면 시작부터 이 결과까지(보이는 순서) 선택에 더하고(시작은 그대로),
+   * 아니면 이 결과를 토글하고 범위의 시작으로 삼는다.
+   * @param r 대상 결과
+   * @param range Shift 를 눌렀는지
+   */
+  function check(r: StoredResult, range: boolean) {
+    const files = new Set(selected);
+    const from = range ? shown.findIndex((x) => x.file === anchor.current) : -1;
+    if (from >= 0) {
+      const to = shown.indexOf(r);
+      for (const x of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) files.add(x.file);
+    } else {
+      if (files.has(r.file)) files.delete(r.file);
+      else files.add(r.file);
+      anchor.current = r.file;
+    }
+    onSelect(files);
+  }
+
+  /**
+   * 결과(그림·행)를 누른 것을 처리한다 — 그냥 누르면 자세히 보기, Ctrl(⌘) 이면 선택 토글, Shift 면 범위 선택.
+   * @param e 마우스 이벤트(보조 키를 읽는다)
+   * @param r 누른 결과
+   */
+  function pick(e: MouseEvent, r: StoredResult) {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) check(r, e.shiftKey);
+    else onOpen(r.file);
+  }
+
+  if (view === "list")
+    return shown.map((r) => {
+      const on = selected.has(r.file);
+      const origin = originOf(r);
+      return (
+        <tr
+          key={r.file}
+          data-file={r.file}
+          onClick={(e) => pick(e, r)}
+          title={r.change ?? r.file}
+          className={`scroll-mt-10 cursor-pointer border-b border-border hover:bg-muted ${on ? "bg-muted ring-2 ring-inset ring-primary" : ""}`}
+        >
+          <td className="p-2" onClick={(e) => e.stopPropagation()}>
+            <input
+              type="checkbox"
+              checked={on}
+              readOnly
+              onClick={(e) => check(r, e.shiftKey)}
+              aria-label={`${r.file} 선택`}
+              className="cursor-pointer accent-primary"
+            />
+          </td>
+          <td className="p-1">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={resultUrl(r.file)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              className="h-12 w-8 rounded bg-muted object-cover object-top"
+            />
+          </td>
+          {/* 이름 열이 남는 너비를 다 쓴다(w-full) — 넘치는 이름만 줄인다 */}
+          <td className="w-full max-w-0 truncate p-2">{r.file}</td>
+          <td className="whitespace-nowrap p-2 text-muted-foreground">{r.model ?? "—"}</td>
+          <td className="whitespace-nowrap p-2 text-muted-foreground">
+            {origin ? ORIGIN_TEXT[origin] : "—"}
+          </td>
+          <td className="whitespace-nowrap p-2 text-muted-foreground tabular-nums">
+            {r.width && r.height ? `${r.width}×${r.height}` : "—"}
+          </td>
+          <td className="whitespace-nowrap p-2 text-muted-foreground tabular-nums">
+            {r.created.replace("T", " ")}
+          </td>
+          <td className="p-2 text-warning">{r.favorite && "★"}</td>
+        </tr>
+      );
+    });
+
+  return cells.map((r) => {
+    if (Array.isArray(r)) {
+      // 두 장 이상인 묶음 — 대표 그림 + 장수(그림 오른쪽 아래), 누르면 펼친다. 체크박스는 그 묶음의 그림
+      // 전체를 고르거나 푼다(일부만 골라져 있으면 가운데 줄 표시)
+      const n = r.filter((m) => selected.has(m.file)).length;
+      return (
+        <div
+          key={`group:${r[0].file}`}
+          className={`group relative rounded-lg border p-1 ${n > 0 ? "border-primary ring-2 ring-primary" : "border-border"}`}
+        >
+          <button
+            onClick={() => onOpenGroup(r.map((m) => m.file))}
+            className="block w-full cursor-pointer space-y-1 text-left active:scale-95 transition-transform"
+          >
+            <span className="relative block">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={resultUrl(r[0].file)}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
+              />
+              <span className="absolute bottom-1.5 right-1.5 rounded-lg border border-border bg-card px-1.5 text-xs tabular-nums">
+                {r.length}
+              </span>
+            </span>
+            <span className="block truncate text-xs">
+              {bySource ? (r[0].source_name ?? r[0].file) : r[0].file}
+            </span>
+            <span className="block text-xs text-muted-foreground tabular-nums">{r.length}장</span>
+          </button>
+          <input
+            type="checkbox"
+            checked={n === r.length}
+            ref={(el) => {
+              if (el) el.indeterminate = n > 0 && n < r.length;
+            }}
+            readOnly
+            onClick={() => {
+              const next = new Set(selected);
+              for (const m of r) {
+                if (n === r.length) next.delete(m.file);
+                else next.add(m.file);
+              }
+              onSelect(next);
+            }}
+            aria-label={`묶음 ${r.length}장 선택`}
+            className={`absolute left-2.5 top-2.5 size-4 cursor-pointer accent-primary ${any ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
+          />
+        </div>
+      );
+    }
+    const on = selected.has(r.file);
+    return (
+      <div
+        key={r.file}
+        data-file={r.file}
+        className={`group relative rounded-lg border p-1 ${on ? "border-primary ring-2 ring-primary" : "border-border"}`}
+      >
+        {/* 누르는 동안 줄어드는 것은 이 버튼만 — 칸 전체가 줄면 체크박스가 포인터 밑에서 벗어나 눌리지 않는다 */}
+        <button
+          onClick={(e) => pick(e, r)}
+          className="block w-full space-y-1 text-left cursor-pointer active:scale-95 transition-transform"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={resultUrl(r.file)}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
+          />
+          <span className="block truncate text-xs">{r.file}</span>
+          {/* 만든 때 · 가로×세로 · 파일 크기 — 칸이 좁으면 줄을 바꾼다 */}
+          <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums">
+            <span>{r.created.replace("T", " ")}</span>
+            {r.width && r.height && (
+              <span>
+                {r.width}×{r.height}
+              </span>
+            )}
+            <span>
+              {r.bytes >= 1048576
+                ? `${(r.bytes / 1048576).toFixed(1)}MB`
+                : `${Math.max(1, Math.round(r.bytes / 1024))}KB`}
+            </span>
+          </span>
+        </button>
+        {/* favorite 표시 — 그림 오른쪽 위의 채운 별 */}
+        {r.favorite && (
+          <svg
+            {...ICON}
+            width={18}
+            height={18}
+            fill="currentColor"
+            className="pointer-events-none absolute right-2.5 top-2.5 text-warning"
+          >
+            <path d={STAR} />
+          </svg>
+        )}
+        {/* 선택 체크박스 — 마우스를 올렸거나 선택이 하나라도 있을 때 보인다 */}
+        <input
+          type="checkbox"
+          checked={on}
+          readOnly
+          onClick={(e) => check(r, e.shiftKey)}
+          aria-label={`${r.file} 선택`}
+          className={`absolute left-2.5 top-2.5 size-4 cursor-pointer accent-primary ${on || any ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
+        />
+      </div>
+    );
+  });
+});
+
+/**
  * 갤러리 — 서버 저장 폴더에 있는 편집 결과를 전부 보여 준다(팝업 창 /studio/gallery 를 가득 채운다).
  * 위의 도구 막대에서 이름 검색·모델·만든 화면·favorite 필터(모두 겹쳐 적용), 정렬(만든 때·이름·모델, 오름/내림),
  * 보기 방식(격자·목록 표), 격자 그림 크기, 격자의 묶기(같은 원본끼리 · 비슷한 그림끼리)를 고른다. 정렬·보기 방식·그림 크기·
@@ -374,7 +695,7 @@ function Detail({
  * 툴팁, 원 테두리는 모두 같은 색)이 늘 떠 있으며, ! 를 누르면 만든 정보(모델·쓴
  * 값·시드·LoRA·지시문)가 그림 위에 겹쳐 보이며, 만들 때 보낸 원본 사진(사진 합성은 둘째 그림까지)은 왼쪽 아래에 작게 떠 있다.
  * 방향키나 A · D 를 누르면 이전(← ↑ A)·다음(→ ↓ D) 결과로 넘어가고, 오른쪽 위에 보이는 목록에서 몇 번째인지(4/20) 나온다. 그림 위의
- * 휠은 포인터 자리를 기준으로 확대·축소(1~8배)하고, 확대한 뒤에는 끌어서 옮긴다 — 다른 결과로 넘기면 처음 크기로 돌아간다.
+ * 그림 위의 휠은 포인터 자리를 기준으로 확대·축소(1~8배)하고(그림 밖의 휠은 이전·다음 결과로 넘긴다), 확대한 뒤에는 끌어서 옮긴다 — 다른 결과로 넘겨도 배율과 자리는 그대로이고, 목록으로 돌아가면 풀린다.
  * "favorite 로 이동"은 파일을 서버의 favorite 폴더로 옮기고(목록과 자세히 보기의 별이 주황색 — warning 토큰 — 으로 채워져 보인다) 다시 누르면 저장 폴더로 되돌린다.
  * 이전·다음과 지운 뒤 넘어가는 결과는 정렬·필터를 거친 보이는 순서를 따른다.
  * "이 설정으로 다시 만들기"는 그 결과를 갤러리를 (마지막으로) 연 화면에 보내고(window.opener), 그 화면이 지시 편집
@@ -397,67 +718,83 @@ export default function Gallery() {
   const [selected, setSelected] = useState<Set<string>>(new Set()); // 선택한 결과의 파일 이름
   const [busy, setBusy] = useState(""); // 한꺼번에 처리하는 중의 진행 표시(빈 값 = 쉬는 중)
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false); // 자세히 보던 그림을 방금 복사했다는 표시(잠깐 보인다)
   const [infoOpen, setInfoOpen] = useState(false); // 자세히 보기에서 만든 정보를 펴 두었는지
   // 펼쳐 보는 묶음 — 펼칠 때 든 그림들의 파일 이름. 비슷한 그림 묶음의 키(순번)는 다시 받으면 바뀌므로 그림으로 기억한다
   const [openGroup, setOpenGroup] = useState<string[] | null>(null);
   const [similar, setSimilar] = useState<string[][] | null>(null); // 서버가 준 비슷한 그림 묶음(파일 이름)
 
   const replied = useRef(false); // 마지막으로 보낸 다시 만들기에 연 화면이 답했는지
-  const anchor = useRef<string | null>(null); // Shift 범위 선택의 시작 — 마지막으로 토글한 결과의 파일 이름
   const listRef = useRef<HTMLDivElement>(null); // 목록 스크롤 칸
   const savedTop = useRef(0); // 묶음을 펼칠 때의 목록 스크롤 자리 — 닫으면 되돌린다
 
-  // 조건에 맞는 목록 — 필터(favorite·이름·모델·만든 화면)를 모두 거친 뒤 정렬한다. 같은 값끼리는 만든 때 순서
+  // 조건에 맞는 목록 — 필터(favorite·이름·모델·만든 화면)를 모두 거친 뒤 정렬한다. 같은 값끼리는 만든 때 순서.
+  // 여기서 cells 까지는 재료가 바뀔 때만 다시 만든다(useMemo) — 자세히 보기에서 결과를 넘기는 동안 같은 배열이어야
+  // 목록의 칸들(ResultCells)이 다시 그려지지 않는다
   const needle = query.trim().toLowerCase();
-  const dir = prefs.desc ? -1 : 1;
-  const sortValue = (r: StoredResult) =>
-    prefs.sort === "name" ? r.file : prefs.sort === "model" ? (r.model ?? "") : r.created;
-  const matched = (items ?? [])
-    .filter(
-      (r) =>
-        (!onlyFavorite || r.favorite) &&
-        (!needle || r.file.toLowerCase().includes(needle)) &&
-        (!modelFilter || (r.model ?? NO_MODEL) === modelFilter) &&
-        (!originFilter || originOf(r) === originFilter)
-    )
-    .sort(
-      (a, b) =>
-        dir *
-        (sortValue(a).localeCompare(sortValue(b), undefined, { numeric: true }) ||
-          a.created.localeCompare(b.created))
-    );
+  const { sort, desc } = prefs;
+  const matched = useMemo(() => {
+    const dir = desc ? -1 : 1;
+    const sortValue = (r: StoredResult) =>
+      sort === "name" ? r.file : sort === "model" ? (r.model ?? "") : r.created;
+    return (items ?? [])
+      .filter(
+        (r) =>
+          (!onlyFavorite || r.favorite) &&
+          (!needle || r.file.toLowerCase().includes(needle)) &&
+          (!modelFilter || (r.model ?? NO_MODEL) === modelFilter) &&
+          (!originFilter || originOf(r) === originFilter)
+      )
+      .sort(
+        (a, b) =>
+          dir *
+          (sortValue(a).localeCompare(sortValue(b), undefined, { numeric: true }) ||
+            a.created.localeCompare(b.created))
+      );
+  }, [items, onlyFavorite, needle, modelFilter, originFilter, sort, desc]);
 
   // 묶음 — 격자에서 묶는 방식을 골랐을 때만. 묶음 키별로 matched 순서를 지켜 모은다(Map 순서 = 첫 결과가 나온 순서)
   const grouping = prefs.view === "grid" && prefs.group !== "";
-  const simKey = new Map((similar ?? []).flatMap((g, i) => g.map((f) => [f, `sim:${i}`] as const)));
-  /**
-   * 결과가 속한 묶음의 키 — 어느 묶음에도 없으면 자기 파일 이름(한 장짜리).
-   * @param r 결과
-   * @returns 원본 방식은 사진 합성의 배경 원본 · 원본 사진 이름, 비슷한 그림 방식은 서버 묶음의 순번(sim:i)
-   */
-  const keyOf = (r: StoredResult) => {
-    if (prefs.group === "similar") return simKey.get(r.file) ?? r.file;
-    const bg = r.merge?.bg;
-    return typeof bg === "string" ? bg : (r.source ?? r.file);
-  };
-  const groups = new Map<string, StoredResult[]>();
-  if (grouping)
-    for (const r of matched) {
-      const g = groups.get(keyOf(r));
-      if (g) g.push(r);
-      else groups.set(keyOf(r), [r]);
-    }
+  const groupBy = prefs.group;
+  const { groups, keyOf } = useMemo(() => {
+    const simKey = new Map(
+      (similar ?? []).flatMap((g, i) => g.map((f) => [f, `sim:${i}`] as const))
+    );
+    /**
+     * 결과가 속한 묶음의 키 — 어느 묶음에도 없으면 자기 파일 이름(한 장짜리).
+     * @param r 결과
+     * @returns 원본 방식은 사진 합성의 배경 원본 · 원본 사진 이름, 비슷한 그림 방식은 서버 묶음의 순번(sim:i)
+     */
+    const keyOf = (r: StoredResult) => {
+      if (groupBy === "similar") return simKey.get(r.file) ?? r.file;
+      const bg = r.merge?.bg;
+      return typeof bg === "string" ? bg : (r.source ?? r.file);
+    };
+    const groups = new Map<string, StoredResult[]>();
+    if (grouping)
+      for (const r of matched) {
+        const g = groups.get(keyOf(r));
+        if (g) g.push(r);
+        else groups.set(keyOf(r), [r]);
+      }
+    return { groups, keyOf };
+  }, [matched, grouping, groupBy, similar]);
   const collapsed = grouping && openGroup === null; // 묶음 목록(접힌 상태)을 보는 중
-  // 펼친 묶음의 지금 그림들 — 펼칠 때 든 그림 중 아직 조건에 맞는 첫 그림이 속한 묶음(없으면 빈 목록)
-  const openAt = openGroup ? matched.find((r) => openGroup.includes(r.file)) : undefined;
-  const openMembers = (openAt && groups.get(keyOf(openAt))) ?? [];
-  // 보이는 목록 — 낱장으로 보이는 칸(선택·자세히 보기·순번의 기준). 접힌 묶음 목록에서는 한 장짜리 묶음만
-  const shown = !grouping
-    ? matched
-    : openGroup !== null
-      ? openMembers
-      : matched.filter((r) => groups.get(keyOf(r))?.length === 1);
-  const openFirst = openMembers[0] as StoredResult | undefined; // 펼친 묶음의 대표
+  // 보이는 목록 — 낱장으로 보이는 칸(선택·자세히 보기·순번의 기준). 접힌 묶음 목록에서는 한 장짜리 묶음만,
+  // 펼친 묶음에서는 펼칠 때 든 그림 중 아직 조건에 맞는 첫 그림이 속한 묶음의 지금 그림들(없으면 빈 목록)
+  const shown = useMemo(() => {
+    if (!grouping) return matched;
+    if (openGroup === null) return matched.filter((r) => groups.get(keyOf(r))?.length === 1);
+    const openAt = matched.find((r) => openGroup.includes(r.file));
+    return (openAt && groups.get(keyOf(openAt))) ?? [];
+  }, [grouping, openGroup, matched, groups, keyOf]);
+  // 펼친 묶음의 대표
+  const openFirst = grouping && openGroup !== null ? (shown[0] as StoredResult | undefined) : undefined;
+  // 목록의 칸 — 접힌 묶음 목록은 묶음마다 한 칸(한 장짜리는 낱장 칸), 그 밖에는 보이는 목록 그대로
+  const cells = useMemo(
+    () => (collapsed ? [...groups.values()].map((g) => (g.length === 1 ? g[0] : g)) : shown),
+    [collapsed, groups, shown]
+  );
   const models = [...new Set((items ?? []).map((r) => r.model ?? NO_MODEL))].sort(); // 모델 필터의 항목
   const open = items?.find((r) => r.file === openFile) ?? null;
   const asked = items?.find((r) => r.file === removing) ?? null; // 지울지 묻는 결과(다른 창이 먼저 지웠으면 없다)
@@ -508,34 +845,13 @@ export default function Gallery() {
   }
 
   /**
-   * 결과(그림·행)를 누른 것을 처리한다 — 그냥 누르면 자세히 보기, Ctrl(⌘) 이면 선택 토글, Shift 면 범위 선택.
-   * @param e 마우스 이벤트(보조 키를 읽는다)
-   * @param r 누른 결과
+   * 묶음을 펼친다 — 닫을 때 돌아올 목록의 스크롤 자리를 기억해 둔다. 목록의 칸들에 넘기므로 늘 같은 함수다.
+   * @param files 묶음에 든 그림들의 파일 이름
    */
-  function pick(e: MouseEvent, r: StoredResult) {
-    if (e.shiftKey || e.ctrlKey || e.metaKey) check(r, e.shiftKey);
-    else setOpenFile(r.file);
-  }
-
-  /**
-   * 선택을 바꾼다 — range 이고 범위의 시작이 보이면 시작부터 이 결과까지(보이는 순서) 선택에 더하고(시작은 그대로),
-   * 아니면 이 결과를 토글하고 범위의 시작으로 삼는다.
-   * @param r 대상 결과
-   * @param range Shift 를 눌렀는지
-   */
-  function check(r: StoredResult, range: boolean) {
-    const files = new Set(picked.map((x) => x.file));
-    const from = range ? shown.findIndex((x) => x.file === anchor.current) : -1;
-    if (from >= 0) {
-      const to = shown.indexOf(r);
-      for (const x of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) files.add(x.file);
-    } else {
-      if (files.has(r.file)) files.delete(r.file);
-      else files.add(r.file);
-      anchor.current = r.file;
-    }
-    setSelected(files);
-  }
+  const openGroupAt = useCallback((files: string[]) => {
+    savedTop.current = listRef.current?.scrollTop ?? 0;
+    setOpenGroup(files);
+  }, []);
 
   // 보기 설정 되살리기 — 마운트 후에 읽는다(SSR 하이드레이션 불일치 방지)
   useEffect(() => {
@@ -613,6 +929,37 @@ export default function Gallery() {
     if (listRef.current) listRef.current.scrollTop = openGroup === null ? savedTop.current : 0;
   }, [openGroup]);
 
+  // 자세히 보는 결과의 앞뒤 결과는 그림을 미리 받아 둔다 — 넘길 때 받기를 기다리지 않고 바로 보인다(이미 받은 그림은
+  // 브라우저가 다시 받지 않는다). 더는 앞뒤가 아닌 것은 놓아 주고, 받는 중이었으면 그만 받게 주소를 비운다.
+  // 원본은 크므로 따로 다룬다(holdSource) — 보는 결과의 것과 이미 들고 있는 앞뒤 것만 남겨 나머지는 받기를 멈추고,
+  // 잠깐 머물렀을 때만 앞뒤 결과의 원본을 미리 받는다(보는 결과의 원본은 SourceThumb 가 같은 시간을 기다려 받는다 —
+  // 빠르게 넘기는 동안에는 아무 원본도 받지 않는다)
+  const preloads = useRef(new Map<string, HTMLImageElement>());
+  const openSource = open?.source;
+  const openSource2 = open?.source2;
+  useEffect(() => {
+    const at = openFile ? shown.findIndex((r) => r.file === openFile) : -1;
+    const near = (at < 0 ? [] : [shown[at - 1], shown[at + 1]]).filter((r) => !!r);
+    const urls = new Set(near.map((r) => resultUrl(r.file)));
+    const held = preloads.current;
+    for (const [url, img] of held)
+      if (!urls.has(url)) {
+        img.src = "";
+        held.delete(url);
+      }
+    for (const url of urls)
+      if (!held.has(url)) {
+        const img = new Image();
+        img.src = url;
+        held.set(url, img);
+      }
+    const named = (names: (string | undefined)[]) => names.filter((n): n is string => !!n);
+    const ahead = named(near.flatMap((r) => [r.source, r.source2]));
+    keepSources(new Set([...named([openSource, openSource2]), ...ahead]));
+    const timer = window.setTimeout(() => ahead.forEach(holdSource), SOURCE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [openFile, shown, openSource, openSource2]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // 글을 적는 칸(검색 칸·select)에서는 Ctrl+A·Delete 를 브라우저에 맡긴다
@@ -633,7 +980,12 @@ export default function Gallery() {
         else if (letter === "r" && !e.repeat) void remove(asked);
         return;
       }
-      if (e.key === "Escape") {
+      if (open && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyC") {
+        // 자세히 보는 그림을 복사한다 — 만든 정보에서 끌어 고른 글이 있으면 그 글을 브라우저가 복사하게 둔다
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        if (!e.repeat) void copyImage(open);
+      } else if (e.key === "Escape") {
         if (typing && t instanceof HTMLInputElement && t.value) return; // 검색 칸의 글은 브라우저가 지운다
         if (openFile) closeDetail();
         else if (picked.length > 0) setSelected(new Set());
@@ -657,6 +1009,27 @@ export default function Gallery() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  /**
+   * 결과 그림을 클립보드에 그림(PNG)으로 복사한다 — 지시 편집 같은 화면에 붙여 넣어 원본으로 쓴다.
+   * 그림은 받는 대로 넘기게 약속(Promise)째로 건넨다(받기를 기다렸다가 쓰면 브라우저가 키를 누른 동작으로 보지 않는다).
+   * @param r 복사할 결과
+   */
+  async function copyImage(r: StoredResult) {
+    try {
+      const png = fetch(resultUrl(r.file)).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      });
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    } catch (e) {
+      setError(`복사하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    setError("");
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }
 
   /**
    * 결과 하나를 지운다(지울지 묻는 창에서 지우기로 답했을 때) — 저장 폴더의 파일도 함께 지운다(되돌릴 수 없다).
@@ -793,6 +1166,19 @@ export default function Gallery() {
       </th>
     );
   }
+
+  // 목록의 칸들 — 받는 것이 그대로면 다시 그리지 않는다(자세히 보기에서 넘기는 동안 그대로다)
+  const list = (
+    <ResultCells
+      view={prefs.view}
+      cells={cells}
+      bySource={prefs.group === "source"}
+      selected={selected}
+      onOpen={setOpenFile}
+      onSelect={setSelected}
+      onOpenGroup={openGroupAt}
+    />
+  );
 
   return (
     <main
@@ -995,7 +1381,7 @@ export default function Gallery() {
         <Detail
           item={open}
           order={shown.includes(open) ? `${shown.indexOf(open) + 1}/${shown.length}` : ""}
-          notice={error || busy}
+          notice={error || busy || (copied ? "그림을 복사했습니다" : "")}
           failed={!!error}
           infoOpen={infoOpen}
           onInfo={() => setInfoOpen(!infoOpen)}
@@ -1003,6 +1389,7 @@ export default function Gallery() {
           onFavorite={() => void toggleFavorite(open)}
           onRemove={() => setRemoving(open.file)}
           onClose={closeDetail}
+          onStep={step}
         />
       )}
 
@@ -1057,128 +1444,7 @@ export default function Gallery() {
               className="grid gap-3"
               style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${prefs.size}px, 1fr))` }}
             >
-              {/* 접힌 묶음 목록은 묶음마다 한 칸(한 장짜리는 낱장 칸), 그 밖에는 보이는 목록 그대로 */}
-              {(collapsed
-                ? [...groups.values()].map((g) => (g.length === 1 ? g[0] : g))
-                : shown
-              ).map((r) => {
-                if (Array.isArray(r)) {
-                  // 두 장 이상인 묶음 — 대표 그림 + 장수(그림 오른쪽 아래), 누르면 펼친다. 체크박스는 그 묶음의 그림
-                  // 전체를 고르거나 푼다(일부만 골라져 있으면 가운데 줄 표시)
-                  const n = r.filter((m) => selected.has(m.file)).length;
-                  return (
-                    <div
-                      key={`group:${keyOf(r[0])}`}
-                      className={`group relative rounded-lg border p-1 ${n > 0 ? "border-primary ring-2 ring-primary" : "border-border"}`}
-                    >
-                      <button
-                        onClick={() => {
-                          savedTop.current = listRef.current?.scrollTop ?? 0;
-                          setOpenGroup(r.map((m) => m.file));
-                        }}
-                        className="block w-full cursor-pointer space-y-1 text-left active:scale-95 transition-transform"
-                      >
-                        <span className="relative block">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={resultUrl(r[0].file)}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                            className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
-                          />
-                          <span className="absolute bottom-1.5 right-1.5 rounded-lg border border-border bg-card px-1.5 text-xs tabular-nums">
-                            {r.length}
-                          </span>
-                        </span>
-                        <span className="block truncate text-xs">
-                          {prefs.group === "source" ? (r[0].source_name ?? r[0].file) : r[0].file}
-                        </span>
-                        <span className="block text-xs text-muted-foreground tabular-nums">
-                          {r.length}장
-                        </span>
-                      </button>
-                      <input
-                        type="checkbox"
-                        checked={n === r.length}
-                        ref={(el) => {
-                          if (el) el.indeterminate = n > 0 && n < r.length;
-                        }}
-                        readOnly
-                        onClick={() => {
-                          const next = new Set(selected);
-                          for (const m of r) {
-                            if (n === r.length) next.delete(m.file);
-                            else next.add(m.file);
-                          }
-                          setSelected(next);
-                        }}
-                        aria-label={`묶음 ${r.length}장 선택`}
-                        className={`absolute left-2.5 top-2.5 size-4 cursor-pointer accent-primary ${picked.length > 0 ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
-                      />
-                    </div>
-                  );
-                }
-                const on = selected.has(r.file);
-                return (
-                  <div
-                    key={r.file}
-                    data-file={r.file}
-                    className={`group relative rounded-lg border p-1 ${on ? "border-primary ring-2 ring-primary" : "border-border"}`}
-                  >
-                    {/* 누르는 동안 줄어드는 것은 이 버튼만 — 칸 전체가 줄면 체크박스가 포인터 밑에서 벗어나 눌리지 않는다 */}
-                    <button
-                      onClick={(e) => pick(e, r)}
-                      className="block w-full space-y-1 text-left cursor-pointer active:scale-95 transition-transform"
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={resultUrl(r.file)}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        className="aspect-[2/3] w-full rounded-md bg-muted object-cover object-top"
-                      />
-                      <span className="block truncate text-xs">{r.file}</span>
-                      {/* 만든 때 · 가로×세로 · 파일 크기 — 칸이 좁으면 줄을 바꾼다 */}
-                      <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums">
-                        <span>{r.created.replace("T", " ")}</span>
-                        {r.width && r.height && (
-                          <span>
-                            {r.width}×{r.height}
-                          </span>
-                        )}
-                        <span>
-                          {r.bytes >= 1048576
-                            ? `${(r.bytes / 1048576).toFixed(1)}MB`
-                            : `${Math.max(1, Math.round(r.bytes / 1024))}KB`}
-                        </span>
-                      </span>
-                    </button>
-                    {/* favorite 표시 — 그림 오른쪽 위의 채운 별 */}
-                    {r.favorite && (
-                      <svg
-                        {...ICON}
-                        width={18}
-                        height={18}
-                        fill="currentColor"
-                        className="pointer-events-none absolute right-2.5 top-2.5 text-warning"
-                      >
-                        <path d={STAR} />
-                      </svg>
-                    )}
-                    {/* 선택 체크박스 — 마우스를 올렸거나 선택이 하나라도 있을 때 보인다 */}
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      readOnly
-                      onClick={(e) => check(r, e.shiftKey)}
-                      aria-label={`${r.file} 선택`}
-                      className={`absolute left-2.5 top-2.5 size-4 cursor-pointer accent-primary ${on || picked.length > 0 ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
-                    />
-                  </div>
-                );
-              })}
+              {list}
             </div>
           ) : (
             <table className="w-full text-sm">
@@ -1212,53 +1478,7 @@ export default function Gallery() {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((r) => {
-                  const on = selected.has(r.file);
-                  const origin = originOf(r);
-                  return (
-                    <tr
-                      key={r.file}
-                      data-file={r.file}
-                      onClick={(e) => pick(e, r)}
-                      title={r.change ?? r.file}
-                      className={`scroll-mt-10 cursor-pointer border-b border-border hover:bg-muted ${on ? "bg-muted ring-2 ring-inset ring-primary" : ""}`}
-                    >
-                      <td className="p-2" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={on}
-                          readOnly
-                          onClick={(e) => check(r, e.shiftKey)}
-                          aria-label={`${r.file} 선택`}
-                          className="cursor-pointer accent-primary"
-                        />
-                      </td>
-                      <td className="p-1">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={resultUrl(r.file)}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                          className="h-12 w-8 rounded bg-muted object-cover object-top"
-                        />
-                      </td>
-                      {/* 이름 열이 남는 너비를 다 쓴다(w-full) — 넘치는 이름만 줄인다 */}
-                      <td className="w-full max-w-0 truncate p-2">{r.file}</td>
-                      <td className="whitespace-nowrap p-2 text-muted-foreground">{r.model ?? "—"}</td>
-                      <td className="whitespace-nowrap p-2 text-muted-foreground">
-                        {origin ? ORIGIN_TEXT[origin] : "—"}
-                      </td>
-                      <td className="whitespace-nowrap p-2 text-muted-foreground tabular-nums">
-                        {r.width && r.height ? `${r.width}×${r.height}` : "—"}
-                      </td>
-                      <td className="whitespace-nowrap p-2 text-muted-foreground tabular-nums">
-                        {r.created.replace("T", " ")}
-                      </td>
-                      <td className="p-2 text-warning">{r.favorite && "★"}</td>
-                    </tr>
-                  );
-                })}
+                {list}
               </tbody>
             </table>
           )}

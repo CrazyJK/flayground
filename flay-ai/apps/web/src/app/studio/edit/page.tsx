@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
 import {
@@ -19,7 +19,7 @@ import {
   type RedoReply,
   runEdit,
 } from "./editApi";
-import { clampPan, type StoredResult, WHEEL_GAP_MS, ZOOM_MAX, ZOOM_STEP } from "./Gallery";
+import { resultUrl, type StoredResult, WHEEL_GAP_MS } from "./Gallery";
 import PromptFields from "./PromptFields";
 import {
   type ChangeForm,
@@ -37,11 +37,12 @@ import {
   restoreKeep,
   SHARP,
   storeForm,
+  usedValues,
   WIDE,
 } from "./promptForm";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
-const KEPT_RESULTS = 20; // 화면에 남겨 두는 결과 수 — 넘으면 오래된 것부터 버린다
+const RESULT_PAGE = 10; // 만든 결과 목록이 서버에서 한 번에 받는 수
 const MAX_COUNT = 8; // 한 번에 이어서 만드는 장수의 상한
 // 마지막으로 편집에 쓴 모델·지시문 — 다음에 화면을 열 때 되살린다
 const MODEL_STORAGE_KEY = "flayai-edit-model";
@@ -51,6 +52,7 @@ const SMALL_SOURCE = 1_000_000; // 원본의 화소 수가 이보다 작으면 �
 const MEMO_STORAGE_KEY = "flayai-edit-memo"; // 임시 메모 — 적는 대로 브라우저에 둔다
 const CROP_STORAGE_KEY = "flayai-edit-crop"; // 원본의 경계 — 쓰는지 · 비율 · 사각형의 자리와 크기
 const MAX_SIDE = 2048; // 경계 안만 잘라 보낼 때 긴 변의 상한(픽셀) — 사진 합성과 같다
+const THUMB_WIDTH = 320; // 복수 입력의 격자에 보이는 작은 그림의 가로(픽셀)
 const MIN_CROP = 0.05; // 경계 사각형 가로의 하한(사진 가로 대비)
 const CROP_PAD = 0.5; // "사진 밖까지"를 켰을 때 경계가 사진 밖으로 나갈 수 있는 한도(사진 가로·세로 대비) — 사진 합성과 같다
 const CROP_SNAP = 0.015; // 경계의 변이 사진 가장자리에서 이 안(사진 대비 비율)이면 가장자리에 붙인다
@@ -169,6 +171,33 @@ type Model = {
 /** 제목을 붙여 저장한 지시문 — 바꿀 것과 지킬 것 중 한쪽은 비어 있어도 된다 */
 type SavedPrompt = { title: string; change: string; keep: string };
 
+/**
+ * 복수 입력의 원본 한 장 — id 는 칸의 키, thumb 은 격자에 보이는 작은 그림의 주소(만드는 중이거나 못 만들면 빈 문자열),
+ * state 는 이번 편집에서의 진행(빈 문자열 = 아직, running = 도는 중, done = 끝남)
+ */
+type Source = { id: number; file: File; thumb: string; state: "" | "running" | "done" };
+
+/**
+ * 사진을 격자에 보일 작은 그림으로 줄인다 — 큰 원본을 그대로 작게 보이면, 화면의 다른 곳이 바뀌어 다시 그릴 때마다
+ * 브라우저가 원본들을 통째로 다시 풀어(장당 0.1초 안팎) 체크박스 하나를 눌러도 화면이 멈춘다.
+ * @param file 원본 사진
+ * @returns 줄인 그림(PNG)의 object URL
+ */
+async function makeThumb(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file, {
+    resizeWidth: THUMB_WIDTH,
+    resizeQuality: "medium",
+  });
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+  if (!blob) throw new Error("작은 그림을 만들지 못했습니다");
+  return URL.createObjectURL(blob);
+}
+
 /** 편집 결과 하나 — 어떤 모델·지시문·값으로 만들었는지와 걸린 시간을 함께 둔다 */
 type Result = {
   id: number;
@@ -184,6 +213,33 @@ type Result = {
   settings: string; // 쓴 값 요약(단계 수·시드 등)
   prompt: string;
 };
+
+/**
+ * 서버에 저장된 결과를 이 화면의 결과로 바꾼다 — 그림은 서버 주소로 보이고, 단계별 시간은 남아 있지 않다.
+ * @param r 서버의 결과
+ * @param id 이 화면에서 줄 번호
+ * @returns 화면의 결과(같은 요청으로 묶이는 결과는 없다)
+ */
+const fromStored = (r: StoredResult, id: number): Result => ({
+  id,
+  batch: -id, // 편집할 때 주는 묶음 번호(양수)와 겹치지 않게 한다
+  file: r.file,
+  favorite: r.favorite,
+  image: resultUrl(r.file),
+  width: r.width ?? 0,
+  height: r.height ?? 0,
+  seconds: r.seconds ?? 0,
+  stages: [],
+  model: r.label ?? r.model ?? "",
+  settings: [
+    ...Object.entries(r.options ?? {}).map(
+      ([name, value]) => `${PARAM_TEXT[name]?.label ?? name} ${value}`
+    ),
+    `시드 ${r.seed}`,
+    ...(r.loras ?? []).map((l) => `LoRA ${loraLabel(l.name)} ${l.strength}`),
+  ].join(" · "),
+  prompt: [r.change, r.keep].filter(Boolean).join(" "),
+});
 
 const SMALL_BUTTON =
   "rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-40";
@@ -223,10 +279,12 @@ async function fetchEngineOn(): Promise<boolean> {
  * "임시 메모" 탭에는 다듬는 중인 지시문을 자유롭게 적어 둔다(브라우저에 보관).
  * 편집은 수십 초에서 수 분이 걸려, 그동안 결과 자리에 그리는 도중의 모습과 지금 단계를 보여 주고 중지할 수 있다.
  * 장수를 2 이상으로 두면 같은 설정으로 한 장씩 이어서 만들고(시드를 적었으면 1씩 올린다) 나오는 대로 결과에 보여 준다.
+ * "복수 입력"을 켜면 원본 여러 장을 올려(원본 자리에 격자로 보인다) 같은 지시로 올린 순서대로 한 장씩 이어서 편집한다
+ * — 경계는 쓰지 않고 사진 전체를 보낸다.
  * 도는 중이 아닐 때 결과 위에서 휠을 굴리면 보이는 결과와 같은 요청으로 만든 결과를 이전·다음으로 넘겨 본다.
  * 편집 엔진은 첫 편집 때 켜져 편집이 끝나도 켜져 있고(다음 편집이 바로 시작), 왼쪽 칸 아래의 버튼으로 끈다.
  * 결과는 서버가 만든 정보·원본 사진과 함께 저장 폴더에 자동 저장한다. 마음에 안 드는 결과는 x 로 지우고(파일도 지운다),
- * 만든 결과는 오른쪽 목록에 쌓이고 누르면 화면 가득 크게 보며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
+ * 만든 결과는 오른쪽 목록에 쌓이고 누르면 결과 자리에 보이며, 결과를 원본 자리로 옮겨 그 위에 이어서 편집할 수 있다.
  * "갤러리"는 저장 폴더의 결과를 전부 보여 주는 팝업 창을 열고, 거기서 고른 결과의 설정(원본 사진·모델·값·시드·LoRA·
  * 지시문)을 이 화면에 채워 다시 만들 수 있다 — 올려 둔 사진이 있으면 바꿀지 먼저 묻는다.
  * 결과가 생기거나 지워지거나 favorite 로 옮겨지면 다른 창에 알리고, 다른 창이 알린 지우기·favorite 이동을 반영한다.
@@ -255,9 +313,12 @@ export default function PhotoEditPage() {
   const [crop, setCrop] = useState<Crop>(DEFAULT_CROP); // 원본의 경계 — 브라우저가 기억한다
   // 지금 사진은 경계 없이 전체를 쓴다 — 이미 잘라 보낸 원본이나 결과를 다시 올렸을 때
   const [whole, setWhole] = useState(false);
+  const [multi, setMulti] = useState(false); // 복수 입력 — 원본 여러 장을 같은 지시로 차례로 편집한다
+  const [sources, setSources] = useState<Source[]>([]); // 복수 입력의 원본들(올린 순서)
   const [changeForm, setChangeForm] = useState(() => parseChange("")); // 지시문 중 바꿀 것
   const [keepForm, setKeepForm] = useState(() => parseKeep("")); // 지시문 중 지킬 것 — 비면 바꿀 것만 보낸다
   const [saved, setSaved] = useState<SavedPrompt[]>([]); // 제목을 붙여 저장한 지시문(서버 보관)
+  const [usedChanges, setUsedChanges] = useState<string[]>([]); // 이전에 결과를 만들 때 쓴 지시문(바꿀 것) — 최근 것부터
   const [libraryOpen, setLibraryOpen] = useState(false); // 저장한 지시문 창이 열려 있는지
   const [saveTitle, setSaveTitle] = useState(""); // 저장할 때 붙일 제목
   // 창에서 고치는 중인 저장 지시문 — origin 은 고치기 전 제목(목록에서 그 항목을 찾는 데 쓴다)
@@ -274,9 +335,12 @@ export default function PhotoEditPage() {
   const [enKeep, setEnKeep] = useState(""); // 영문으로 옮긴 지킬 것(고칠 수 있다)
   const [translating, setTranslating] = useState(false); // 번역이 도는 중인지
   const [memo, setMemo] = useState(""); // 임시 메모 — 다듬는 중인 지시문을 적어 두는 곳
-  const [results, setResults] = useState<Result[]>([]);
-  const [shownId, setShownId] = useState<number | null>(null); // 가운데에 보이는 결과 — 새로 만들면 그것
-  const [zoomId, setZoomId] = useState<number | null>(null); // 화면 가득 크게 보는 결과
+  const [results, setResults] = useState<Result[]>([]); // 오래된 것부터 — 목록은 뒤집어 보인다
+  const [more, setMore] = useState(true); // 서버에 더 오래된 결과가 남았는지
+  const loadingOlder = useRef(false); // 더 오래된 결과를 받는 중인지 — 겹쳐 받지 않게 한다
+  const listEnd = useRef<HTMLDivElement>(null); // 만든 결과 목록의 끝 — 보이면 더 받는다
+  // 가운데에 보이는 결과 — 새로 만들면 그것, 만든 결과 목록에서 누르면 그것
+  const [shownId, setShownId] = useState<number | null>(null);
   const [running, setRunning] = useState(false); // 편집이 도는 중인지
   const [stage, setStage] = useState(""); // 지금 단계
   const [turn, setTurn] = useState(""); // 여러 장을 만들 때 지금 몇 번째인지("2/4") — 한 장이면 빈 문자열
@@ -285,6 +349,7 @@ export default function PhotoEditPage() {
   const [error, setError] = useState("");
   const aborter = useRef<AbortController | null>(null);
   const nextId = useRef(1);
+  const nextSource = useRef(1); // 복수 입력의 원본에 줄 다음 번호
   const fileRef = useRef<HTMLInputElement>(null);
   const srcImg = useRef<HTMLImageElement>(null); // 원본 그림 — 경계 안을 잘라 낼 때 쓴다
   // 경계를 끄는 중 — 누른 자리 · 그때의 사각형 · 화면 1px 의 사진 픽셀 수 · 잡은 모서리(없으면 옮기기) · 마지막 값
@@ -300,7 +365,6 @@ export default function PhotoEditPage() {
   const wheeledAt = useRef(0); // 휠로 마지막에 결과를 넘긴 때
 
   const shown = results.find((r) => r.id === shownId) ?? null;
-  const zoomed = results.find((r) => r.id === zoomId) ?? null;
   const cropping = crop.on && !whole; // 이 사진에 경계를 쓰는지
   const rect = cropping && srcSize ? cropRect(crop, srcSize) : null; // 경계 사각형(사진 픽셀)
   const pad = cropping && crop.out ? CROP_PAD : 0; // 원본 칸이 사진 둘레에 보이는 빈 자리(사진 대비)
@@ -316,6 +380,8 @@ export default function PhotoEditPage() {
   const srcArea = rect ? rect[2] * rect[3] : srcSize ? srcSize[0] * srcSize[1] : 0;
   const picked = models?.find((m) => m.name === model) ?? null;
   const change = changeText(changeForm); // 켠 항목과 자유 문장을 모은 지시문
+  // 지시문 칸마다 고를 수 있는 이전 내용 — 화면이 붙인 여백 문장은 뺀다
+  const usedByField = useMemo(() => usedValues(usedChanges, [FILL_MARGIN]), [usedChanges]);
   const keep = keepText(keepForm);
   // 적용 중인 LoRA 를 기능 이름으로 — 설정에 고정된 것은 "기본", 붙인 것은 한 단어 이름(없으면 파일 이름)
   const appliedLoras = picked
@@ -342,6 +408,32 @@ export default function PhotoEditPage() {
   // 기본값에서 바꾼 값의 수(시드 포함)
   const tweaked = [...Object.values(tweaks[model] ?? {}), seed].filter((v) => v.trim()).length;
 
+  /**
+   * 서버에 저장된 지시 편집 결과 중 목록의 가장 오래된 것 다음부터 RESULT_PAGE 개를 받아 목록에 잇는다.
+   * 목록이 비어 있으면 가장 최근 것부터 받는다. 받지 못하면 알리고 더 받지 않는다.
+   */
+  async function loadOlder() {
+    if (loadingOlder.current || !more) return;
+    loadingOlder.current = true;
+    try {
+      const query = new URLSearchParams({ limit: String(RESULT_PAGE), origin: "edit" });
+      if (results[0]) query.set("after", results[0].file);
+      const res = await fetch(`${API_BASE}/api/photo/edit/results?${query}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const j = (await res.json()) as { results: StoredResult[]; more: boolean };
+      const older = j.results.map((r) => fromStored(r, nextId.current++)).reverse();
+      // 받는 사이에 만든 결과와 겹치는 것은 뺀다
+      setResults((list) => [...older.filter((o) => !list.some((x) => x.file === o.file)), ...list]);
+      setMore(j.more);
+    } catch (e) {
+      setMore(false);
+      setError(`만든 결과를 받지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      loadingOlder.current = false;
+    }
+  }
+  const onListEnd = useEffectEvent(() => void loadOlder());
+
   // 사진 합성 화면에서 넘겨받은 결과를 화면이 뜰 때 채운다
   const redoOnOpen = useEffectEvent((item: StoredResult, list: Model[]) => void redo(item, list));
 
@@ -352,7 +444,6 @@ export default function PhotoEditPage() {
       if (rest.length === results.length) return;
       setResults(rest);
       if (shown?.file === msg.file) setShownId(rest[rest.length - 1]?.id ?? null);
-      if (zoomed?.file === msg.file) setZoomId(null);
     } else if (msg.type === "favorite")
       setResults((list) => list.map((x) => (x.file === msg.file ? { ...x, favorite: msg.on } : x)));
   });
@@ -402,11 +493,27 @@ export default function PhotoEditPage() {
       )
       .catch(() => setError("모델 목록을 가져오지 못했습니다(API 서버 확인)"));
     void fetchEngineOn().then(setEngineOn);
+    onListEnd(); // 만든 결과 목록의 첫 묶음
     fetch(`${API_BASE}/api/photo/edit/prompts`)
       .then((r) => r.json())
       .then((j: { prompts: SavedPrompt[] }) => setSaved(j.prompts))
       .catch(() => {});
+    fetch(`${API_BASE}/api/photo/edit/used`)
+      .then((r) => r.json())
+      .then((j: { changes: string[] }) => setUsedChanges(j.changes))
+      .catch(() => {});
   }, []);
+
+  // 만든 결과 목록의 끝이 보이면 더 오래된 결과를 받는다 — 받은 뒤에도 끝이 보이면 이어서 받게 결과가 바뀔 때마다 다시 건다
+  useEffect(() => {
+    const end = listEnd.current;
+    if (!end || !more) return;
+    const seen = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) onListEnd();
+    });
+    seen.observe(end);
+    return () => seen.disconnect();
+  }, [more, results]);
 
   // 도는 동안 지난 시간을 센다
   useEffect(() => {
@@ -436,23 +543,22 @@ export default function PhotoEditPage() {
     };
     box.addEventListener("wheel", onWheel, { passive: false });
     return () => box.removeEventListener("wheel", onWheel);
-  }, [results, shownId, running, srcUrl]);
+  }, [results, shownId, running, srcUrl, multi]);
 
-  // 크게 보기·저장한 지시문 창은 Esc 로 닫는다 — 지시문을 고치는 창이 떠 있으면 그 창만 닫는다
+  // 저장한 지시문 창은 Esc 로 닫는다 — 지시문을 고치는 창이 떠 있으면 그 창만 닫는다
   useEffect(() => {
-    if (zoomId === null && !libraryOpen) return;
+    if (!libraryOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (editing) {
         setEditing(null);
         return;
       }
-      setZoomId(null);
       setLibraryOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [zoomId, libraryOpen, editing]);
+  }, [libraryOpen, editing]);
 
   /**
    * 원본 사진을 바꾼다.
@@ -461,6 +567,7 @@ export default function PhotoEditPage() {
    */
   const onPick = useCallback((f: File | null, cut = false) => {
     if (!f) return;
+    setMulti(false); // 한 장을 올리는 길(이어서 편집·다시 만들기 포함)은 복수 입력을 끈다
     setFile(f);
     setWhole(cut);
     setSrcUrl((old) => {
@@ -470,7 +577,42 @@ export default function PhotoEditPage() {
     setSrcSize(null);
     setError("");
   }, []);
-  const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
+
+  /**
+   * 복수 입력의 원본 목록 끝에 사진들을 더한다 — 격자에 보일 작은 그림은 한 장씩 차례로 만들어 채운다(큰 사진 여러 장을
+   * 한꺼번에 풀면 메모리를 많이 쓴다). 작은 그림을 못 만든 사진은 이름만 보이고 편집에는 그대로 쓴다.
+   * @param files 더할 사진들
+   */
+  function addSources(files: File[]) {
+    const added = files.map((f): Source => ({
+      id: nextSource.current++,
+      file: f,
+      thumb: "",
+      state: "",
+    }));
+    setSources((list) => [...list, ...added]);
+    setError("");
+    void (async () => {
+      for (const a of added) {
+        const thumb = await makeThumb(a.file).catch(() => "");
+        if (thumb) setSources((list) => list.map((x) => (x.id === a.id ? { ...x, thumb } : x)));
+      }
+    })();
+  }
+
+  /**
+   * 복수 입력의 원본 목록에서 사진을 뺀다.
+   * @param id 뺄 사진의 번호 — 주지 않으면 전부 비운다
+   */
+  function dropSources(id?: number) {
+    for (const x of sources) if (x.thumb && (!id || x.id === id)) URL.revokeObjectURL(x.thumb);
+    setSources(id ? sources.filter((x) => x.id !== id) : []);
+  }
+
+  // 끌어다 놓거나 붙여 넣은 사진 — 복수 입력이면 전부 목록에 더하고, 아니면 첫 장을 원본으로 쓴다
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((f, all) =>
+    multi ? addSources(all) : onPick(f)
+  );
 
   /**
    * 경계를 바꾸고 브라우저에 기억한다.
@@ -488,8 +630,12 @@ export default function PhotoEditPage() {
    */
   async function run() {
     const m = picked;
-    if (!file || !change || !m?.ready || running) return;
-    const asked = padded ? `${change}\n${FILL_MARGIN}` : change;
+    // 편집할 사진들 — 복수 입력이면 올린 순서대로 전부, 아니면 올려 둔 한 장
+    const photos = multi ? sources.map((s) => s.file) : file ? [file] : [];
+    const ids = sources.map((s) => s.id); // 복수 입력에서 진행을 표시할 칸
+    if (photos.length === 0 || (!change && !keep) || !m?.ready || running) return;
+    // 복수 입력은 경계를 쓰지 않아 여백 문장도 붙이지 않는다
+    const asked = !multi && padded ? [change, FILL_MARGIN].filter(Boolean).join("\n") : change;
     // 서버가 바꿀 것 · 지킬 것 순서로 합쳐 모델에 넘긴다 — 여기서는 길이 확인과 결과 표시에 쓴다
     const text = [asked, keep].filter(Boolean).join(" ");
     if (text.length > MAX_PROMPT) {
@@ -516,12 +662,33 @@ export default function PhotoEditPage() {
     setElapsed(0);
     setPreview("");
     setRunning(true);
+    setSources((list) => list.map((s) => ({ ...s, state: "" })));
     const batch = nextId.current; // 이번 요청의 묶음 — 첫 결과가 받을 번호
     let failed = false;
     try {
-      // 경계가 있으면 그 안만 잘라 보낸다
-      const sent = rect && srcImg.current ? await cutPhoto(srcImg.current, rect, file.name) : file;
-      for (let i = 0; i < total && !failed; i++) {
+      let sent = photos[0];
+      // 사진마다 장수만큼 — 한 줄로 이어 센다
+      for (let k = 0; k < photos.length * total && !failed; k++) {
+        const n = Math.floor(k / total); // 몇 번째 사진인지
+        const i = k % total; // 그 사진의 몇 번째 장인지
+        if (i === 0) {
+          // 한 장일 때 경계가 있으면 그 안만 잘라 보낸다 — 복수 입력은 사진 전체를 보낸다
+          sent =
+            !multi && rect && srcImg.current
+              ? await cutPhoto(srcImg.current, rect, photos[n].name)
+              : photos[n];
+          // 복수 입력의 격자 — 앞 사진은 끝났고 이 사진을 시작한다
+          if (multi)
+            setSources((list) =>
+              list.map((s) =>
+                s.id === ids[n]
+                  ? { ...s, state: "running" }
+                  : s.id === ids[n - 1]
+                    ? { ...s, state: "done" }
+                    : s
+              )
+            );
+        }
         const form = new FormData();
         form.append("file", sent);
         form.append("prompt", asked);
@@ -529,7 +696,14 @@ export default function PhotoEditPage() {
         form.append("model", m.name);
         if (seed.trim()) form.append("seed", String(Number(seed) + i));
         for (const [name, typed] of typedParams) form.append(name, typed);
-        setTurn(total > 1 ? `${i + 1}/${total}` : "");
+        setTurn(
+          [
+            photos.length > 1 ? `사진 ${n + 1}/${photos.length}` : "",
+            total > 1 ? `${i + 1}/${total}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        );
         setStage("요청하는 중");
         await runEdit(
           form,
@@ -557,8 +731,15 @@ export default function PhotoEditPage() {
                 settings: [...used, `시드 ${ev.seed}`].join(" · "),
                 prompt: text,
               };
-              setResults((list) => [...list, made].slice(-KEPT_RESULTS));
+              // 그림을 통째로 들고 있는 것은 방금 만든 결과 하나뿐이게, 앞서 만든 것은 서버 주소로 바꾼다
+              setResults((list) => [
+                ...list.map((r) =>
+                  r.image.startsWith("data:") ? { ...r, image: resultUrl(r.file) } : r
+                ),
+                made,
+              ]);
               setShownId(id);
+              if (change) setUsedChanges((list) => [change, ...list]);
               notifyGallery({ type: "added", file });
               // 서버가 뒷정리를 마칠 때까지 미리보기를 치워 결과가 바로 보이게 한다
               setPreview("");
@@ -568,6 +749,11 @@ export default function PhotoEditPage() {
           controller.signal
         );
       }
+      // 끝까지 갔으면 마지막 사진도 끝난 것으로 표시한다
+      if (!failed)
+        setSources((list) =>
+          list.map((s) => (s.state === "running" ? { ...s, state: "done" } : s))
+        );
     } catch (e) {
       setError(
         controller.signal.aborted ? "중지했습니다" : e instanceof Error ? e.message : String(e)
@@ -575,6 +761,8 @@ export default function PhotoEditPage() {
     } finally {
       setRunning(false);
       setPreview("");
+      // 실패·중지로 끝내지 못한 사진은 아직인 것으로 되돌린다
+      setSources((list) => list.map((s) => (s.state === "running" ? { ...s, state: "" } : s)));
       // 끝까지 갔으면 엔진이 켜져 있고, 실패·중지면 서버가 꺼 둔다
       setEngineOn(await fetchEngineOn());
     }
@@ -584,7 +772,7 @@ export default function PhotoEditPage() {
    * 지시문 칸에서 Ctrl+Enter 를 누르면 편집을 시작한다.
    * @param e 키 이벤트
    */
-  function onPromptKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+  function onPromptKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void run();
   }
 
@@ -818,7 +1006,6 @@ export default function PhotoEditPage() {
     const rest = results.filter((x) => x.id !== r.id);
     setResults(rest);
     if (shownId === r.id) setShownId(rest[rest.length - 1]?.id ?? null);
-    if (zoomId === r.id) setZoomId(null);
     notifyGallery({ type: "deleted", file: r.file });
   }
 
@@ -888,12 +1075,37 @@ export default function PhotoEditPage() {
           <div className="mx-auto w-full max-w-[900px] space-y-6 px-4 py-6 landscape:lg:contents">
             <div className="space-y-6 landscape:lg:col-start-1 landscape:lg:row-start-1 landscape:lg:mb-0 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-r landscape:lg:border-border landscape:lg:p-6">
               <div className="space-y-2">
-                <h2 className="text-sm font-semibold tracking-tight">사진</h2>
+                {/* 제목 옆의 "복수 입력" — 켜면 사진을 여러 장 올려 같은 지시로 차례로 편집한다 */}
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold tracking-tight">사진</h2>
+                  <label
+                    className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
+                    title="켜면 사진을 여러 장 올려 같은 지시로 올린 순서대로 한 장씩 편집합니다. 경계는 쓰지 않고 사진 전체를 보냅니다."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={multi}
+                      disabled={running}
+                      onChange={(e) => {
+                        setMulti(e.target.checked);
+                        // 올려 둔 사진이 있으면 목록의 첫 장으로 둔다
+                        if (e.target.checked && file && sources.length === 0) addSources([file]);
+                      }}
+                      className="accent-primary"
+                    />
+                    복수 입력
+                  </label>
+                </div>
                 <input
                   ref={fileRef}
                   type="file"
                   accept="image/*"
-                  onChange={(e) => onPick(e.target.files?.[0] ?? null)}
+                  multiple={multi}
+                  onChange={(e) => {
+                    if (!multi) return onPick(e.target.files?.[0] ?? null);
+                    addSources(Array.from(e.target.files ?? []));
+                    e.target.value = ""; // 같은 파일을 다시 골라도 더해지게 비운다
+                  }}
                   className="text-sm w-full"
                 />
               </div>
@@ -1190,15 +1402,75 @@ export default function PhotoEditPage() {
             </div>
 
             <div className="space-y-6 landscape:lg:col-start-2 landscape:lg:row-span-2 landscape:lg:row-start-1 landscape:lg:min-h-0 landscape:lg:min-w-0 landscape:lg:overflow-y-auto landscape:lg:p-6">
-              {!srcUrl && (
+              {!srcUrl && !multi && (
                 <div className="hidden h-full min-h-48 items-center justify-center rounded-[18px] border border-border bg-muted text-xs text-muted-foreground landscape:lg:flex">
                   사진을 올리면 여기에 원본과 결과가 나옵니다
                 </div>
               )}
 
-              {srcUrl && (
+              {(srcUrl || multi) && (
                 <div className="grid gap-8 md:grid-cols-2 items-start">
-                  <section className="space-y-2">
+                  {/* 복수 입력 — 올린 사진들을 격자로 보인다. 도는 사진은 강조색 테두리, 끝난 사진은 흐리게 "완료" */}
+                  {multi && (
+                    <section className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold tracking-tight">
+                          원본{sources.length > 0 && ` ${sources.length}장`}
+                        </h2>
+                        <button
+                          onClick={() => dropSources()}
+                          disabled={running || sources.length === 0}
+                          className={SMALL_BUTTON}
+                        >
+                          모두 비우기
+                        </button>
+                      </div>
+                      {sources.length === 0 ? (
+                        <div className="flex min-h-48 items-center justify-center rounded-[18px] border border-dashed border-border bg-muted px-4 text-center text-xs text-muted-foreground">
+                          사진 여러 장을 여기에 끌어다 놓으세요
+                        </div>
+                      ) : (
+                        <div className="grid max-h-[70vh] grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2 overflow-y-auto rounded-[18px] border border-border bg-muted p-2 landscape:lg:max-h-[calc(100vh-17rem)]">
+                          {sources.map((s) => (
+                            <div key={s.id} className="relative" title={s.file.name}>
+                              {/* 줄인 그림을 보인다 — 만드는 중이거나 못 만든 사진은 빈 칸 */}
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={s.thumb || undefined}
+                                alt=""
+                                className={`aspect-[2/3] w-full rounded-lg border-2 bg-card object-cover object-top ${
+                                  s.state === "running" ? "border-primary" : "border-transparent"
+                                } ${s.state === "done" ? "opacity-50" : ""}`}
+                              />
+                              {s.state === "done" && (
+                                <span className="absolute left-1 top-1 rounded-full border border-border bg-background/90 px-1.5 text-xs">
+                                  완료
+                                </span>
+                              )}
+                              <button
+                                onClick={() => dropSources(s.id)}
+                                disabled={running}
+                                aria-label={`${s.file.name} 빼기`}
+                                title="이 사진 빼기"
+                                className="absolute right-0.5 top-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-xs leading-none transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                ×
+                              </button>
+                              <span className="block truncate text-xs text-muted-foreground">
+                                {s.file.name}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        올린 순서대로 한 장씩 같은 지시로 편집합니다. 경계는 쓰지 않고 사진 전체를
+                        보냅니다.
+                      </p>
+                    </section>
+                  )}
+                  {/* 한 장의 원본 — 복수 입력 중에는 가려만 두어, 끄면 올려 둔 사진과 경계가 그대로 돌아온다 */}
+                  <section hidden={multi} className="space-y-2">
                     {/* 제목 옆의 "경계" — 켜면 원본 위에 비율을 지키는 사각형이 뜨고 그 안만 모델에 보낸다 */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-sm font-semibold tracking-tight">원본</h2>
@@ -1293,7 +1565,7 @@ export default function PhotoEditPage() {
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           ref={srcImg}
-                          src={srcUrl}
+                          src={srcUrl || undefined}
                           alt="원본 사진"
                           draggable={false}
                           onLoad={(e) =>
@@ -1518,8 +1790,9 @@ export default function PhotoEditPage() {
                         {infoOpen && (
                           <>
                             <p className="text-xs text-muted-foreground tabular-nums">
-                              {shown.model} · {shown.width}×{shown.height}px · {shown.seconds}초 (
-                              {shown.stages.map(([label, sec]) => `${label} ${sec}`).join(" · ")})
+                              {shown.model} · {shown.width}×{shown.height}px · {shown.seconds}초
+                              {shown.stages.length > 0 &&
+                                ` (${shown.stages.map(([label, sec]) => `${label} ${sec}`).join(" · ")})`}
                             </p>
                             <p className="text-xs text-muted-foreground tabular-nums">
                               {shown.settings}
@@ -1538,7 +1811,7 @@ export default function PhotoEditPage() {
             </div>
 
             {/* 만든 결과 — 가로로 넓은 화면은 오른쪽 끝에 세로 한 줄(최근 것이 위), 좁은 화면은 결과 아래에 여러 줄.
-                누르면 화면 가득 크게 본다(가운데에 보이는 결과는 바꾸지 않는다) */}
+                누르면 가운데의 결과 자리에 그 결과를 보여, 거기서 이어서 편집하거나 favorite 로 옮긴다 */}
             <aside className="space-y-3 landscape:lg:col-start-3 landscape:lg:row-span-2 landscape:lg:row-start-1 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-l landscape:lg:border-border landscape:lg:p-3">
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold tracking-tight">만든 결과</h2>
@@ -1552,19 +1825,19 @@ export default function PhotoEditPage() {
                   갤러리
                 </button>
               </div>
-              {results.length === 0 && (
+              {results.length === 0 && !more && (
                 <p className="text-xs text-muted-foreground">
-                  편집하면 여기에 쌓입니다. 누르면 화면 가득 봅니다.
+                  편집하면 여기에 쌓입니다. 누르면 결과에 보입니다.
                 </p>
               )}
               <div className="flex flex-wrap gap-3 landscape:lg:flex-col landscape:lg:flex-nowrap">
                 {[...results].reverse().map((r) => (
                   <div key={r.id} className="relative">
                     <button
-                      onClick={() => setZoomId(r.id)}
+                      onClick={() => setShownId(r.id)}
                       aria-pressed={r.id === shownId}
                       title={r.prompt}
-                      className={`w-28 space-y-1 rounded-lg border p-1 text-left cursor-zoom-in active:scale-95 transition-transform landscape:lg:w-full ${
+                      className={`w-28 space-y-1 rounded-lg border p-1 text-left cursor-pointer active:scale-95 transition-transform landscape:lg:w-full ${
                         r.id === shownId ? "border-primary" : "border-border"
                       }`}
                     >
@@ -1583,6 +1856,7 @@ export default function PhotoEditPage() {
                   </div>
                 ))}
               </div>
+              <div ref={listEnd} className="h-px" />
             </aside>
           </div>
         </div>
@@ -1599,6 +1873,7 @@ export default function PhotoEditPage() {
               onKeep={setKeepForm}
               maxLength={MAX_PROMPT}
               onKeyDown={onPromptKey}
+              used={usedByField}
               action={
                 <button onClick={() => setLibraryOpen(true)} className={SMALL_BUTTON}>
                   저장한 지시문{saved.length > 0 && ` ${saved.length}`}
@@ -1608,7 +1883,12 @@ export default function PhotoEditPage() {
             <div className="flex flex-wrap items-center gap-3 landscape:lg:mt-auto">
               <button
                 onClick={() => void run()}
-                disabled={!file || !change || !picked?.ready || running}
+                disabled={
+                  (multi ? sources.length === 0 : !file) ||
+                  (!change && !keep) ||
+                  !picked?.ready ||
+                  running
+                }
                 className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
               >
                 편집하기
@@ -1889,6 +2169,7 @@ export default function PhotoEditPage() {
                 onChange={(form) => setEditing((prev) => prev && { ...prev, change: form })}
                 onKeep={(form) => setEditing((prev) => prev && { ...prev, keep: form })}
                 maxLength={MAX_PROMPT}
+                used={usedByField}
               />
             </div>
             <div className="flex items-center justify-end gap-2">
@@ -1909,105 +2190,6 @@ export default function PhotoEditPage() {
           </div>
         </div>
       )}
-
-      {/* 화면 가득 크게 보기 — 다른 결과를 열면 확대가 풀리게 결과마다 새로 만든다 */}
-      {zoomed && <ZoomLayer key={zoomed.id} result={zoomed} onClose={() => setZoomId(null)} />}
-    </div>
-  );
-}
-
-/**
- * 화면 가득 크게 보기 — 휠은 포인터 자리를 기준으로 확대·축소하고(배율 한도와 걸음은 갤러리의 자세히 보기와 같다)
- * 확대한 뒤에는 끌어서 옮긴다. 끌지 않고 아무 곳이나 누르면 닫는다(Esc 는 화면이 처리한다).
- * 휠이 뒤의 화면을 스크롤하지 않게 막아야 해서(React 의 onWheel 로는 막지 못한다) 직접 건다.
- * @param result 크게 볼 결과
- * @param onClose 닫을 때 부르는 함수
- * @returns 화면을 덮는 층
- */
-function ZoomLayer({ result, onClose }: { result: Result; onClose: () => void }) {
-  // z 는 배율, x·y 는 옮긴 거리(px, 그림 칸 가운데 기준)
-  const [zoom, setZoom] = useState({ z: 1, x: 0, y: 0 });
-  const layer = useRef<HTMLDivElement | null>(null);
-  const box = useRef<HTMLDivElement | null>(null); // 그림 칸 — 포인터 자리와 옮길 수 있는 한도의 기준
-  const panFrom = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
-  const moved = useRef(false); // 이번 누름이 끌기였는지 — 끌고 난 뒤의 클릭으로는 닫지 않는다
-
-  useEffect(() => {
-    const el = layer.current;
-    const pane = box.current;
-    if (!el || !pane) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // 포인터 아래의 그림 자리가 확대한 뒤에도 포인터 아래에 오게 옮긴 거리를 다시 잡는다
-      const r = pane.getBoundingClientRect();
-      const [mx, my] = [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
-      const up = e.deltaY < 0;
-      setZoom((v) => {
-        const z = Math.min(ZOOM_MAX, Math.max(1, v.z * (up ? ZOOM_STEP : 1 / ZOOM_STEP)));
-        const k = z / v.z;
-        return {
-          z,
-          x: clampPan(mx - (mx - v.x) * k, z, r.width),
-          y: clampPan(my - (my - v.y) * k, z, r.height),
-        };
-      });
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
-  return (
-    <div
-      ref={layer}
-      role="dialog"
-      aria-label={`${result.model} 결과 크게 보기`}
-      onPointerDown={(e) => {
-        moved.current = false;
-        if (zoom.z > 1 && e.button === 0)
-          panFrom.current = { px: e.clientX, py: e.clientY, x: zoom.x, y: zoom.y };
-      }}
-      onPointerMove={(e) => {
-        const from = panFrom.current;
-        const pane = box.current;
-        if (!from || !pane) return;
-        const [dx, dy] = [e.clientX - from.px, e.clientY - from.py];
-        if (!moved.current) {
-          if (Math.hypot(dx, dy) < 4) return; // 손떨림은 클릭으로 본다
-          moved.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }
-        const r = pane.getBoundingClientRect();
-        setZoom({
-          z: zoom.z,
-          x: clampPan(from.x + dx, zoom.z, r.width),
-          y: clampPan(from.y + dy, zoom.z, r.height),
-        });
-      }}
-      onPointerUp={() => (panFrom.current = null)}
-      onPointerCancel={() => (panFrom.current = null)}
-      onClick={() => {
-        if (!moved.current) onClose();
-      }}
-      className={`fixed inset-0 z-50 flex touch-none select-none flex-col gap-2 bg-background/95 p-3 ${
-        zoom.z > 1 ? "cursor-grab" : "cursor-zoom-out"
-      }`}
-    >
-      <p className="text-sm font-semibold tracking-tight">
-        {result.model}{" "}
-        <span className="font-normal text-muted-foreground">
-          {result.seconds}초 · {result.settings}
-        </span>
-      </p>
-      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={result.image}
-          alt={`${result.model} 결과`}
-          draggable={false}
-          style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
-          className="h-full w-full object-contain"
-        />
-      </div>
     </div>
   );
 }

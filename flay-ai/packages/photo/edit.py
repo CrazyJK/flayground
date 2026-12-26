@@ -279,8 +279,17 @@ def source_path(name: str) -> Path:
     return path
 
 
-def list_results() -> list[dict[str, Any]]:
-    """저장 폴더의 결과 전부(favorite 로 옮겨 둔 것 포함) — 갤러리 화면이 쓴다.
+def list_results(
+    limit: int | None = None, after: str = "", origin: str = ""
+) -> list[dict[str, Any]]:
+    """저장 폴더의 결과(favorite 로 옮겨 둔 것 포함) — 갤러리 화면은 전부를, 지시 편집 화면은 나눠서 받는다.
+
+    Args:
+        limit: 이만큼만 돌려준다. None 이면 전부.
+        after: 이 파일 이름의 결과 다음(더 오래된 것)부터 돌려준다. 빈 문자열이면 가장 최근 것부터.
+            그런 이름의 결과가 없으면 빈 목록.
+        origin: "edit" 면 지시 편집으로 만든 결과(만든 정보가 있고 merge·source2 가 없다)만, "merge" 면
+            사진 합성으로 만든 결과만. 빈 문자열이면 가리지 않는다.
 
     Returns:
         최근에 만든 것부터 [{file, created(만든 때, ISO), favorite(favorite 폴더에 있는지), bytes(파일 크기), ...만든 정보}]. 만든 정보는 edit() 가 적은 것
@@ -289,10 +298,20 @@ def list_results() -> list[dict[str, Any]]:
         정보 파일이 없는 결과는 file·created·favorite·bytes 와 그림에서 읽은 width·height 만 든다(그림으로 읽히지 않으면 크기 없이).
     """
     paths = [*save_dir().glob("*.png"), *favorite_dir().glob("*.png")]
+    paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    if after:
+        names = [p.name for p in paths]
+        paths = paths[names.index(after) + 1 :] if after in names else []
     out: list[dict[str, Any]] = []
-    for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True):
+    for path in paths:
+        if limit is not None and len(out) >= limit:
+            break
         side = info_path(path)
         info = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+        if origin:
+            merged = info.get("merge") or info.get("source2")
+            if origin != ("merge" if merged else "edit" if info.get("model") else ""):
+                continue
         if "width" not in info:
             # 만든 정보가 없으면 그림 머리만 읽어 크기를 채운다 — 깨진 파일 하나가 목록 전체를 막지 않게 한다
             try:
@@ -313,6 +332,16 @@ def list_results() -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def used_changes() -> list[str]:
+    """지시 편집으로 만든 결과들의 지시문(바꿀 것) — 화면이 이전에 쓴 지시문을 고르는 목록에 쓴다.
+
+    Returns:
+        최근에 만든 결과의 것부터, 같은 글은 한 번만. 바꿀 것 없이 만든 결과는 빠진다.
+    """
+    texts = (r.get("change", "") for r in list_results(origin="edit"))
+    return list(dict.fromkeys(text for text in texts if text))
 
 
 def _dhash(path: Path) -> int:
@@ -954,7 +983,7 @@ async def edit(
 
     Args:
         data: 원본 사진 파일 내용(브라우저가 올린 그대로 — PNG·JPEG·WebP 등).
-        prompt: 지시문 중 바꿀 것.
+        prompt: 지시문 중 바꿀 것(지킬 것이 있으면 비워도 된다).
         name: 모델 이름(photo.edit.models 의 키).
         seed: 잡음 시드. None 이면 무작위.
         options: 이번 요청에서만 바꿀 값(steps·cfg·guidance·megapixels — apply_options 참고).
@@ -1003,7 +1032,7 @@ async def edit(
     # 바꿀 것을 앞에 둔다 — 앞쪽 지시가 더 잘 먹힌다
     change, keep = prompt.strip(), keep.strip()
     prompt = " ".join(close_lines(t) for t in (change, keep) if t)
-    if not change or len(prompt) > MAX_PROMPT:
+    if not prompt or len(prompt) > MAX_PROMPT:
         raise EditError(f"지시문은 바꿀 것과 지킬 것을 합쳐 1~{MAX_PROMPT}자여야 합니다")
     try:
         opened = Image.open(io.BytesIO(data))

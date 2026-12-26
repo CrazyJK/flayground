@@ -69,7 +69,10 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     cfg = {
         "source_dir": str(tmp_path / "sources"),
         "result_dir": str(tmp_path / "results"),
+        "enhanced_dir": str(tmp_path / "enhanced"),
         "work_dir": str(tmp_path / "work"),
+        "person_min_face": 32,
+        "blur_ratio": 0.6,
     }
     monkeypatch.setattr(P, "portrait_config", lambda: cfg)
     (tmp_path / "sources").mkdir()
@@ -140,6 +143,172 @@ def test_keep_copies_chosen_variants_and_results_can_be_deleted(workspace: Path)
     assert P.list_results() == []
 
 
+def test_delete_source_removes_files_and_work_but_keeps_results(workspace: Path) -> None:
+    P.make_variants("a.jpg", "still", "whole", 2.0, [0], [0], [""], lambda ev: None)
+    saved = P.keep_variants("a.jpg", "still", ["whole_b0_s0_none"])
+    work = P._source_work("a.jpg")
+    # 라이브 포토 — 사진과 영상을 함께 지운다
+    for name in ("b.jpg", "b.mov"):
+        (workspace / "sources" / name).write_bytes(b"x")
+
+    P.delete_source("a.jpg")
+    P.delete_source("b")
+    assert list((workspace / "sources").iterdir()) == []
+    assert not work.exists()
+    assert [r["file"] for r in P.list_results()] == saved  # 보관한 사진은 남는다
+    with pytest.raises(P.PortraitError):
+        P.delete_source("a.jpg")
+
+
+def test_delete_source_is_refused_while_a_scan_runs(workspace: Path) -> None:
+    with P._SCAN_LOCK, pytest.raises(P.PortraitError):
+        P.delete_source("a.jpg")
+    assert (workspace / "sources" / "a.jpg").is_file()
+
+
+def test_person_box_wraps_the_mask_with_margin_inside_the_photo() -> None:
+    mask = np.zeros((200, 300), bool)
+    assert P.person_box(mask) is None
+    mask[50:150, 100:140] = True
+    assert P.person_box(mask, 0.0) == (100, 50, 140, 150)
+    assert P.person_box(mask, 0.1) == (90, 40, 150, 160)  # 긴 변 100 의 10%
+    mask[0:150, 100:140] = True
+    assert P.person_box(mask, 0.1)[1] == 0  # 사진 밖으로 나가지 않는다
+
+
+def test_person_of_face_picks_the_box_whose_top_is_at_the_face() -> None:
+    behind = [0, 0, 300, 600]  # 뒤에 선 큰 사람 — 앞사람의 얼굴이 이 상자 안에도 든다
+    front = [100, 200, 220, 600]
+    boxes = np.array([behind, front], np.float32)
+    assert P.person_of_face(boxes, [140, 210, 180, 260]) == (100, 200, 220, 600)
+    assert P.person_of_face(boxes, [40, 10, 80, 60]) == (0, 0, 300, 600)
+    assert P.person_of_face(boxes, [400, 10, 440, 60]) is None
+    assert P.pad_box((100, 200, 220, 600), 300, 620, 0.1) == (60, 160, 260, 620)
+
+
+def test_extract_person_crops_the_clicked_person_and_keeps_chosen(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = np.full((200, 300, 3), 90, np.uint8)
+    (workspace / "sources" / "a.jpg").write_bytes(P._encode(photo, ".jpg"))
+    clicks: list[tuple[float, float]] = []
+
+    def select(rgb: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:
+        clicks.extend(points)
+        mask = np.zeros(rgb.shape[:2], bool)
+        mask[50:150, 100:140] = True
+        return mask
+
+    monkeypatch.setattr(C, "_select_clicked", select)
+    monkeypatch.setattr(P, "detect_faces", lambda rgb, min_face=0.0: [])
+
+    got = P.extract_person("a.jpg", None, 0.4, 0.5)
+    assert clicks == [(0.4, 0.5)]
+    assert got["note"] == ""  # 사진 하나뿐이라 다른 장면이 없다
+    assert [(c["id"], c["width"], c["height"]) for c in got["items"]] == [("scene", 80, 140)]
+    assert P.load_picks("a.jpg") == got
+    assert P._read_rgb(P.pick_file("a.jpg", "scene")).shape == (140, 80, 3)
+    with pytest.raises(P.PortraitError):
+        P.pick_file("a.jpg", "../scan")
+    # 보관 — 누른 자리가 이름에 들어간다
+    assert P.keep_picks("a.jpg", ["scene"]) == ["a-scene-4050.png"]
+    assert [r["file"] for r in P.list_results()] == ["a-scene-4050.png"]
+    with pytest.raises(P.PortraitError):
+        P.extract_person("a.jpg", None, 1.5, 0.5)
+
+
+def test_extract_person_marks_blurry_video_frames(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cv2
+
+    rng = np.random.default_rng(0)
+    sharp = rng.integers(0, 255, (200, 300, 3), dtype=np.uint8)  # 잔무늬 = 또렷한 프레임
+    soft = cv2.GaussianBlur(sharp, (0, 0), 4)  # 같은 장면이 흔들린 프레임
+    (workspace / "sources" / "a.jpg").write_bytes(P._encode(sharp, ".png"))
+    (workspace / "sources" / "a.mov").write_bytes(b"video")
+    monkeypatch.setattr(P, "_video_info", lambda path: (1.0, 30))
+
+    def select(rgb: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:
+        mask = np.zeros(rgb.shape[:2], bool)
+        mask[50:150, 100:140] = True
+        return mask
+
+    face = {"box": [110, 55, 130, 75], "embedding": np.ones(4, np.float32) / 2}
+    found = {"box": face["box"], "sim": 0.9, "score": 0.5}
+
+    def frames(path: Path, refs: Any, cfg: Any, use: Any, on_progress: Any, stopped: Any) -> None:
+        use(3, 0.1, sharp, found)
+        use(9, 0.3, soft, {**found, "score": 0.4})
+
+    monkeypatch.setattr(C, "_select_clicked", select)
+    monkeypatch.setattr(C, "person_boxes", lambda rgb: np.array([[100, 50, 140, 150]], np.float32))
+    monkeypatch.setattr(P, "detect_faces", lambda rgb, min_face=0.0: [face])
+    monkeypatch.setattr(P, "_each_best_frame", frames)
+
+    got = P.extract_person("a", None, 0.4, 0.5)
+    assert [(c["id"], c["blurry"]) for c in got["items"]] == [
+        ("scene", False),  # 사진은 견줄 것이 없어 표시하지 않는다
+        ("f00000003", False),
+        ("f00000009", True),
+    ]
+    assert got["items"][2]["sharp"] < got["items"][1]["sharp"] * 0.6
+
+
+def test_keep_all_picks_follows_choices_and_skips_blurry_otherwise(workspace: Path) -> None:
+    def put_picks(name: str, blurry: dict[str, bool]) -> None:
+        (workspace / "sources" / name).write_bytes(b"x")
+        folder = P._source_work(name) / "picks"
+        folder.mkdir(parents=True)
+        # 흐린 것만 표시한다 — 표시가 없는 그림은 흐리지 않은 것으로 본다
+        items = [{"id": i, **({"blurry": True} if b else {})} for i, b in blurry.items()]
+        for i in blurry:
+            (folder / f"{i}.png").write_bytes(b"png")
+        (folder / "picks.json").write_text(json.dumps({"point": [0.4, 0.5], "items": items}))
+
+    picks = {"scene": False, "f00000001": False, "f00000002": True}
+    for name in ("b.jpg", "c.jpg", "d.jpg"):
+        put_picks(name, picks)
+
+    # a.jpg 는 뽑아 둔 것이 없고, b 는 고른 대로(흐린 것도), c 는 건너뛰고, d 는 흐리지 않은 것 전부
+    saved = P.keep_all_picks({"b.jpg": ["f00000002"], "c.jpg": [], "gone.jpg": ["scene"]})
+    assert saved == ["b-f00000002-4050.png", "d-scene-4050.png", "d-f00000001-4050.png"]
+    assert {r["file"] for r in P.list_results()} == set(saved)
+
+
+def test_enhance_result_builds_once_keeps_chosen_and_is_cleaned_up(workspace: Path) -> None:
+    photo = np.full((40, 60, 3), 90, np.uint8)
+    (P.result_dir() / "a-scene-4050.png").write_bytes(P._encode(photo, ".png"))
+    file, args = "a-scene-4050.png", ([0, 1], [0, 2], ["", "gpen"])
+
+    events: list[dict[str, Any]] = []
+    P.enhance_result(file, *args, events.append)
+    assert [e["type"] for e in events] == ["variant"] * 8
+    assert {(e["enhance"], e["width"], e["height"]) for e in events} == {(0, 60, 40), (2, 120, 80)}
+    assert P._test_calls == {"upscale": 2, "restore": 4}
+    again: list[dict[str, Any]] = []
+    P.enhance_result(file, *args, again.append)
+    assert again == events and P._test_calls == {"upscale": 2, "restore": 4}
+
+    key = "whole_b1_s2_gpen"
+    work = P.enhanced_variant_file(file, key)
+    assert P._read_rgb(work).shape == (80, 120, 3)
+    assert [r["saved"] for r in P.list_results()] == [0]
+    saved = P.keep_enhanced(file, [key])
+    assert saved == ["a-scene-4050-whole_b1_s2_gpen.png"]
+    assert [r["saved"] for r in P.list_results()] == [1]  # 목록이 저장한 장수를 알려 준다
+
+    for bad_file, bad_key in (("../a.png", key), (file, "../x"), (file, "whole_b2_s0_none")):
+        with pytest.raises(P.PortraitError):
+            P.enhanced_variant_file(bad_file, bad_key)
+    with pytest.raises(P.PortraitError):
+        P.enhance_result(file, [3], [0], [""], events.append)
+
+    P.delete_result(file)
+    assert not work.parent.exists()
+    assert (P.enhanced_dir() / saved[0]).is_file()  # 저장한 것은 남는다
+
+
 def test_unknown_source_and_candidate_are_rejected(workspace: Path) -> None:
     with pytest.raises(P.PortraitError):
         P.load_candidates("../secret.jpg")
@@ -147,3 +316,20 @@ def test_unknown_source_and_candidate_are_rejected(workspace: Path) -> None:
         P.candidate_file("a.jpg", "f1", "face")
     with pytest.raises(P.PortraitError):
         P.variant_file("a.jpg", "still", "crop20_b0_s0_none")
+
+
+def test_allowed_enhances_follows_upscale_limits():
+    """사진 크기에 쓸 수 있는 선명하게 값 — 작은 사진은 전부, 커질수록 큰 배율부터 빠진다."""
+    from packages.photo import cutout as C
+
+    assert P.allowed_enhances(100, 100) == [0, 1, 2, 4]
+    # 4배 결과가 출력 한도를 넘는 크기 — 4배만 빠진다
+    side = int((C.MAX_UPSCALE_OUT / 16) ** 0.5) + 10
+    assert P.allowed_enhances(side, side) == [0, 1, 2]
+    # 2배 결과도 한도를 넘는 크기 — 크기 그대로까지만
+    side = int((C.MAX_UPSCALE_OUT / 4) ** 0.5) + 10
+    assert side * side <= C.MAX_UPSCALE_IN
+    assert P.allowed_enhances(side, side) == [0, 1]
+    # 입력 한도를 넘으면 끔만
+    side = int(C.MAX_UPSCALE_IN**0.5) + 10
+    assert P.allowed_enhances(side, side) == [0]

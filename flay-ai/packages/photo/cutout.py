@@ -623,6 +623,23 @@ def _detect_faces(rgb: np.ndarray) -> np.ndarray:
     return np.hstack([boxes[keep, :4], points[keep].reshape(-1, 10)])
 
 
+def person_boxes(rgb: np.ndarray) -> np.ndarray:
+    """사진에서 사람들의 상자를 찾는다 — 오려 내기가 누른 사람을 고를 때 쓰는 검출기(YOLO)만 돌린다.
+
+    Args:
+        rgb: (H, W, 3) uint8 RGB.
+
+    Returns:
+        [N, 4] float 픽셀 (x1, y1, x2, y2). 없으면 [0, 4].
+    """
+    with _LOCK:
+        _, yolo, imgsz = _models()
+        det = yolo.predict(
+            source=np.ascontiguousarray(rgb[..., ::-1]), classes=[0], imgsz=imgsz, verbose=False
+        )[0]
+    return det.boxes.xyxy.cpu().numpy().reshape(-1, 4)
+
+
 def _select_clicked(rgb: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:
     """클릭마다 대상 하나를 모델로 골라 합친 (H, W) bool 마스크를 돌려준다.
 

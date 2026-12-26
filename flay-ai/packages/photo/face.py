@@ -155,9 +155,9 @@ def restore_faces(
             if x2 <= x1 or y2 <= y1:
                 continue
             inverse[:, 2] -= (x1, y1)
-            size = (x2 - x1, y2 - y1)
-            patch = cv2.warpAffine(restored, inverse, size, flags=cv2.INTER_LINEAR)
-            alpha = cv2.warpAffine(blend, inverse, size, flags=cv2.INTER_LINEAR)[..., None]
+            area = (int(x2 - x1), int(y2 - y1))  # size(모델 한 변)를 덮어쓰면 다음 얼굴에서 틀린다
+            patch = cv2.warpAffine(restored, inverse, area, flags=cv2.INTER_LINEAR)
+            alpha = cv2.warpAffine(blend, inverse, area, flags=cv2.INTER_LINEAR)[..., None]
             region = out[y1:y2, x1:x2]
             out[y1:y2, x1:x2] = np.round(patch * alpha + region * (1 - alpha)).astype(np.uint8)
             done += 1

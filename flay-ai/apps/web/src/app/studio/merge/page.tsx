@@ -40,10 +40,18 @@ const EXTEND_CUT =
 // "머리 모양 맞추기" 를 켜면 지시문에 넣는 문장 — 대상의 머리카락과 배경에 있던 머리카락이 만나는 곳을 한 머리로 잇게 한다
 const MATCH_HAIR =
   "Where the subject's hair meets hair already in the scene, blend them into one natural hairstyle with matching color, length and flow, leaving no visible seam.";
+// 어느 방식의 지시문에나 늘 넣는 문장 — 배경의 모자이크와 그 둘레는 다시 그리지 않고 그대로 두게 한다
+const KEEP_MOSAIC =
+  "Where the scene has mosaic (pixelated) areas, leave those areas and their immediate surroundings exactly as they are: do not redraw, sharpen, smooth or remove them.";
 // 배경 사진을 지운 것이 있으면 지시문에 붙이는 문장
 const FILL_ERASED = "Fill the blank white areas naturally so they match the surrounding scene.";
 // 지운 자리를 칠하는 색 — 화면의 칠과 모델에 보내는 그림을 같게 하려고 토큰 색 대신 쓴다(지시문의 "blank white")
 const ERASED_COLOR = "#ffffff";
+// 배경의 경계를 사진 밖으로 늘린 것이 있으면 지시문에 붙이는 문장
+const FILL_MARGIN =
+  "Extend the scene naturally into the blank white margins around the photo so the whole image looks like one continuous photo.";
+const PAD_MAX = 0.5; // 배경의 경계를 사진 밖으로 늘릴 수 있는 한도(사진 가로·세로 대비 비율)
+const EDGE_SNAP = 0.015; // 배경의 경계 변이 사진 가장자리에서 이 안(사진 대비 비율)이면 가장자리에 붙인다
 const ZOOM_MAX = 8; // 지우개를 켠 동안 배경을 확대하는 한도(배)
 const ZOOM_STEP = 1.2; // 휠 한 칸의 확대 배율
 const POINT_HIT = 12; // 대상 사진의 점에서 이 픽셀 안을 누르면 그 점을 누른 것으로 본다
@@ -59,7 +67,7 @@ const HANDLES = [
 ];
 const CURSORS = ["cursor-nwse-resize", "cursor-nesw-resize"];
 const HANDLE = "absolute h-3 w-3 rounded-full border border-background bg-primary";
-// 대상 사진 위 경계 사각형의 네 변 가운데의 네모 손잡이 — 끌면 그 변을 옮긴다
+// 경계 사각형(대상 사진의 오려 낸 범위 · 배경 사진의 쓸 범위)의 네 변 가운데의 네모 손잡이 — 끌면 그 변을 옮긴다
 const EDGES = [
   {
     side: "top",
@@ -93,6 +101,13 @@ type Mode = "text" | "box" | "paste";
 /** 사진 위의 사각형 — 모두 그 사진 크기 대비 0~1 비율 */
 type Rect = { left: number; top: number; width: number; height: number };
 const WHOLE_PHOTO: Rect = { left: 0, top: 0, width: 1, height: 1 }; // 사진 전체
+// 배경의 경계를 고치는 동안 보이는 범위 — 사진 둘레에 늘릴 수 있는 한도만큼 빈 자리를 둔다
+const FRAME_ROOM: Rect = {
+  left: -PAD_MAX,
+  top: -PAD_MAX,
+  width: 1 + 2 * PAD_MAX,
+  height: 1 + 2 * PAD_MAX,
+};
 /**
  * 고를 수 있는 편집 모델 — ready 는 서버에 파일이 모두 있는지, multi 는 사진을 두 장 받는지,
  * lora 는 설정에 고정된 LoRA 파일(없으면 빈 문자열)
@@ -173,6 +188,7 @@ type MergeState = {
   noText: boolean;
   hair: boolean;
   flip: boolean;
+  frame: Rect | null;
   box: Rect | null;
   boxTilt: number;
   tgBox: Rect | null;
@@ -290,6 +306,51 @@ const EMPTY_SLOT =
  * @returns 0~1 의 값
  */
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/**
+ * 값을 구간 안으로 자른다.
+ * @param v 값
+ * @param lo 구간의 아래 끝
+ * @param hi 구간의 위 끝
+ * @returns lo~hi 의 값
+ */
+const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * 경계 사각형의 한 변을 포인터 자리로 옮긴다 — 맞은편 변과 BOUND_MIN 은 떨어지게 한다.
+ * @param b 지금 사각형(사진 대비 비율)
+ * @param side 옮길 변
+ * @param x 포인터의 가로 비율
+ * @param y 포인터의 세로 비율
+ * @param pad 사진 밖으로 나갈 수 있는 거리(사진 대비 비율) — 0 이면 사진 안에서만
+ * @param snap 사진 가장자리에서 이 거리 안이면 가장자리에 붙인다 — 0 이면 붙이지 않는다
+ * @returns 옮긴 사각형
+ */
+function moveSide(b: Rect, side: Side, x: number, y: number, pad: number, snap: number): Rect {
+  const at = (v: number) => {
+    const c = clampTo(v, -pad, 1 + pad);
+    return Math.abs(c) < snap ? 0 : Math.abs(c - 1) < snap ? 1 : c;
+  };
+  const [right, bottom] = [b.left + b.width, b.top + b.height];
+  if (side === "left") {
+    const left = Math.min(at(x), right - BOUND_MIN);
+    return { ...b, left, width: right - left };
+  }
+  if (side === "top") {
+    const top = Math.min(at(y), bottom - BOUND_MIN);
+    return { ...b, top, height: bottom - top };
+  }
+  if (side === "right") return { ...b, width: Math.max(at(x) - b.left, BOUND_MIN) };
+  return { ...b, height: Math.max(at(y) - b.top, BOUND_MIN) };
+}
+
+/**
+ * 사각형이 사진 전체와 같은지 본다(변을 끌어 계산한 값의 오차는 넘긴다).
+ * @param r 사각형(사진 대비 비율)
+ * @returns 사진 전체면 true
+ */
+const isWhole = (r: Rect) =>
+  [r.left, r.top, r.width - 1, r.height - 1].every((v) => Math.abs(v) < 1e-6);
 
 // 오려 붙인 그림의 가장 작은 크기(배경 높이 대비 높이) — 멀리 있는 작은 대상도 넣을 수 있게 2%
 const SIZE_MIN = 0.02;
@@ -440,7 +501,7 @@ function buildPrompt(mode: Mode, f: Fields, tilted: boolean, hair: boolean): str
       // 끊긴 곳은 늘 이어 그리게 하므로 머리 모양·배경은 "그대로" 라고 못 박지 않는다
       `Keep the subject's position, size, pose, face and clothing the same. ${EXTEND_CUT}` +
       (hair ? ` ${MATCH_HAIR}` : "") +
-      " Keep the rest of the background unchanged." +
+      ` Keep the rest of the background unchanged. ${KEEP_MOSAIC}` +
       // 얼굴을 지키라는 말을 끝에 한 번 더 — 앞의 긴 문장만으로는 얼굴이 바뀌는 일이 있어 짧게 따로 적는다
       " Keep her face." +
       extra
@@ -453,8 +514,8 @@ function buildPrompt(mode: Mode, f: Fields, tilted: boolean, hair: boolean): str
     ? " Keep its shape, colors and details the same as in image 2."
     : ` Keep the person's face, ${hair ? "" : "hairstyle, "}body shape and clothing the same as in image 2.`;
   const scene =
-    " Keep the scene of image 1 unchanged. Match the lighting, color tone and perspective of the scene" +
-    " and add natural shadows so it looks photographed there." +
+    ` Keep the scene of image 1 unchanged. ${KEEP_MOSAIC} Match the lighting, color tone and perspective` +
+    " of the scene and add natural shadows so it looks photographed there." +
     (hair ? ` ${MATCH_HAIR}` : "");
   if (mode === "box")
     return (
@@ -483,12 +544,17 @@ function buildPrompt(mode: Mode, f: Fields, tilted: boolean, hair: boolean): str
  */
 /**
  * 저장돼 있던 추가 지시를 칸들로 읽는다 — 칸이 하나였을 때 저장한 문자열은 켠 칸 하나로, 읽을 것이 없으면 끈 빈 칸 하나로.
+ * 칸에 붙인 이름(label)은 함께 되살린다.
  * @param value 저장된 값(브라우저가 기억한 선택이나 결과의 만든 정보에서 꺼낸 것)
  */
 function toExtras(value: unknown): Extra[] {
   const cells = (Array.isArray(value) ? value : [{ on: true, value }])
     .filter((x) => typeof x?.value === "string" && x.value)
-    .map((x) => ({ on: x.on === true, value: x.value as string }));
+    .map((x) => ({
+      on: x.on === true,
+      value: x.value as string,
+      ...(typeof x.label === "string" && x.label ? { label: x.label } : {}),
+    }));
   return cells.length ? cells : [{ on: false, value: "" }];
 }
 
@@ -619,8 +685,8 @@ async function cropCut(src: string, at: Rect, w: number, h: number, rect: Rect):
 }
 
 /**
- * 배경 사진에서 지운 자리를 흰색으로 칠하고, 그 위에 상자 테두리나 오려 낸 그림을 그려 PNG 로 만든다. 긴 변은
- * MAX_SIDE 로 줄인다.
+ * 배경 사진에서 지운 자리를 흰색으로 칠하고, 그 위에 상자 테두리나 오려 낸 그림을 그려 PNG 로 만든다. 경계가
+ * 있으면 그 안만 남기고, 경계가 사진 밖으로 나간 자리는 흰색으로 둔다. 긴 변은 MAX_SIDE 로 줄인다.
  * @param bgUrl 배경 사진 URL
  * @param bgW 배경의 원래 가로(픽셀)
  * @param bgH 배경의 원래 세로(픽셀)
@@ -628,6 +694,7 @@ async function cropCut(src: string, at: Rect, w: number, h: number, rect: Rect):
  *   그림과 그 자리, 좌우를 뒤집을지, 시계 방향으로 기울일 각도, 흐리게 할 정도, 아래쪽 끝을 서서히 지우는 길이 — 뒤의
  *   둘은 그림 높이 대비 비율). 그릴 것이 없으면 null
  * @param erased 배경에서 지운 칠들
+ * @param frame 남길 경계(배경 대비 비율, 사진 밖으로 나가도 된다) — null 이면 사진 전체
  * @returns 만든 PNG
  */
 async function composeImage(
@@ -638,15 +705,22 @@ async function composeImage(
     | { box: Rect; tilt: number }
     | { image: string; rect: Rect; flip: boolean; tilt: number; blur: number; fade: number }
     | null,
-  erased: Erased[]
+  erased: Erased[],
+  frame: Rect | null
 ): Promise<Blob> {
-  const scale = Math.min(1, MAX_SIDE / Math.max(bgW, bgH));
+  const rect = frame ?? WHOLE_PHOTO;
+  const scale = Math.min(1, MAX_SIDE / Math.max(rect.width * bgW, rect.height * bgH));
+  // 배경 사진을 그리는 크기 — 아래의 자리 계산은 모두 이 크기의 사진 좌표로 한다
+  const [w, h] = [Math.round(bgW * scale), Math.round(bgH * scale)];
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bgW * scale);
-  canvas.height = Math.round(bgH * scale);
+  canvas.width = Math.max(1, Math.round(rect.width * w));
+  canvas.height = Math.max(1, Math.round(rect.height * h));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas 를 쓸 수 없습니다");
-  const { width: w, height: h } = canvas;
+  // 사진 밖으로 나간 자리는 지운 자리와 같은 색으로 두고, 경계의 왼쪽 위를 원점으로 옮겨 그린다
+  ctx.fillStyle = ERASED_COLOR;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(-Math.round(rect.left * w), -Math.round(rect.top * h));
   ctx.drawImage(await loadImage(bgUrl), 0, 0, w, h);
   // 지운 자리 — 화면의 칠과 같게 끝이 둥근 선과 첫 점의 원(점 하나짜리 칠)으로 칠한다
   ctx.save();
@@ -666,7 +740,7 @@ async function composeImage(
   if ("box" in mark) {
     const b = mark.box;
     ctx.strokeStyle = MARK_COLOR;
-    ctx.lineWidth = Math.max(4, Math.max(w, h) * 0.006);
+    ctx.lineWidth = Math.max(4, Math.max(canvas.width, canvas.height) * 0.006);
     ctx.translate((b.left + b.width / 2) * w, (b.top + b.height / 2) * h);
     ctx.rotate((mark.tilt * Math.PI) / 180);
     ctx.strokeRect((-b.width * w) / 2, (-b.height * h) / 2, b.width * w, b.height * h);
@@ -732,6 +806,9 @@ export default function PhotoMergePage() {
   const [brush, setBrush] = useState(5); // 지우개 굵기 — 지름이 배경 가로의 몇 % 인지
   const [hover, setHover] = useState<[number, number] | null>(null); // 지우개 포인터의 자리(배경 대비 비율)
   const [view, setView] = useState<View>(NO_ZOOM); // 지우개를 켠 동안 배경을 확대해 보는 상태
+  // 배경 사진에서 합성에 쓸 경계(배경 대비 비율, 사진 밖으로 나가도 된다) — 없으면 사진 전체
+  const [frame, setFrame] = useState<Rect | null>(null);
+  const [framing, setFraming] = useState(false); // 경계를 고치는 중인지 — 켠 동안 배경 위의 끌기는 경계의 변만 옮긴다
   const [flip, setFlip] = useState(false); // 대상을 좌우로 뒤집어 쓸지 — 대상 사진도 뒤집어 보인다
   const [tilt, setTilt] = useState(0); // 오려 붙인 그림의 기울기(도, 시계 방향이 +)
   const [soft, setSoft] = useState(0); // 오려 붙인 그림을 흐리게 하는 정도(0~100 칸)
@@ -772,11 +849,12 @@ export default function PhotoMergePage() {
   const aborter = useRef<AbortController | null>(null);
   const nextId = useRef(1);
   const cutReq = useRef(0); // 마지막 오려 내기 요청 번호 — 늦게 온 옛 응답은 버린다
-  const bgBox = useRef<HTMLDivElement | null>(null); // 배경 사진 래퍼
+  const bgBox = useRef<HTMLDivElement | null>(null); // 배경 사진과 크기가 같은 칸 — 포인터 자리의 기준
+  const bgStage = useRef<HTMLDivElement | null>(null); // 배경에서 지금 보이는 범위(seen)를 담는 칸
   const skipClick = useRef(false); // 경계 사각형의 변을 끈 뒤에 오는 클릭은 점 찍기로 치지 않는다
   // 배경이나 대상 위에서 끄는 중인 것 — 상자(시작점), 오려 낸 그림 옮기기(포인터와 중심의 차이),
   // 오려 낸 그림 크기 바꾸기, 오려 낸 그림 기울이기, 대상 위 경계 사각형의 한 변 옮기기, 배경 지우기,
-  // 확대한 배경 옮기기(누른 자리의 화면 좌표와 그때 옮겨져 있던 거리)
+  // 확대한 배경 옮기기(누른 자리의 화면 좌표와 그때 옮겨져 있던 거리), 배경 경계의 한 변 옮기기
   const drag = useRef<
     | { kind: "box"; x: number; y: number }
     | { kind: "move"; dx: number; dy: number }
@@ -785,6 +863,7 @@ export default function PhotoMergePage() {
     | { kind: "bound"; side: Side }
     | { kind: "erase" }
     | { kind: "pan"; px: number; py: number; x: number; y: number }
+    | { kind: "frame"; side: Side }
     | null
   >(null);
 
@@ -799,6 +878,15 @@ export default function PhotoMergePage() {
   // 사진의 가로 ÷ 세로 — 기운 상자를 계산할 때 쓴다(사진을 읽기 전에는 1)
   const bgAspect = bgSize ? bgSize[0] / bgSize[1] : 1;
   const tgAspect = tgSize ? tgSize[0] / tgSize[1] : 1;
+  // 배경 칸에 보이는 범위(배경 대비 비율) — 평소에는 보낼 그림과 같은 경계 안, 경계를 고치는 동안에는 사진과 그 둘레
+  const seen = framing ? FRAME_ROOM : (frame ?? WHOLE_PHOTO);
+  // 경계가 사진 밖으로 나갔는지 — 나간 자리는 흰색으로 보내고 지시문에 이어 그리라는 문장을 붙인다
+  const padded =
+    !!frame &&
+    (frame.left < -1e-6 ||
+      frame.top < -1e-6 ||
+      frame.left + frame.width > 1 + 1e-6 ||
+      frame.top + frame.height > 1 + 1e-6);
   const edited = custom[mode] !== undefined; // 이 방식의 지시문을 직접 고쳤는지
   // 켠 LoRA 가 설정에 적어 둔 문장 — 입력 칸으로 조립한 지시문 끝에 붙인다
   const loraPrompt = choosable
@@ -810,6 +898,7 @@ export default function PhotoMergePage() {
     buildPrompt(mode, fields, boxTilt !== 0, hair) +
       (noText ? ` ${REMOVE_TEXT}` : "") +
       (erased.length > 0 ? ` ${FILL_ERASED}` : "") +
+      (padded ? ` ${FILL_MARGIN}` : "") +
       loraPrompt;
   const shown = results.find((r) => r.id === shownId) ?? null;
   // 오려 낸 그림이 배경 위에서 차지하는 사각형(비율) — 높이가 size, 가로는 두 그림의 비율로 맞춘다
@@ -895,14 +984,14 @@ export default function PhotoMergePage() {
   // 그 크기를 바꾼다. React 의 wheel 은 passive 라 화면 스크롤을 막지 못해 직접 건다. 배경을 나중에 올려
   // 래퍼가 새로 생길 때도 걸리게 bgUrl 을 함께 본다.
   useEffect(() => {
-    const el = bgBox.current;
-    const frame = el?.parentElement; // 확대해도 크기가 그대로인 바깥 칸
-    if (!el || !frame || running || !(erasing || (mode === "paste" && cut))) return;
+    const el = bgStage.current;
+    const holder = el?.parentElement; // 확대해도 크기가 그대로인 바깥 칸
+    if (!el || !holder || running || !(erasing || (mode === "paste" && cut))) return;
     const onWheel = (e: WheelEvent) => {
       if (erasing) {
         e.preventDefault();
         // 포인터 아래의 사진 자리가 확대한 뒤에도 포인터 아래에 오도록 옮긴 거리를 다시 잡는다
-        const r = frame.getBoundingClientRect();
+        const r = holder.getBoundingClientRect();
         const [u, v] = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
         setView((now) => {
           const z = Math.min(
@@ -933,7 +1022,7 @@ export default function PhotoMergePage() {
   }, [zoom]);
 
   /**
-   * 배경 사진을 바꾼다 — 그려 둔 상자와 지운 칠은 비우고 확대도 푼다.
+   * 배경 사진을 바꾼다 — 그려 둔 상자와 지운 칠, 경계는 비우고 확대도 푼다.
    * @param f 새 사진(없거나 그림이 아니면 그대로 둔다)
    */
   function pickBackground(f: File | null | undefined) {
@@ -944,8 +1033,23 @@ export default function PhotoMergePage() {
     setBgSize(null);
     setBox(null);
     setErased([]);
+    setFrame(null);
     setView(NO_ZOOM);
     setError("");
+  }
+
+  /**
+   * 배경 위의 포인터 위치를 배경 사진 대비 비율로 바꾼다 — 보이는 범위(seen) 밖으로는 나가지 않는다.
+   * @param e 배경 칸의 마우스·포인터 이벤트
+   * @returns [가로 비율, 세로 비율] — 경계를 사진 밖으로 늘렸으면 0~1 을 벗어날 수 있다
+   */
+  function bgRatio(e: React.MouseEvent<HTMLElement>): [number, number] {
+    const r = bgBox.current?.getBoundingClientRect();
+    if (!r) return [0, 0];
+    return [
+      clampTo((e.clientX - r.left) / r.width, seen.left, seen.left + seen.width),
+      clampTo((e.clientY - r.top) / r.height, seen.top, seen.top + seen.height),
+    ];
   }
 
   /**
@@ -1171,6 +1275,7 @@ export default function PhotoMergePage() {
       setNoText(m.noText);
       setHair(m.hair === true); // 이 항목이 생기기 전에 만든 결과에는 없다
       setFlip(m.flip);
+      setFrame(m.frame ?? null); // 이 항목이 생기기 전에 만든 결과에는 없다
       setBox(m.box);
       setBoxTilt(m.boxTilt);
       setTgBox(m.tgBox);
@@ -1281,14 +1386,19 @@ export default function PhotoMergePage() {
    * 배경 위에서 누르기 시작 — 상자 방식은 새 상자(모서리 손잡이를 눌렀으면 그 상자의 크기 바꾸기, 위쪽
    * 손잡이를 눌렀으면 기울이기)를, 오려 붙이기는 그림의 모서리 손잡이를 눌렀을 때
    * 크기 바꾸기를, 위쪽 손잡이를 눌렀을 때 기울이기를, 그림 위를 눌렀을 때 옮기기를 시작한다. 지우개를 켠
-   * 동안에는 그보다 먼저 왼쪽 버튼은 새 칠을, 오른쪽 버튼은 확대한 배경 옮기기를 시작한다.
-   * @param e 배경 래퍼의 포인터 이벤트
+   * 동안에는 그보다 먼저 왼쪽 버튼은 새 칠을, 오른쪽 버튼은 확대한 배경 옮기기를 시작한다. 경계를 고치는
+   * 동안에는 경계의 변 손잡이를 눌렀을 때만 그 변을 끈다.
+   * @param e 배경 칸의 포인터 이벤트
    */
   function onBgPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (running || (e.button !== 0 && !(erasing && e.button === 2 && view.z > 1))) return;
-    const [x, y] = ratioOf(e);
+    const [x, y] = bgRatio(e);
     const target = e.target as HTMLElement;
-    if (erasing && e.button === 2) {
+    if (framing) {
+      const side = target.dataset.frame as Side | undefined;
+      if (!side) return;
+      drag.current = { kind: "frame", side };
+    } else if (erasing && e.button === 2) {
       drag.current = { kind: "pan", px: e.clientX, py: e.clientY, x: view.x, y: view.y };
     } else if (erasing) {
       // 누르기만 해도 그 자리가 지워진다
@@ -1317,11 +1427,12 @@ export default function PhotoMergePage() {
 
   /**
    * 배경 위에서 움직이는 중 — 지우개를 켰으면 포인터 자리의 원을 따라 옮기고, 끄는 중이면 상자를 넓히거나
-   * 오려 낸 그림을 옮기거나 그 크기·기울기를 바꾸거나, 배경을 지우거나, 확대한 배경을 옮긴다.
-   * @param e 배경 래퍼의 포인터 이벤트
+   * 오려 낸 그림을 옮기거나 그 크기·기울기를 바꾸거나, 배경을 지우거나, 확대한 배경을 옮기거나, 경계의 변을
+   * 옮긴다.
+   * @param e 배경 칸의 포인터 이벤트
    */
   function onBgPointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    const [x, y] = ratioOf(e);
+    const [x, y] = bgRatio(e);
     if (erasing) setHover([x, y]);
     const d = drag.current;
     if (!d) return;
@@ -1333,6 +1444,9 @@ export default function PhotoMergePage() {
         if (!last || (tip[0] === x && tip[1] === y)) return list;
         return [...list.slice(0, -1), { ...last, pts: [...last.pts, [x, y]] }];
       });
+    else if (d.kind === "frame")
+      // 잡은 변만 포인터 자리로 옮긴다 — 사진 밖으로는 PAD_MAX 까지, 사진 가장자리 가까이에서는 가장자리에 붙는다
+      setFrame((f) => moveSide(f ?? WHOLE_PHOTO, d.side, x, y, PAD_MAX, EDGE_SNAP));
     else if (d.kind === "pan") {
       // 포인터가 움직인 만큼(바깥 칸 크기 대비) 옮긴다
       const frame = e.currentTarget.parentElement?.getBoundingClientRect();
@@ -1343,7 +1457,12 @@ export default function PhotoMergePage() {
           y: clampPan(d.y + (e.clientY - d.py) / frame.height, now.z),
         }));
     } else if (d.kind === "box") setBox(spanRect(d.x, d.y, x, y, boxTilt, bgAspect));
-    else if (d.kind === "move") setPlace({ x: clamp01(x - d.dx), y: clamp01(y - d.dy) });
+    else if (d.kind === "move")
+      // 그림의 중심은 보이는 범위 안에 둔다
+      setPlace({
+        x: clampTo(x - d.dx, seen.left, seen.left + seen.width),
+        y: clampTo(y - d.dy, seen.top, seen.top + seen.height),
+      });
     else if (d.kind === "resize" && cut && bgSize) {
       // 중심은 그대로 두고, 중심에서 포인터까지의 거리(배경 높이 대비)를 그림 대각선의 절반으로 삼아 높이를
       // 정한다 — 그림을 기울여도 같다
@@ -1356,10 +1475,11 @@ export default function PhotoMergePage() {
     }
   }
 
-  /** 끌기를 마친다 — 너무 작은 상자(그냥 누른 것)는 지운다. */
+  /** 끌기를 마친다 — 너무 작은 상자(그냥 누른 것)는 지우고, 사진 전체로 돌아온 경계는 없는 것으로 한다. */
   function onBgPointerUp() {
     if (drag.current?.kind === "box")
       setBox((b) => (b && b.width > 0.01 && b.height > 0.01 ? b : null));
+    else if (drag.current?.kind === "frame") setFrame((f) => (f && isWhole(f) ? null : f));
     drag.current = null;
   }
 
@@ -1399,20 +1519,7 @@ export default function PhotoMergePage() {
     if (d.kind === "bound") {
       // 잡은 변만 포인터 자리로 옮긴다 — 사진 안에서, 맞은편 변과 BOUND_MIN 은 떨어지게
       const { side } = d;
-      setBounds((b) => {
-        if (!b) return b;
-        const [right, bottom] = [b.left + b.width, b.top + b.height];
-        if (side === "left") {
-          const left = Math.min(clamp01(x), right - BOUND_MIN);
-          return { ...b, left, width: right - left };
-        }
-        if (side === "top") {
-          const top = Math.min(clamp01(y), bottom - BOUND_MIN);
-          return { ...b, top, height: bottom - top };
-        }
-        if (side === "right") return { ...b, width: Math.max(clamp01(x) - b.left, BOUND_MIN) };
-        return { ...b, height: Math.max(clamp01(y) - b.top, BOUND_MIN) };
-      });
+      setBounds((b) => b && moveSide(b, side, x, y, 0, 0));
     } else if (d.kind === "box") setTgBox(spanRect(d.x, d.y, x, y, tgTilt, tgAspect));
     else if (d.kind === "rotate" && tgBox)
       setTgTilt(
@@ -1464,7 +1571,7 @@ export default function PhotoMergePage() {
     setStage("요청하는 중");
     setRunning(true);
     try {
-      // 상자·오려 붙이기와 배경을 지운 경우는 화면에서 배경 위에 그린 한 장을 첫째 사진으로 보낸다
+      // 상자·오려 붙이기와 배경을 지웠거나 경계를 둔 경우는 화면에서 배경 위에 그린 한 장을 첫째 사진으로 보낸다
       const mark =
         mode === "box" && box
           ? { box, tilt: boxTilt }
@@ -1479,8 +1586,8 @@ export default function PhotoMergePage() {
               }
             : null;
       const main: Blob =
-        mark || erased.length > 0
-          ? await composeImage(bgUrl, bgSize[0], bgSize[1], mark, erased)
+        mark || erased.length > 0 || frame
+          ? await composeImage(bgUrl, bgSize[0], bgSize[1], mark, erased, frame)
           : bgFile;
       const form = new FormData();
       form.append("file", main, bgFile.name);
@@ -1511,6 +1618,7 @@ export default function PhotoMergePage() {
         noText,
         hair,
         flip,
+        frame,
         box,
         boxTilt,
         tgBox,
@@ -1810,13 +1918,17 @@ export default function PhotoMergePage() {
             </div>
             {bgUrl ? (
               <>
-                {/* 바깥 칸은 크기가 그대로고, 안쪽 래퍼(사진과 크기가 같다)만 확대·이동한다 */}
+                {/* 바깥 칸은 크기가 그대로고, 그 안의 칸(보이는 범위 seen 과 크기가 같다)만 확대·이동한다. 사진과
+                    그 위에 겹치는 것들은 다시 그 안의 사진 칸(사진과 크기가 같다)에 두어, 보이는 범위가 사진과 달라도
+                    (경계 안만 보이거나 사진 둘레까지 보이거나) 모두 사진 대비 비율로 놓는다 */}
                 <div
                   className={`${PHOTO_BOX} ${PHOTO_MAX}`}
-                  // 사진이 칸보다 작아도 칸의 가로(와 최대 높이)에 맞게 키워 보인다
+                  // 보이는 범위가 칸보다 작아도 칸의 가로(와 최대 높이)에 맞게 키워 보인다
                   style={
                     bgSize
-                      ? { width: `min(100%, calc(var(--photo-max) * ${bgSize[0] / bgSize[1]}))` }
+                      ? {
+                          width: `min(100%, calc(var(--photo-max) * ${(seen.width * bgSize[0]) / (seen.height * bgSize[1])}))`,
+                        }
                       : undefined
                   }
                 >
@@ -1829,136 +1941,198 @@ export default function PhotoMergePage() {
                     onContextMenu={(e) => {
                       if (erasing) e.preventDefault(); // 오른쪽 버튼은 확대한 배경을 옮기는 데 쓴다
                     }}
-                    ref={bgBox}
-                    className={`relative touch-none select-none ${erasing ? "cursor-none" : mode === "box" ? "cursor-crosshair" : ""}`}
-                    style={
-                      view.z > 1
-                        ? {
-                            transform: `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.z})`,
-                            transformOrigin: "0 0",
-                          }
-                        : undefined
-                    }
+                    ref={bgStage}
+                    className={`relative touch-none select-none ${erasing ? "cursor-none" : mode === "box" && !framing ? "cursor-crosshair" : ""}`}
+                    style={{
+                      // 사진을 읽기 전에는 높이를 사진 칸의 그림이 정한다
+                      aspectRatio: bgSize
+                        ? `${seen.width * bgSize[0]} / ${seen.height * bgSize[1]}`
+                        : undefined,
+                      ...(view.z > 1 && {
+                        transform: `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.z})`,
+                        transformOrigin: "0 0",
+                      }),
+                    }}
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={bgUrl}
-                      alt="배경 사진"
-                      draggable={false}
-                      onLoad={(e) =>
-                        setBgSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])
+                    <div
+                      ref={bgBox}
+                      className={bgSize ? "absolute" : "relative"}
+                      style={
+                        bgSize
+                          ? {
+                              left: `${(-seen.left / seen.width) * 100}%`,
+                              top: `${(-seen.top / seen.height) * 100}%`,
+                              width: `${100 / seen.width}%`,
+                              height: `${100 / seen.height}%`,
+                            }
+                          : undefined
                       }
-                      className={`${PHOTO} w-full`}
-                    />
-                    {bgSize && erased.length > 0 && (
-                      // 지운 자리 — 모델에 보내는 그림과 같게 흰색으로 칠한다(점 하나짜리 칠도 보이게 첫 점에 원)
-                      <svg
-                        viewBox={`0 0 ${bgSize[0]} ${bgSize[1]}`}
-                        preserveAspectRatio="none"
-                        className="pointer-events-none absolute inset-0 h-full w-full"
-                      >
-                        {erased.map((stroke, i) => (
-                          <g key={i}>
-                            <circle
-                              cx={stroke.pts[0][0] * bgSize[0]}
-                              cy={stroke.pts[0][1] * bgSize[1]}
-                              r={stroke.r * bgSize[0]}
-                              fill={ERASED_COLOR}
-                            />
-                            <polyline
-                              points={stroke.pts
-                                .map(([x, y]) => `${x * bgSize[0]},${y * bgSize[1]}`)
-                                .join(" ")}
-                              fill="none"
-                              stroke={ERASED_COLOR}
-                              strokeWidth={2 * stroke.r * bgSize[0]}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </g>
-                        ))}
-                      </svg>
-                    )}
-                    {mode === "box" && box && (
-                      // 상자 — 모델에 그려 보내는 표시와 같은 색이라 토큰 색이 아닌 MARK_COLOR 를 쓴다
-                      <div
-                        className="pointer-events-none absolute"
-                        style={{
-                          left: `${box.left * 100}%`,
-                          top: `${box.top * 100}%`,
-                          width: `${box.width * 100}%`,
-                          height: `${box.height * 100}%`,
-                          border: `2px solid ${MARK_COLOR}`,
-                          rotate: `${boxTilt}deg`,
-                        }}
-                      >
-                        {!erasing && boxHandles(false)}
-                      </div>
-                    )}
-                    {mode === "paste" && cut && cutRect && !erasing && (
-                      // 오려 낸 그림 — 안쪽을 끌어 옮기고, 모서리 손잡이를 끌거나 휠을 굴려 크기를 바꾸고,
-                      // 위쪽 손잡이를 끌어 기울인다. 지우개를 켠 동안에는 그리지 않는다(그림 밑의 배경을 지울 수 있게 —
-                      // 자리·크기·기울기는 그대로라 끄면 제자리에 다시 보인다)
-                      <div
-                        data-cut
-                        className="absolute cursor-move outline-1 outline-dashed outline-primary"
-                        style={{
-                          left: `${cutRect.left * 100}%`,
-                          top: `${cutRect.top * 100}%`,
-                          width: `${cutRect.width * 100}%`,
-                          height: `${cutRect.height * 100}%`,
-                          rotate: `${tilt}deg`,
-                          // 안의 그림이 흐리게 정도를 이 칸의 높이 대비(cqh)로 잡게 한다
-                          containerType: "size",
-                        }}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={cut.image}
-                          alt="오려 낸 대상"
-                          draggable={false}
-                          className={`block h-full w-full max-w-none ${flip ? "-scale-x-100" : ""}`}
+                    >
+                      {frame && (
+                        // 경계 안 — 사진 밖으로 나간 자리는 모델에 보내는 그림과 같게 흰색으로 보인다
+                        <div
+                          className="pointer-events-none absolute"
                           style={{
-                            opacity: 1 - seeThrough / 100,
-                            filter: soft ? `blur(${soft * SOFT_UNIT * 100}cqh)` : undefined,
-                            maskImage: fade
-                              ? `linear-gradient(to bottom, #000 ${100 - fade}%, transparent)`
-                              : undefined,
+                            left: `${frame.left * 100}%`,
+                            top: `${frame.top * 100}%`,
+                            width: `${frame.width * 100}%`,
+                            height: `${frame.height * 100}%`,
+                            background: ERASED_COLOR,
                           }}
                         />
-                        {HANDLES.map((h) => (
-                          <span
-                            key={h.corner}
-                            data-handle
-                            className={`${HANDLE} ${h.at} ${CURSORS[h.diag]}`}
-                          />
-                        ))}
-                        <span data-rotate title="끌어서 기울입니다" className={TURN_HANDLE} />
-                      </div>
-                    )}
-                    {erasing && hover && (
-                      // 지우개 포인터 — 굵기만큼의 원. 밝은 사진에서도 어두운 사진에서도 보이게 흰 테두리에 검은
-                      // 바깥선을 둘러, 토큰 색 대신 흰색·검은색을 쓴다
-                      <span
-                        className="pointer-events-none absolute aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full border border-white outline-1 outline-black"
-                        style={{
-                          left: `${hover[0] * 100}%`,
-                          top: `${hover[1] * 100}%`,
-                          width: `${brush}%`,
-                        }}
+                      )}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={bgUrl}
+                        alt="배경 사진"
+                        draggable={false}
+                        onLoad={(e) =>
+                          setBgSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])
+                        }
+                        className={
+                          bgSize
+                            ? "absolute inset-0 block h-full w-full max-w-none"
+                            : `${PHOTO} w-full`
+                        }
                       />
-                    )}
+                      {bgSize && erased.length > 0 && (
+                        // 지운 자리 — 모델에 보내는 그림과 같게 흰색으로 칠한다(점 하나짜리 칠도 보이게 첫 점에 원)
+                        <svg
+                          viewBox={`0 0 ${bgSize[0]} ${bgSize[1]}`}
+                          preserveAspectRatio="none"
+                          className="pointer-events-none absolute inset-0 h-full w-full"
+                        >
+                          {erased.map((stroke, i) => (
+                            <g key={i}>
+                              <circle
+                                cx={stroke.pts[0][0] * bgSize[0]}
+                                cy={stroke.pts[0][1] * bgSize[1]}
+                                r={stroke.r * bgSize[0]}
+                                fill={ERASED_COLOR}
+                              />
+                              <polyline
+                                points={stroke.pts
+                                  .map(([x, y]) => `${x * bgSize[0]},${y * bgSize[1]}`)
+                                  .join(" ")}
+                                fill="none"
+                                stroke={ERASED_COLOR}
+                                strokeWidth={2 * stroke.r * bgSize[0]}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </g>
+                          ))}
+                        </svg>
+                      )}
+                      {mode === "box" && box && (
+                        // 상자 — 모델에 그려 보내는 표시와 같은 색이라 토큰 색이 아닌 MARK_COLOR 를 쓴다
+                        <div
+                          className="pointer-events-none absolute"
+                          style={{
+                            left: `${box.left * 100}%`,
+                            top: `${box.top * 100}%`,
+                            width: `${box.width * 100}%`,
+                            height: `${box.height * 100}%`,
+                            border: `2px solid ${MARK_COLOR}`,
+                            rotate: `${boxTilt}deg`,
+                          }}
+                        >
+                          {!erasing && !framing && boxHandles(false)}
+                        </div>
+                      )}
+                      {mode === "paste" && cut && cutRect && !erasing && (
+                        // 오려 낸 그림 — 안쪽을 끌어 옮기고, 모서리 손잡이를 끌거나 휠을 굴려 크기를 바꾸고,
+                        // 위쪽 손잡이를 끌어 기울인다. 지우개를 켠 동안에는 그리지 않는다(그림 밑의 배경을 지울 수 있게 —
+                        // 자리·크기·기울기는 그대로라 끄면 제자리에 다시 보인다)
+                        <div
+                          data-cut
+                          className={`absolute outline-1 outline-dashed outline-primary ${framing ? "pointer-events-none" : "cursor-move"}`}
+                          style={{
+                            left: `${cutRect.left * 100}%`,
+                            top: `${cutRect.top * 100}%`,
+                            width: `${cutRect.width * 100}%`,
+                            height: `${cutRect.height * 100}%`,
+                            rotate: `${tilt}deg`,
+                            // 안의 그림이 흐리게 정도를 이 칸의 높이 대비(cqh)로 잡게 한다
+                            containerType: "size",
+                          }}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={cut.image}
+                            alt="오려 낸 대상"
+                            draggable={false}
+                            className={`block h-full w-full max-w-none ${flip ? "-scale-x-100" : ""}`}
+                            style={{
+                              opacity: 1 - seeThrough / 100,
+                              filter: soft ? `blur(${soft * SOFT_UNIT * 100}cqh)` : undefined,
+                              maskImage: fade
+                                ? `linear-gradient(to bottom, #000 ${100 - fade}%, transparent)`
+                                : undefined,
+                            }}
+                          />
+                          {HANDLES.map((h) => (
+                            <span
+                              key={h.corner}
+                              data-handle
+                              className={`${HANDLE} ${h.at} ${CURSORS[h.diag]}`}
+                            />
+                          ))}
+                          <span data-rotate title="끌어서 기울입니다" className={TURN_HANDLE} />
+                        </div>
+                      )}
+                      {erasing && hover && (
+                        // 지우개 포인터 — 굵기만큼의 원. 밝은 사진에서도 어두운 사진에서도 보이게 흰 테두리에 검은
+                        // 바깥선을 둘러, 토큰 색 대신 흰색·검은색을 쓴다
+                        <span
+                          className="pointer-events-none absolute aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full border border-white outline-1 outline-black"
+                          style={{
+                            left: `${hover[0] * 100}%`,
+                            top: `${hover[1] * 100}%`,
+                            width: `${brush}%`,
+                          }}
+                        />
+                      )}
+                      {framing && (
+                        // 합성에 쓸 경계 — 변 가운데의 네모 손잡이를 끌어 줄이거나 사진 밖으로 늘린다. 경계 밖은
+                        // 화면 바탕색으로 덮어 흐리게 보인다
+                        <div
+                          className="pointer-events-none absolute border border-dashed border-primary"
+                          style={{
+                            left: `${(frame ?? WHOLE_PHOTO).left * 100}%`,
+                            top: `${(frame ?? WHOLE_PHOTO).top * 100}%`,
+                            width: `${(frame ?? WHOLE_PHOTO).width * 100}%`,
+                            height: `${(frame ?? WHOLE_PHOTO).height * 100}%`,
+                            boxShadow:
+                              "0 0 0 100vmax color-mix(in srgb, var(--background) 65%, transparent)",
+                          }}
+                        >
+                          {EDGES.map((edge) => (
+                            <span
+                              key={edge.side}
+                              data-frame={edge.side}
+                              title="끌어서 합성에 쓸 경계를 줄이거나 사진 밖으로 늘립니다"
+                              className={`pointer-events-auto absolute h-2.5 w-2.5 border border-background bg-primary ${edge.at} ${edge.cursor}`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <p className="break-all text-xs text-muted-foreground">
                   {bgFile?.name}
                   {bgSize && ` · ${bgSize[0]}×${bgSize[1]}px`}
+                  {bgSize &&
+                    frame &&
+                    ` · 경계 ${Math.round(frame.width * bgSize[0])}×${Math.round(frame.height * bgSize[1])}px`}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => {
                       // 끄면 확대도 푼다 — 꺼진 뒤에는 휠로 되돌릴 수 없다
                       setErasing(!erasing);
+                      setFraming(false);
                       setView(NO_ZOOM);
                       setHover(null);
                     }}
@@ -1968,6 +2142,29 @@ export default function PhotoMergePage() {
                   >
                     지우개
                   </button>
+                  <button
+                    onClick={() => {
+                      // 경계를 고치는 동안에는 지우개를 끄고 확대도 푼다
+                      setFraming(!framing);
+                      setErasing(false);
+                      setView(NO_ZOOM);
+                      setHover(null);
+                    }}
+                    disabled={running}
+                    aria-pressed={framing}
+                    className={`${SMALL_BUTTON} ${framing ? "border-primary text-primary" : ""}`}
+                  >
+                    경계
+                  </button>
+                  {framing && (
+                    <button
+                      onClick={() => setFrame(null)}
+                      disabled={running || !frame}
+                      className={SMALL_BUTTON}
+                    >
+                      사진 전체
+                    </button>
+                  )}
                   {erasing && (
                     <>
                       <button
@@ -2021,6 +2218,14 @@ export default function PhotoMergePage() {
                     채워 그립니다. 휠을 굴리면 포인터 자리를 기준으로 확대·축소하고, 확대한 뒤에는
                     오른쪽 버튼으로 끌어 옮깁니다. 지우개를 켠 동안에는 상자·붙인 그림을 움직이지
                     않습니다.
+                  </p>
+                )}
+                {framing && (
+                  <p className="text-xs text-muted-foreground">
+                    변 가운데의 네모 점을 끌어 합성에 쓸 범위를 정합니다. 사진 안쪽으로 줄이면 그
+                    안만 보내고, 사진 밖으로 늘리면(가로·세로의 {PAD_MAX * 100}%까지) 늘어난 자리를
+                    흰색으로 보내 모델이 장면을 이어 그립니다. 사진 가장자리 가까이에서는 가장자리에
+                    붙습니다. 경계를 끄면 배경 칸에 보낼 범위만 보입니다.
                   </p>
                 )}
                 {mode === "box" && box && tiltSlider(boxTilt, setBoxTilt)}

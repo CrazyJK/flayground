@@ -3,7 +3,6 @@ export const MENU: ({ href: string; label: string } | null)[] = [
   { href: "/", label: "dashboard" },
   { href: "/flay-page", label: "flay page" },
   { href: "/flay-flix", label: "flay flix" },
-  { href: "/ai", label: "flay ai" },
   null,
   { href: "/flay-one", label: "flay one" },
   { href: "/flay-grid", label: "flay grid" },
@@ -31,4 +30,6 @@ export const MENU: ({ href: string; label: string } | null)[] = [
   null,
   { href: "/image-page", label: "image page" },
   { href: "/image-download", label: "pic download" },
+  null,
+  { href: "/ai", label: "flay ai" },
 ];

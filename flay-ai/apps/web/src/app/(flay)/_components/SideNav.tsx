@@ -36,7 +36,7 @@ export default function SideNav() {
         onClick={togglePin}
       >
         <header>
-          <Link href="/">flay ground</Link>
+          <Link href="/">Flayground</Link>
         </header>
         <ul>
           {MENU.map((item, i) =>

@@ -1,0 +1,58 @@
+.download {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(7rem, auto) 1fr minmax(3rem, auto);
+
+  > header {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-evenly;
+    padding: 0.5rem 1rem;
+
+    > div {
+      display: flex;
+      gap: 0.5rem;
+    }
+    input {
+      flex: 1 1 auto;
+      width: 1rem;
+    }
+    input[type="number"] {
+      flex-grow: 0;
+      width: 4rem;
+    }
+  }
+
+  > article {
+    padding: 0 1rem;
+    overflow: hidden auto;
+
+    > div,
+    > ol {
+      margin-bottom: 0.5rem;
+    }
+    > ol {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    li {
+      margin: 0.25rem;
+      font-size: 0.875rem;
+    }
+    img {
+      width: 100%;
+      height: auto;
+      padding: 0.25rem;
+      border: 1px solid var(--border);
+    }
+  }
+
+  > footer {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 0 1rem;
+    overflow: auto;
+  }
+}

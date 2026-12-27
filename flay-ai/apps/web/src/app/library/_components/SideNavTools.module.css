@@ -1,0 +1,14 @@
+.tools {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  line-height: 1.6rem;
+}
+.monitor {
+  width: 100%;
+  svg {
+    display: block;
+    width: 100%;
+  }
+}

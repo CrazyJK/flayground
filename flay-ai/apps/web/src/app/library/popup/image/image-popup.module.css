@@ -1,0 +1,62 @@
+.popup {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: clip;
+  background-color: var(--background);
+
+  button {
+    position: absolute;
+    top: 0;
+    padding: 4px;
+    opacity: 0;
+    transition: 0.4s;
+    pointer-events: none;
+
+    svg {
+      width: 1.5rem;
+      height: 1.5rem;
+    }
+  }
+  &:hover button {
+    pointer-events: auto;
+
+    &:hover {
+      background-color: var(--background);
+      opacity: 1;
+    }
+  }
+  .folder {
+    left: 0;
+    color: var(--lib-active);
+  }
+  .trash {
+    right: 0;
+    color: var(--destructive);
+  }
+}
+
+@media (orientation: landscape) {
+  .popup .image {
+    height: 100%;
+
+    img {
+      width: auto;
+      object-fit: contain;
+      height: 100%;
+    }
+  }
+}
+
+@media (orientation: portrait) {
+  .popup .image {
+    width: 100%;
+
+    img {
+      width: 100%;
+      height: auto;
+    }
+  }
+}

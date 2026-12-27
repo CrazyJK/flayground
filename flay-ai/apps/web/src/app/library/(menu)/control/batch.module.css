@@ -1,0 +1,101 @@
+.buttons {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 1rem;
+  background-color: var(--background);
+
+  > * {
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    &:hover {
+      background-color: var(--accent);
+    }
+  }
+}
+
+.list {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0.5rem 1rem;
+
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding-bottom: 0.25rem;
+    line-height: 1.75rem;
+
+    &:not(:first-child):hover {
+      background-color: var(--accent);
+    }
+    > :is(b, span) {
+      flex: 0 0 6rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &:nth-child(3) {
+        flex: 1 1 0;
+        padding-right: 0.5rem;
+      }
+      &:nth-child(4) {
+        flex-basis: 8rem;
+      }
+      &:nth-child(5) {
+        flex-basis: 5rem;
+      }
+      &:nth-child(n + 6) {
+        flex-basis: 3rem;
+        text-align: right;
+      }
+    }
+  }
+  b {
+    font-weight: 600;
+  }
+  button {
+    font-size: 1rem;
+    font-weight: 400;
+  }
+  img {
+    width: 600px;
+    max-width: 100%;
+  }
+}
+
+.chart {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: flex-start;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+
+  > div {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+
+    > div {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
+}
+
+.log {
+  min-height: 3.25rem;
+  margin: 0.5rem 1rem;
+  padding: 1rem;
+  overflow: auto;
+  font-size: 14px;
+  background-color: var(--muted);
+  border-radius: 0.5rem;
+}

@@ -1,0 +1,17 @@
+.image {
+  display: inline-block;
+
+  img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+.lens {
+  position: fixed;
+  z-index: 1000;
+  border-radius: 50%;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}

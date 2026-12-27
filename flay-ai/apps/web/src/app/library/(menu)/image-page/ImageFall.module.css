@@ -1,0 +1,29 @@
+.fall {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  padding: 0.5rem;
+  overflow: hidden;
+}
+
+.column {
+  width: 100%;
+
+  > div {
+    padding: 0.5rem;
+    transition: height 0.4s cubic-bezier(0.4, 0, 1, 1);
+  }
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+    box-shadow: var(--lib-shadow);
+    filter: grayscale(0.5) brightness(0.5);
+    cursor: pointer;
+    transition: filter 0.4s;
+
+    &:hover {
+      filter: none;
+    }
+  }
+}

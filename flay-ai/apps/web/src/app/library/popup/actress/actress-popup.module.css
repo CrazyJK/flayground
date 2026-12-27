@@ -1,0 +1,82 @@
+header > .columns {
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: 1fr minmax(900px, 999px) 1fr;
+  gap: 0.25rem;
+  height: 10rem;
+}
+.side {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 4px;
+
+  button {
+    font-size: 0.875rem;
+    line-height: 20px;
+    color: var(--muted-foreground);
+    &[aria-pressed="true"] {
+      color: var(--lib-active);
+    }
+  }
+}
+.summary {
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.tags {
+  align-content: safe center;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  min-height: 0;
+
+  > div {
+    position: relative;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  textarea {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 1.75rem;
+    padding: 0.25rem;
+    font-size: 1rem;
+  }
+  .age {
+    flex: 0 1 auto;
+    width: 50px;
+    padding-inline: 0;
+  }
+  .number {
+    flex: 0 1 auto;
+    width: 100px;
+    text-align: right;
+  }
+}
+.favorite {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.75rem;
+}
+
+/* 창이 좁으면 거르기 칸을 감춘다 */
+@media screen and (max-width: 1080px) {
+  header > .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .columns > .side {
+    display: none;
+  }
+}

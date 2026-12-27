@@ -1,0 +1,92 @@
+.article {
+  position: relative;
+  width: 100%;
+  max-width: 900px;
+  margin: auto;
+  border-radius: 0.5rem;
+
+  p {
+    min-height: 2rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  small {
+    margin-left: 0.5rem;
+    color: var(--muted-foreground);
+  }
+  &[data-shot] {
+    box-shadow: 0 0 0 2px var(--destructive);
+  }
+}
+
+.cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: var(--lib-cover-ratio);
+  background: var(--muted) no-repeat center / cover;
+  border-radius: 0.5rem;
+  &:disabled {
+    opacity: 1;
+  }
+}
+
+.names {
+  margin: 1rem auto 0;
+  text-align: center;
+  font-weight: 600;
+
+  p {
+    min-height: 2.25rem;
+  }
+  :is(span, button) {
+    font-size: 1rem;
+  }
+  .title {
+    min-height: 2.5rem;
+    button {
+      font-size: 1.25rem;
+    }
+  }
+}
+.details {
+  margin-bottom: 0.5rem;
+  text-align: center;
+}
+
+.article[data-mode="card"] .names {
+  position: absolute;
+  inset: 0 0 auto;
+  margin: 1rem 0 0;
+  padding: 0 1rem;
+  text-align: left;
+  pointer-events: none;
+
+  :is(span, button) {
+    padding: 0 0.25rem 0.125rem;
+    background-color: var(--lib-overlay);
+    border-radius: 0.5rem;
+    pointer-events: auto;
+  }
+}
+
+.article[data-mode="cover"] {
+  background-color: var(--card);
+
+  .names {
+    margin: 0;
+    padding: 0.25rem 1rem 0.5rem;
+  }
+  .names p {
+    min-height: 1.5rem;
+    button {
+      font-size: 1rem;
+    }
+  }
+  .names .actress {
+    min-height: 1.25rem;
+    button {
+      font-size: 0.875rem;
+    }
+  }
+}

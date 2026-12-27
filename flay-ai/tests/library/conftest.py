@@ -21,8 +21,9 @@ _FOLDER_LISTS = {"stagePaths": "stage", "todayisPaths": "todayis", "imagePaths":
 
 
 def _clear() -> None:
-    flay_source.instance.flays = {}
-    flay_source.archive.flays = {}
+    for store in (flay_source.instance, flay_source.archive):
+        store.flays = {}
+        store.loaded = True
     info_source.load_all()
     history.load()
 

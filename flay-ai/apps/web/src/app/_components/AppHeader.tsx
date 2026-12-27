@@ -3,9 +3,10 @@
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
-// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 컬렉션 검색 기능, 영상·이미지 도구, 관리자 순.
+// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 작품 라이브러리, 컬렉션 검색 기능, 영상·이미지 도구, 관리자 순.
 // 일기·대화는 컬렉션 도구가 아니라 사적 공간이라 NAV 에서 빼고 구분선 뒤에 따로 그린다(PRIVATE_NAV).
 const NAV = [
+  { key: "library", href: "/library", label: "라이브러리" },
   { key: "search", href: "/", label: "검색" },
   { key: "image", href: "/image", label: "이미지" },
   { key: "face", href: "/face", label: "얼굴" },

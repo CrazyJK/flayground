@@ -27,6 +27,7 @@ class FlayStore:
         self.label = label
         self.archive = archive
         self.flays: dict[str, Flay] = {}
+        self.loaded = False  # 한 번이라도 끝까지 읽었는지
         self._loading: asyncio.Task[None] | None = None
 
     def get(self, opus: str) -> Flay:
@@ -73,6 +74,7 @@ class FlayStore:
                 flay["length"] += stat.st_size
                 flay["lastModified"] = max(flay["lastModified"], stat.st_mtime_ns / 1e6)
         self.flays = flays
+        self.loaded = True
         progress(f"[FlaySource] [Load {self.label}] {len(flays):5d} Flay")
 
 
@@ -190,3 +192,32 @@ async def reload_instance(progress: Progress = log.info) -> None:
 
 async def reload_archive(progress: Progress = log.info) -> None:
     await archive.load([flay_config()["archivePath"]], progress)
+
+
+_first_load: asyncio.Task[None] | None = None
+
+
+def start() -> asyncio.Task[None]:
+    """기동할 때 두 목록을 읽는다. 오래 걸려 기동을 막지 않도록 뒤에서 돈다."""
+    global _first_load
+    _first_load = asyncio.create_task(_load_all())
+    return _first_load
+
+
+async def _load_all() -> None:
+    for name, load in (("Instance", reload_instance), ("Archive", reload_archive)):
+        try:
+            await load()
+        except Exception:
+            log.exception("[FlaySource] %s 적재 실패", name)
+
+
+async def wait_loaded() -> None:
+    """두 목록을 처음 읽을 때까지 기다린다. 읽지 못했으면 503.
+
+    빈 목록을 그대로 주면 화면이 작품이 없어진 것으로 알고 바구니와 재생 기록을 지운다.
+    """
+    if _first_load and not _first_load.done():
+        await asyncio.shield(_first_load)
+    if not (instance.loaded and archive.loaded):
+        raise HttpError(503, "작품 목록을 읽지 못했습니다")

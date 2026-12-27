@@ -1,0 +1,37 @@
+.sequence {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+
+  > header,
+  > footer {
+    display: flex;
+    justify-content: flex-end;
+  }
+  > footer {
+    justify-content: flex-start;
+  }
+}
+
+.cell {
+  display: inline-block;
+  width: 9rem;
+  aspect-ratio: 9 / 16;
+  padding: 0.25rem;
+  border: 1px solid transparent;
+  border-radius: 1.5rem;
+  transition: 0.5s ease-in-out;
+  contain: layout style paint;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.current {
+  z-index: 1;
+}

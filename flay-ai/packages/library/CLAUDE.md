@@ -14,10 +14,15 @@
 - **주소와 응답은 `flay-web/backend` 의 `/api/v1` 과 같다**(경로·키 이름·상태 코드). `flay-web/frontend` 가 그대로 쓴다.
 - 데이터는 클래스로 바꾸지 않고 읽은 dict 그대로 다룬다(`models.py` 의 TypedDict). 모르는 키도 보존된다.
 - 라우트는 `async def` 로 쓴다 — 메모리의 목록을 한 스레드에서만 바꾸기 위해서다. 파일 복사·네트워크처럼 오래 걸리는 부분만 `asyncio.to_thread` 로 넘기고, 그 안에서는 목록을 바꾸지 않는다.
+- 작품 목록은 기동한 뒤 뒤에서 읽는다. 첫 적재가 끝날 때까지 요청은 `flay_source.wait_loaded` 에서 기다린다(`events` 를 뺀 모든 라우터에 `main.py` 가 건다) — 다 읽지 않은 목록을 보고 화면이 바구니·재생 기록을 지우지 않게 하기 위해서다.
 - 라우트는 `Json(...)`·`no_content()` 로 응답하고 본문은 `await read_json(request)` 로 읽는다. 오류는 `HttpError(상태, 메시지)`.
 - `/flays/{opus}` 처럼 변수가 있는 경로는 이름이 정해진 경로보다 나중에 등록한다(`main.py` 의 `_ROUTERS` 순서).
 - 작품 파일의 이동·이름 변경·삭제는 `file_handler.py` 의 함수로만 한다. 다른 파일을 덮어쓰지 않고, 원본은 새 자리에 온전히 놓인 뒤에만 지운다.
 - 외부 프로그램은 셸을 거치지 않고 인자 배열로 실행한다.
+
+## 화면 서빙
+
+`apps/web/out/`(정적 내보내기 결과)이 있으면 `apps/library/web.py` 가 `/` 에 붙여 API 와 한 주소로 서빙한다. 없으면 API 만 뜬다. flay-web 의 화면 주소(`/dist/page.<이름>.html`·`/dist/popup.<이름>.html`)는 새 화면으로 넘긴다.
 
 ## 모듈
 

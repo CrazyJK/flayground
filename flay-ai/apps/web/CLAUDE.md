@@ -24,8 +24,23 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/crawl/register` | `src/app/crawl/register/page.tsx` | 영상 등록 창(팝업 전용 — 헤더·네비게이션 링크 없음). flay-web 의 영상 등록 폼(`flay-register`)과 같은 기능: 품번으로 보유·보관 영상과 제작사 조회, 일본어 이름으로 배우 조회·저장, 제목·설명 번역(`POST /api/translate` — 입력란에서 Enter 로 검색할 때만. 포스트에서 넘어온 값은 함께 온 번역을 그대로 쓴다), 파일 이름 조합·복사, 품번 정보·DeepL·배우 검색·토렌트 검색 창 열기. 조회·저장은 브라우저에서 flay-web API(`/api/v1`)를 직접 호출한다. 넘겨받는 값은 주소의 `#` 뒤(`opus`·`title`·`titleKo`·`actress`·`release`)에 실려 오고, 창이 떠 있는 동안 다시 받으면 페이지를 새로 불러오지 않고 입력란만 새로 채워 검색한다. 이때는 창에 사용자 입력이 없어, 브라우저에서 이 사이트의 팝업을 허용해 두어야 품번 정보·DeepL 창이 열린다 |
 | `/agent` | `src/app/agent/page.tsx` | 로컬 에이전트(Hermes)에 일 시키기 — 상태 옆 버튼으로 Hermes 켜기·끄기, 지시 입력, 도구 호출·답변을 SSE 로 표시, 이어 보내는 지시는 같은 대화("새 대화" 로 끊음), 승인이 필요한 명령은 한 번 허용/거부, 실행 중 중지 |
 | `/admin` | `src/app/admin/page.tsx` | 시스템 모니터링(SSE push) + 인덱서 작업 트리거 |
+| `/library/*` | `src/app/library/` | 작품 라이브러리 — 아래 "라이브러리 화면" |
 
-새 페이지 추가 시 우측 상단 네비게이션 링크(`AppHeader`)도 함께 추가.
+새 페이지 추가 시 우측 상단 네비게이션 링크(`AppHeader`)도 함께 추가. 라이브러리 화면은 `library/_components/menu.ts` 에 추가.
+
+## 라이브러리 화면 (`src/app/library/`)
+
+작품을 보고 재생하고 정리하는 화면. 데이터는 일상용 서버(`apps/library`, 주소는 `api.ts` 의 `LIBRARY_API`)에서 받는다. 세로 24인치(폭 1440)가 기준 화면이다.
+
+- **폴더**: 왼쪽 메뉴가 있는 화면은 `(menu)/<이름>/`, 작은 창은 `popup/<이름>/`. `page.tsx` 는 제목(`metadata`)만 내는 서버 컴포넌트이고 내용은 같은 폴더의 클라이언트 컴포넌트에 둔다. 한 화면에서만 쓰는 부품은 그 폴더에 둔다.
+- **브라우저에서만 그린다**: `layout.tsx` 의 `ClientOnly` 덕분에 초기 상태에서 `localStorage`·창 크기·`useSearchParams` 를 바로 써도 된다. 실시간 알림 연결, 대화상자, 겹쳐 재생하는 영상도 이 레이아웃에 있다.
+- **`_lib`**: `query`(조회) · `action`(변경 — `action.run(...)` 으로 감싸면 실패를 알림으로 보인다) · `events`(`useLibraryEvent` — 여러 창 중 하나만 서버에 연결) · `popup`(창 열기·바깥 사이트 찾기) · `notify`(알림·대화상자) · `hooks` · `basket` · `playTime` · `videoController` · `layer`. 화면에서 `fetch` 를 직접 부르지 않는다.
+- **`_components`**: `parts`(작품 정보 조각 — `FlayPage`·`FlayCard` 가 조합) · `FlayArticle` · `FlayMarker` · `Condition` · `Pagination` · `VideoPlayer` · `GridControl` · `Tabs` · `EChart`. 바깥에서는 `[data-part="…"]` 와 `className` 으로 크기를 조절한다.
+- **값을 바꾼 뒤 화면을 직접 고치지 않는다** — 서버가 보내는 알림을 받아 다시 불러온다.
+- **저장 이름**(localStorage·IndexedDB)과 값 형식은 사용자의 기존 자료와 이어지므로 바꾸지 않는다.
+- 간단한 모양은 Tailwind, 복잡한 배치는 CSS Modules. `library.css` 의 `--lib-*` 는 라이브러리 화면에서만 쓰는 토큰이다.
+- 휠로 작품을 넘기는 화면에서 따로 스크롤할 곳에는 `data-nowheel` 을 붙인다.
+- `library.writable: false` 인 동안에는 값을 바꾸는 요청이 503 으로 실패하는 것이 정상이다.
 
 ## 디자인 — Apple 에디토리얼 스타일 **기본 적용**
 
@@ -48,7 +63,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 
 ## API 연동
 
-- 백엔드 주소는 `src/app/_components/api.ts` 의 `API_BASE` 를 import 해 쓴다(flay-web 주소는 `FLAY_WEB`). 주소 상수를 파일마다 다시 정의하거나 절대 URL 을 새로 하드코딩하지 말 것.
+- 백엔드 주소는 `src/app/_components/api.ts` 의 `API_BASE` 를 import 해 쓴다(flay-web 주소는 `FLAY_WEB`, 작품 라이브러리 서버는 `LIBRARY_API`). 주소 상수를 파일마다 다시 정의하거나 절대 URL 을 새로 하드코딩하지 말 것.
 - JSON 호출은 같은 파일의 `api<T>()`, 실패 응답을 오류로 바꾸는 것은 `failure`, SSE 읽기는 `readSse` 를 쓴다.
 - 검색은 `POST /api/search` SSE: `data:` 줄마다 JSON 1건, 이벤트 타입 `tool_call`/`tool_result`/`token`/`done`/`error`. 이 계약은 `packages/rag/router.py` 와 공유 — 한쪽만 바꾸지 말 것.
 - 검색 결과 카드는 `hit` 구조(opus, title(ko 우선), studio, release_date, kind, actresses[], poster_path, playable, score?). 포스터 이미지는 `GET /static/posters/{opus}`.

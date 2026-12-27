@@ -1,0 +1,132 @@
+.manager {
+  > header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin-bottom: 1rem;
+    padding: 1rem;
+    background-color: var(--background);
+    border-bottom: 1px solid var(--border);
+
+    > div {
+      display: flex;
+      justify-content: center;
+      gap: 0.25rem;
+      width: 100%;
+      max-width: 999px;
+      min-height: 2.5rem;
+      margin: auto;
+    }
+    input {
+      flex: 1 1 auto;
+      width: 1px;
+      &:nth-child(1) {
+        max-width: 3rem;
+        padding: 0.25rem 0;
+      }
+      &:nth-child(2) {
+        max-width: 8rem;
+      }
+      &:nth-child(3) {
+        max-width: 12rem;
+      }
+    }
+    button {
+      padding: 0 0.5rem;
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      &:hover {
+        background-color: var(--accent);
+      }
+    }
+  }
+
+  fieldset {
+    position: relative;
+    margin: 0 1rem 1rem;
+    padding: 0.5rem 0.75rem 0.75rem;
+    border: 1px dashed var(--border);
+    border-radius: 0.5rem;
+
+    &:hover {
+      border-color: var(--muted-foreground);
+    }
+    &[data-over] {
+      background-color: var(--accent);
+      border-color: var(--primary);
+    }
+    &[data-pinned] {
+      position: sticky;
+      bottom: 0;
+      background-color: var(--background);
+    }
+    > div {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 0.5rem 0.25rem;
+      min-height: 3rem;
+    }
+  }
+  legend {
+    padding: 0 0.5rem;
+    font-weight: 600;
+    text-transform: capitalize;
+  }
+
+  dl {
+    min-width: 6rem;
+    padding: 0.5rem;
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    user-select: none;
+
+    &:hover {
+      border-color: var(--muted-foreground);
+    }
+    &[data-dragged] {
+      opacity: 0.5;
+      outline: 2px solid var(--primary);
+    }
+  }
+  dt {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+
+    > * {
+      min-width: 1rem;
+    }
+    button {
+      font-size: 1rem;
+    }
+    svg {
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+    > :last-child {
+      text-align: right;
+      &[data-zero] {
+        color: var(--destructive);
+      }
+    }
+  }
+  dd {
+    font-size: 0.875rem;
+    text-align: center;
+  }
+}
+
+.pin {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  margin: 0.5rem 0.75rem;
+  &[aria-pressed="true"] {
+    transform: rotate(-45deg);
+  }
+}

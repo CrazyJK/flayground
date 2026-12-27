@@ -1,0 +1,226 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  padding: 0.5rem 1rem;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--border);
+
+  h1 {
+    margin-bottom: 0.5rem;
+    font-size: 1.4rem;
+    font-weight: 600;
+  }
+  small {
+    font-size: 0.9rem;
+    color: var(--muted-foreground);
+  }
+  > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.625rem;
+  }
+  input {
+    flex: 1 1 auto;
+    max-width: 18.75rem;
+    font-size: 0.875rem;
+    text-align: left;
+  }
+}
+.sorts {
+  display: flex;
+  gap: 0.5rem;
+
+  button {
+    padding: 0.25rem 0.5rem;
+    font-size: 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+
+    &[aria-pressed="true"] {
+      color: var(--primary-foreground);
+      background-color: var(--primary);
+      border-color: var(--primary);
+    }
+  }
+}
+
+.message {
+  margin: 1.25rem;
+  padding: 2.5rem;
+  text-align: center;
+  color: var(--muted-foreground);
+  background-color: var(--muted);
+  border-radius: 1rem;
+}
+
+.list {
+  padding: 1.25rem;
+
+  li {
+    margin-bottom: 0.625rem;
+    animation: rise 0.3s ease both;
+  }
+  button {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    width: 100%;
+    padding: 0.75rem;
+    font-size: 1rem;
+    text-align: left;
+    color: var(--foreground);
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    transition:
+      transform 0.15s ease,
+      background-color 0.3s ease;
+
+    &:hover {
+      color: var(--foreground);
+      background-color: var(--accent);
+      transform: translateY(-0.125rem);
+    }
+    &:active {
+      transform: scale(0.98);
+    }
+  }
+}
+.opus {
+  flex: 0 0 7rem;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress {
+  flex: 1 1 auto;
+}
+.bar {
+  position: relative;
+  display: block;
+  height: 0.5rem;
+  margin-bottom: 0.25rem;
+  background-color: var(--border);
+  border-radius: 0.25rem;
+
+  > span {
+    display: block;
+    height: 100%;
+    background-color: var(--primary);
+    border-radius: 0.25rem;
+  }
+  > i {
+    position: absolute;
+    top: 50%;
+    width: 0.75rem;
+    height: 0.75rem;
+    background-color: var(--lib-active);
+    border: 0.125rem solid var(--background);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+  }
+}
+.times {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  height: 1.25rem;
+  font-size: 0.75rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+/* 전체 길이와 겹치면 본 위치가 위에 보인다 */
+.current {
+  position: absolute;
+  z-index: 1;
+  padding: 0 0.3125rem;
+  font-weight: 700;
+  color: var(--foreground);
+  background-color: var(--background);
+  border: 1px solid var(--lib-active);
+  border-radius: 0.25rem;
+  transform: translateX(-50%);
+}
+.date {
+  flex: 0 0 7.5rem;
+  font-size: 0.9rem;
+  font-weight: 400;
+  text-align: right;
+  color: var(--muted-foreground);
+}
+
+.top {
+  position: fixed;
+  right: 1.875rem;
+  bottom: 1.875rem;
+  z-index: 20;
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--primary-foreground);
+  background-color: var(--primary);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(1.25rem);
+  transition:
+    opacity 0.3s,
+    transform 0.3s;
+
+  &[data-visible] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  &:hover {
+    color: var(--primary-foreground);
+  }
+}
+
+@media (max-width: 62rem) {
+  .opus {
+    flex-basis: 5.5rem;
+  }
+}
+@media (max-width: 48rem) {
+  .header > div {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .header input {
+    max-width: none;
+  }
+  .list button {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .opus,
+  .progress {
+    flex-basis: 100%;
+  }
+  .times {
+    justify-content: space-between;
+  }
+  .current {
+    position: static;
+    transform: none;
+  }
+  .date {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .top {
+    right: 1.25rem;
+    bottom: 1.25rem;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+}

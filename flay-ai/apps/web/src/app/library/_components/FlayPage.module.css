@@ -1,0 +1,46 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  max-width: 800px;
+  max-height: 100%;
+  margin: auto;
+
+  > [data-part] {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 900px;
+    margin: 0.125rem auto;
+  }
+  > [data-part="cover"] {
+    margin: 0.5rem auto;
+  }
+  > [data-part="tag"] {
+    flex: 0 1 auto;
+    overflow: auto;
+  }
+}
+
+@media screen and (min-width: 1080px) {
+  .page {
+    max-width: 90%;
+  }
+}
+
+/* 작품 창이 낮아지면 덜 중요한 줄부터 감춘다 */
+@media screen and (max-height: 989px) {
+  .page[data-popup] > [data-part="tag"] button[aria-pressed="false"] {
+    display: none;
+  }
+}
+@media screen and (max-height: 750px) {
+  .page[data-popup] > :is([data-part="studio"], [data-part="comment"]) {
+    display: none;
+  }
+}
+@media screen and (max-height: 600px) {
+  .page[data-popup] > [data-part="opus"] {
+    display: none;
+  }
+}

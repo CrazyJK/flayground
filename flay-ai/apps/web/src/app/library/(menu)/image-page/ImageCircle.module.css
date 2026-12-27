@@ -1,0 +1,38 @@
+.host {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  transform: translateY(-50%);
+  contain: layout style;
+}
+
+.circle {
+  --breathe-color: rgba(255, 0, 0, 0.27);
+
+  flex: 0 0 auto;
+  background: transparent no-repeat center / cover;
+  border: 2px solid var(--background);
+  border-radius: 50%;
+  opacity: 0.75;
+  cursor: pointer;
+  animation: breathe 3s ease-out infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0.5rem 0.25rem var(--background),
+      inset 0 0 1rem 0.5rem var(--background);
+    border-color: var(--background);
+  }
+  50% {
+    box-shadow:
+      0 0 0.7rem 0.4rem var(--breathe-color),
+      inset 0 0 1.2rem 0.7rem var(--breathe-color);
+    border-color: var(--breathe-color);
+  }
+}

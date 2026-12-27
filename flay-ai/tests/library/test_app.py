@@ -116,3 +116,17 @@ def test_locale_order() -> None:
     values = ["b", "あ", "B", "a", "가", "1", "漢", "ア", "-"]
     assert sorted(values, key=locale_key) == ["-", "1", "가", "漢", "a", "b", "B", "あ", "ア"]
     assert locale_key("ド") == locale_key("ト\u3099")
+
+
+def test_unloaded_list_is_not_reported_as_empty(client: TestClient) -> None:
+    flay_source.instance.loaded = False
+    assert client.post(f"{API}/flays/exists", json=["ABC-1"]).status_code == 503
+    assert client.post(f"{API}/flays", json=["ABC-1"]).status_code == 503
+
+
+async def test_request_waits_for_first_load(library: dict[str, Any]) -> None:
+    _file(library["flay"]["storagePath"], "[S][ABC-1][T][A][2020.01.02].mp4")
+    flay_source.instance.loaded = flay_source.archive.loaded = False
+    flay_source.start()
+    await flay_source.wait_loaded()
+    assert "ABC-1" in flay_source.instance.flays

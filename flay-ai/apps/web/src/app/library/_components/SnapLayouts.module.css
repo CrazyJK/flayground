@@ -1,0 +1,33 @@
+.layouts {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 50;
+  background-color: var(--popover);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 0.5rem;
+  opacity: 0;
+  &:hover {
+    opacity: 1;
+  }
+}
+.layout {
+  display: grid;
+  gap: 0.25rem;
+  width: 3rem;
+  margin: 0.5rem;
+
+  button {
+    height: 1.5rem;
+    border: 1px solid var(--border);
+    &:hover {
+      background-color: var(--accent);
+    }
+    &[aria-pressed="true"] {
+      background-color: var(--primary);
+    }
+  }
+}
+.layouts[data-wide] .layout {
+  width: 6rem;
+}

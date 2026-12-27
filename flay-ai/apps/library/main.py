@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import Response
@@ -23,6 +23,7 @@ from watchfiles import run_process
 from apps.library.http import API_PREFIX, Json, ReadOnlyGuard, install_error_handlers
 from apps.library.routers import actions, crawling, flays, info, media
 from apps.library.routers import events as events_router
+from apps.library.web import install_web
 from packages.library import events, flay_source, history, image_source, info_source, web_push
 from packages.library.settings import is_writable, library_config
 from packages.settings import load_config, repo_path
@@ -31,28 +32,15 @@ log = logging.getLogger(__name__)
 
 # 정해진 이름의 경로가 `{opus}` 같은 경로보다 먼저 오도록 `flays.opus_router` 는 마지막에 둔다
 _ROUTERS = [
-    events_router.router,
     flays.router,
     actions.router,
     info.router,
-    media.router,
     crawling.router,
+    media.router,
     flays.opus_router,
 ]
 
 _ALLOWED_ORIGIN = r"https?://(([\w-]+\.)*kamoru\.jk|localhost|127\.0\.0\.1)(:\d+)?"
-
-
-async def _load_flays() -> None:
-    """작품 목록을 적재한다. 오래 걸려 기동을 막지 않도록 뒤에서 돈다."""
-    for name, load in (
-        ("Instance", flay_source.reload_instance),
-        ("Archive", flay_source.reload_archive),
-    ):
-        try:
-            await load()
-        except Exception:
-            log.exception("[FlaySource] %s 적재 실패", name)
 
 
 @asynccontextmanager
@@ -62,7 +50,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     info_source.load_all()
     history.load()
     web_push.init()
-    tasks = [asyncio.create_task(_load_flays()), asyncio.create_task(image_source.start())]
+    tasks = [flay_source.start(), asyncio.create_task(image_source.start())]
     log.info("[Library] %s", "쓰기 가능" if is_writable() else "읽기 전용")
     yield
     for task in tasks:
@@ -87,8 +75,12 @@ def create_app() -> FastAPI:
             {"status": "UP", "timestamp": datetime.now(UTC).isoformat(), "writable": is_writable()}
         )
 
+    app.include_router(events_router.router, prefix=API_PREFIX)
     for router in _ROUTERS:
-        app.include_router(router, prefix=API_PREFIX)
+        app.include_router(
+            router, prefix=API_PREFIX, dependencies=[Depends(flay_source.wait_loaded)]
+        )
+    install_web(app)
     return app
 
 

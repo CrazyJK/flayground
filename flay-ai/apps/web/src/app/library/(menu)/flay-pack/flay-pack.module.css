@@ -1,0 +1,25 @@
+.main {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* 자리가 정해지기 전에는 보이지 않다가, 정해지면 그 자리로 미끄러져 들어온다 */
+.marker {
+  position: absolute;
+  visibility: hidden;
+  opacity: 0;
+
+  &[data-placed] {
+    visibility: visible;
+    opacity: 1;
+    transition:
+      left 0.3s ease-out,
+      top 0.3s ease-out,
+      opacity 0.3s ease-out,
+      filter 0.5s ease-in-out;
+  }
+  &:hover {
+    filter: none !important;
+  }
+}

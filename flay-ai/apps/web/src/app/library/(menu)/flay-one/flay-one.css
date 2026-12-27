@@ -1,0 +1,30 @@
+/*
+ * 작품이 바뀔 때 책장처럼 넘어가는 효과.
+ * ::view-transition 은 문서 전체에 걸린 선택자라 CSS Modules 로 쓸 수 없다.
+ */
+.flay-one {
+  view-transition-name: next-flay;
+}
+::view-transition-old(next-flay) {
+  animation-name: flay-one-old;
+  animation-duration: 0.3s;
+  transform-origin: left;
+}
+::view-transition-new(next-flay) {
+  animation-name: flay-one-new;
+  animation-duration: 0.3s;
+  animation-delay: 0.3s;
+  transform-origin: right;
+}
+@keyframes flay-one-old {
+  to {
+    opacity: 0;
+    transform: rotate3d(0, 1, 0, 90deg);
+  }
+}
+@keyframes flay-one-new {
+  from {
+    opacity: 0;
+    transform: rotate3d(0, 1, 0, 90deg);
+  }
+}

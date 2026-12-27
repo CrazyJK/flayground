@@ -216,7 +216,8 @@ def test_actresses(client: TestClient, sent: list[Any]) -> None:
     assert (kim["localName"], kim["comment"], kim["favorite"]) == ("김", "c", True)
     assert client.get(f"{url}?format=map").json()["Lee"]["height"] == 160
     assert [a["name"] for a in client.get(f"{url}?localname=김").json()] == ["Kim A"]
-    assert [a["name"] for a in client.get(f"{url}?search=160").json()] == ["Lee"]
+    # 수정 시각도 검색 대상이라 다른 배우가 우연히 걸릴 수 있다
+    assert "Lee" in [a["name"] for a in client.get(f"{url}?search=160").json()]
     assert client.patch(url, json={"name": "Lee", "debut": 2020}).status_code == 204
     assert client.get(f"{url}/Lee").json()["height"] == 160
     assert client.request("DELETE", url, json={"name": "Lee"}).status_code == 204

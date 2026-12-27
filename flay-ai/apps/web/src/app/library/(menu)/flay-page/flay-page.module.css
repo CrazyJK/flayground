@@ -1,0 +1,26 @@
+.main {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(4rem, auto) 1fr minmax(3rem, auto);
+
+  > header {
+    overflow: auto;
+  }
+  > section {
+    display: grid;
+    min-height: 0;
+    overflow: hidden;
+  }
+  > footer {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+}
+
+@media screen and (min-width: 1440px) {
+  .flay > :is([data-part="cover"], [data-part="actress"]) {
+    max-width: 70rem;
+  }
+}

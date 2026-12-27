@@ -20,7 +20,7 @@ _MOVED = {
     **{f"/{p}": "/ai/studio/video" for p in ("stabilize", "enhance", "showcase")},
     "/ico": "/ai/studio/ico",
     "/dist/index.html": "/",
-    "/dist/page.dashboard.html": "/",
+    "/dist/page.dashboard.html": "/dashboard",
     "/dist/page.crawling.html": "/crawl",
     "/dist/page.flay-ai.html": "/ai",
     "/dist/page.flay-basket.html": "/basket",

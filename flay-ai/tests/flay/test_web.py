@@ -55,6 +55,8 @@ def test_unknown_or_outside_path(client: TestClient) -> None:
     ("source", "target"),
     [
         ("/dist/popup.flay.html?opus=A-1", "/popup/flay?opus=A-1"),
+        ("/dist/index.html", "/"),
+        ("/dist/page.dashboard.html", "/dashboard"),
         ("/dist/page.flay-page.html", "/flay-page"),
         ("/dist/page.flay-basket.html", "/basket"),
         ("/stabilize", "/ai/studio/video"),

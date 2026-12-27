@@ -33,7 +33,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 
 작품을 보고 재생하고 정리하는 화면. 데이터는 일상용 서버(`apps/flay`, 주소는 `api.ts` 의 `FLAY_API`)에서 받는다. 세로 24인치(폭 1440)가 기준 화면이다.
 
-- **폴더**: 왼쪽 메뉴가 있는 화면은 `(menu)/<이름>/`(주소 `/<이름>`), 작은 창은 `popup/<이름>/`. 첫 화면(`/`)은 대시보드(`(menu)/page.tsx`)다. 영상 등록 창(`src/app/crawl/register/`)은 이 폴더의 공통 스타일을 쓰지 않는 별도 화면이다. `page.tsx` 는 제목(`metadata`)만 내는 서버 컴포넌트이고 내용은 같은 폴더의 클라이언트 컴포넌트에 둔다. 한 화면에서만 쓰는 부품은 그 폴더에 둔다.
+- **폴더**: 왼쪽 메뉴가 있는 화면은 `(menu)/<이름>/`(주소 `/<이름>`), 작은 창은 `popup/<이름>/`. 첫 화면(`/`)은 왼쪽 메뉴만 있는 빈 화면이고, 대시보드는 `/dashboard` 다. 영상 등록 창(`src/app/crawl/register/`)은 이 폴더의 공통 스타일을 쓰지 않는 별도 화면이다. `page.tsx` 는 제목(`metadata`)만 내는 서버 컴포넌트이고 내용은 같은 폴더의 클라이언트 컴포넌트에 둔다. 한 화면에서만 쓰는 부품은 그 폴더에 둔다.
 - **브라우저에서만 그린다**: `layout.tsx` 의 `ClientOnly` 덕분에 초기 상태에서 `localStorage`·창 크기·`useSearchParams` 를 바로 써도 된다. 실시간 알림 연결, 대화상자, 겹쳐 재생하는 영상도 이 레이아웃에 있다.
 - **`_lib`**: `query`(조회) · `action`(변경 — `action.run(...)` 으로 감싸면 실패를 알림으로 보인다) · `events`(`useFlayEvent` — 여러 창 중 하나만 서버에 연결) · `popup`(창 열기·바깥 사이트 찾기) · `notify`(알림·대화상자) · `hooks` · `basket` · `playTime` · `videoController` · `layer`. 화면에서 `fetch` 를 직접 부르지 않는다.
 - **`_components`**: `parts`(작품 정보 조각 — `FlayPage`·`FlayCard` 가 조합) · `FlayArticle` · `FlayMarker` · `Condition` · `Pagination` · `VideoPlayer` · `GridControl` · `Tabs` · `EChart`. 바깥에서는 `[data-part="…"]` 와 `className` 으로 크기를 조절한다.

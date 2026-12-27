@@ -1,6 +1,6 @@
 /** Flay 메뉴. 빈 줄(null)로 묶음을 나눈다 */
 export const MENU: ({ href: string; label: string } | null)[] = [
-  { href: "/", label: "dashboard" },
+  { href: "/dashboard", label: "dashboard" },
   { href: "/flay-page", label: "flay page" },
   { href: "/flay-flix", label: "flay flix" },
   null,

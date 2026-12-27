@@ -3,37 +3,36 @@
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
-// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 작품 라이브러리, 컬렉션 검색 기능, 영상·이미지 도구, 관리자 순.
+// 전 페이지 공용 네비게이션 항목 (검색 헤더 기준) — 작품 화면(Flay), 컬렉션 검색 기능, 영상·이미지 도구, 관리자 순.
 // 일기·대화는 컬렉션 도구가 아니라 사적 공간이라 NAV 에서 빼고 구분선 뒤에 따로 그린다(PRIVATE_NAV).
 const NAV = [
-  { key: "library", href: "/library", label: "라이브러리" },
-  { key: "search", href: "/", label: "검색" },
-  { key: "image", href: "/image", label: "이미지" },
-  { key: "face", href: "/face", label: "얼굴" },
-  { key: "labels", href: "/labels", label: "라벨링" },
-  { key: "subtitle", href: "/subtitle", label: "자막" },
-  { key: "crawl", href: "/crawl", label: "크롤링" },
-  { key: "agent", href: "/agent", label: "에이전트" },
-  { key: "video", href: "/studio/video", label: "영상 편집" },
-  { key: "photo", href: "/studio/photo", label: "사진 편집" },
-  { key: "edit", href: "/studio/edit", label: "지시 편집" },
-  { key: "merge", href: "/studio/merge", label: "사진 합성" },
-  { key: "portrait", href: "/studio/portrait", label: "인물 뽑기" },
-  { key: "ico", href: "/studio/ico", label: "ICO 만들기" },
-  { key: "admin", href: "/admin", label: "관리자" },
+  { key: "flay", href: "/", label: "Flay" },
+  { key: "search", href: "/ai", label: "검색" },
+  { key: "image", href: "/ai/image", label: "이미지" },
+  { key: "face", href: "/ai/face", label: "얼굴" },
+  { key: "labels", href: "/ai/labels", label: "라벨링" },
+  { key: "subtitle", href: "/ai/subtitle", label: "자막" },
+  { key: "agent", href: "/ai/agent", label: "에이전트" },
+  { key: "video", href: "/ai/studio/video", label: "영상 편집" },
+  { key: "photo", href: "/ai/studio/photo", label: "사진 편집" },
+  { key: "edit", href: "/ai/studio/edit", label: "지시 편집" },
+  { key: "merge", href: "/ai/studio/merge", label: "사진 합성" },
+  { key: "portrait", href: "/ai/studio/portrait", label: "인물 뽑기" },
+  { key: "ico", href: "/ai/studio/ico", label: "ICO 만들기" },
+  { key: "admin", href: "/ai/admin", label: "관리자" },
 ] as const;
 
 // 사적 공간 링크 — icon 은 24x24 stroke 아이콘의 path(일기 = 책, 대화 = 말풍선)
 const PRIVATE_NAV = [
   {
     key: "diary",
-    href: "/diary",
+    href: "/ai/diary",
     label: "일기",
     icon: "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20",
   },
   {
     key: "talk",
-    href: "/talk",
+    href: "/ai/talk",
     label: "대화",
     icon: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   },

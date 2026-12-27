@@ -1,0 +1,33 @@
+.tabs {
+  position: fixed;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  height: 2.5rem;
+  padding: 0.5rem;
+  background-color: var(--background);
+  opacity: 0;
+  transition: opacity 0.3s ease-in-out;
+
+  &:hover,
+  &:focus-within {
+    opacity: 1;
+  }
+  button {
+    padding: 0 0.5rem;
+    color: var(--muted-foreground);
+    &[aria-selected="true"] {
+      color: var(--flay-active);
+    }
+  }
+}
+
+.main {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}

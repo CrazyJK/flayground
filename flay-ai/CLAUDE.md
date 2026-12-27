@@ -9,8 +9,8 @@
 | 컴포넌트 | 기술 | 포트 |
 | --- | --- | --- |
 | 백엔드 | FastAPI + uvicorn (`apps/api/`) | 8000 (`https://ai.kamoru.jk:8000`) |
-| 작품 라이브러리 백엔드 | FastAPI (`apps/library/`, 상세 지침 `packages/library/CLAUDE.md`), GPU 미사용 | 8443 (`https://flay.kamoru.jk:8443`) |
-| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 3000 (`https://ai.kamoru.jk:3000`) |
+| Flay 백엔드(일상용) | FastAPI (`apps/flay/`, 상세 지침 `packages/flay/CLAUDE.md`), GPU 미사용 | 8443 (`https://flay.kamoru.jk:8443`) |
+| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 3000 (`https://ai.kamoru.jk:3000` — `/` 는 Flay 화면, `/ai` 는 AI 화면) |
 | 벡터 DB | Qdrant (Docker, `docker-compose.yml`) | 6333 |
 | LLM | Ollama (`config.yaml.models.*`) | 11434 |
 | 관계 DB | SQLite `data/sqlite/flay.db` + FTS5(trigram) | — |
@@ -39,7 +39,7 @@ K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
 
 - **인덱서 파이프라인** (`packages/indexer`, 상세 지침 `packages/indexer/CLAUDE.md`): 12단계 순차 실행 `load → scan → history → fts → translate → caption-posters → embed → embed-clip → extract-faces → cluster-faces → ocr-posters → sync-payload`. 순서가 중요(`caption-posters` 가 `embed` 보다 먼저라야 캡션이 videos 임베딩 `[장면]` 블록에 합류). 관리자 일괄 버튼은 **각 단계를 별도 서브프로세스**(`cli <stage>`)로 띄운다(단계 사이 VRAM 해제). 거의 모든 단계가 **증분·멱등**(완료분 skip)이고 SQLite 는 **WAL + 배치 단위 commit** → 중단/강제종료해도 재실행 시 이어진다. 임베딩 단계도 `embed_state(collection,opus,sig)` 시그니처로 증분(`--force` 로 전량). 가변 payload 는 `sync-payload` 가 따로 갱신. 상세: [indexing-pipeline.md](../docs/flay-ai/indexing-pipeline.md).
 - **RAG 검색** (`packages/rag`, 상세 지침 `packages/rag/CLAUDE.md`): **2차 LLM 답변 생성을 쓰지 않는다.** ① 1회 LLM tool-call(라우팅) → ② `router._extract_meta`(정규식 메타 필터) + `_extract_tags`(DB 태그명 복수 사전 매칭 → OR 그룹 목록, 그룹 내부 OR·그룹 간 AND) + `_extract_count_tags`(남녀 명수 → 카운트 태그 `M:N`, OR 그룹) 를 `search_videos` args 에 주입 → ③ `retriever.hybrid_search` = Qdrant bge-m3 의미검색 + SQLite FTS5(BM25) → RRF 결합 → ④ `ranker.rank` 가중치 정렬 → ⑤ 코드가 "건수+필터" 한 줄 요약. 결과는 SSE 스트리밍. 상세: [search-and-rag.md](../docs/flay-ai/search-and-rag.md).
-- **관리자/모니터링** (`apps/api/routers/admin.py`·`admin_events.py`, 인덱서 잡 정의·실행은 `apps/api/indexer_jobs.py` + `apps/web/src/app/admin/` 의 `page.tsx`·섹션 컴포넌트): 갱신은 **SSE push** — 프론트가 `GET /api/admin/events` 하나를 구독하면 서버 샘플러가 `monitor`(1초)·`services`(5초/작업중 2초) 이벤트를 push. 샘플러는 구독자 있을 때만 동작. enhance·stabilize·showcase·subtitle 도 같은 방식(공용 `apps/api/sse.py` 의 `poll_stream`). 파이프라인 일시정지/재개(`/jobs/{job}/pause|resume`) 지원. 상세: [admin.md](../docs/flay-ai/admin.md).
+- **관리자/모니터링** (`apps/api/routers/admin.py`·`admin_events.py`, 인덱서 잡 정의·실행은 `apps/api/indexer_jobs.py` + `apps/web/src/app/ai/admin/` 의 `page.tsx`·섹션 컴포넌트): 갱신은 **SSE push** — 프론트가 `GET /api/admin/events` 하나를 구독하면 서버 샘플러가 `monitor`(1초)·`services`(5초/작업중 2초) 이벤트를 push. 샘플러는 구독자 있을 때만 동작. enhance·stabilize·showcase·subtitle 도 같은 방식(공용 `apps/api/sse.py` 의 `poll_stream`). 파이프라인 일시정지/재개(`/jobs/{job}/pause|resume`) 지원. 상세: [admin.md](../docs/flay-ai/admin.md).
 
 ## 자주 쓰는 명령 (cwd = `flay-ai/`)
 

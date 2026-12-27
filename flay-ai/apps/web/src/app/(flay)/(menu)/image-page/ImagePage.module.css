@@ -1,0 +1,149 @@
+.page {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr;
+
+  > header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 8px;
+    background-color: var(--background);
+    border-bottom: 1px solid var(--border);
+
+    .count {
+      margin-left: auto;
+    }
+    /* 위에 덮인 투명한 탭 줄보다 앞에 둔다 */
+    button {
+      position: relative;
+      z-index: 11;
+    }
+  }
+}
+
+.body {
+  display: grid;
+  grid-template-columns: 1fr 4px 300px;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+
+  aside {
+    overflow: auto;
+  }
+}
+
+.scroll {
+  overflow: auto;
+
+  article {
+    display: grid;
+    justify-items: center;
+    gap: 1.5rem 0.5rem;
+    padding: 20px 10px 20px 20px;
+
+    img {
+      max-width: none;
+      object-fit: contain;
+      background-color: var(--card);
+      border: 2px solid var(--border);
+      border-radius: 0.25rem;
+      cursor: pointer;
+    }
+  }
+}
+
+.resizer {
+  width: 1px;
+  background-color: var(--border);
+  cursor: col-resize;
+
+  &[data-resizing] {
+    width: 4px;
+    background-color: var(--primary);
+  }
+}
+
+.root {
+  padding: 0 0 16px 8px;
+
+  div {
+    line-height: 20px;
+  }
+  div div {
+    padding-left: 14px;
+  }
+  p {
+    white-space: nowrap;
+  }
+  span {
+    margin-right: 4px;
+  }
+  .open {
+    cursor: zoom-out;
+  }
+  .closed {
+    cursor: zoom-in;
+  }
+  .leaf {
+    cursor: default;
+  }
+  button {
+    font-size: 16px;
+    font-weight: 400;
+
+    i {
+      font-size: 13px;
+      font-style: normal;
+    }
+    &[data-active] {
+      color: var(--flay-active);
+    }
+  }
+}
+
+.preview {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 4rem;
+  background-color: var(--flay-scrim);
+}
+
+.frame {
+  border: 4px solid var(--primary);
+
+  img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 8rem);
+  }
+
+  .info {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 0 1rem;
+    padding: 0.25rem 1rem;
+    background-color: var(--flay-overlay);
+    opacity: 0;
+    transition: opacity 0.4s;
+
+    span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
+  &:hover .info {
+    opacity: 1;
+  }
+}

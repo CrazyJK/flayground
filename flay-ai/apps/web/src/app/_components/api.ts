@@ -4,8 +4,8 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.j
 /** flay-web 주소 — 배우·영상 팝업을 열고 수집 API 를 부르는 데 쓴다 */
 export const FLAY_WEB = "https://flay.kamoru.jk";
 
-/** 작품 라이브러리 서버 주소. 화면을 그 서버가 직접 내줄 때는 빈 문자열로 둔다 */
-export const LIBRARY_API = process.env.NEXT_PUBLIC_LIBRARY_API ?? "https://flay.kamoru.jk:8443";
+/** Flay 서버 주소. 화면을 그 서버가 직접 내줄 때는 빈 문자열로 둔다 */
+export const FLAY_API = process.env.NEXT_PUBLIC_FLAY_API ?? "https://flay.kamoru.jk:8443";
 
 /** 형식을 따로 정하지 않은 SSE 이벤트 — `type` 으로 구분한다 */
 export type SseEvent = { type?: string; [k: string]: unknown };

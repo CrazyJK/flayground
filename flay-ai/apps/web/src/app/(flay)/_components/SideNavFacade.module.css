@@ -1,0 +1,46 @@
+/* 화면 가운데에 뜨는 원. 가로로 긴 화면은 높이, 세로로 긴 화면은 너비의 75% */
+.facade {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  width: 75vmin;
+  height: 75vmin;
+  margin: auto;
+  clip-path: circle(50%);
+  background-color: var(--flay-overlay);
+  opacity: 0;
+  transition: opacity 0.5s ease-in-out;
+
+  &[data-shown],
+  &:hover {
+    opacity: 1;
+  }
+
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  &[data-cover] video {
+    object-fit: cover;
+  }
+
+  p {
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.875rem;
+    text-align: center;
+    white-space: pre-line;
+    background-color: var(--flay-overlay);
+    border-radius: 0.25rem;
+    transform: translateX(-50%);
+    opacity: 0;
+    transition: opacity 0.3s ease-in-out;
+  }
+  &:hover p,
+  p[data-shown] {
+    opacity: 1;
+  }
+}

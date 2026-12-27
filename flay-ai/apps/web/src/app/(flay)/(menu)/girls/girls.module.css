@@ -1,0 +1,86 @@
+.main {
+  .head,
+  li {
+    display: flex;
+    align-items: center;
+    gap: 0 0.5rem;
+    padding: 0.25rem;
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+
+    > * {
+      flex: 0 0 3rem;
+      text-align: right;
+    }
+    > [data-col="name"] {
+      flex-basis: 9rem;
+      min-width: 0;
+      text-align: left;
+    }
+    > [data-col="favorite"] {
+      display: flex;
+      flex-basis: 2rem;
+      justify-content: center;
+      svg {
+        width: 1.25rem;
+        height: 1.25rem;
+      }
+    }
+    > [data-col="score"] {
+      flex-basis: 3.5rem;
+    }
+    > [data-col="flay"] {
+      flex: 1 1 0;
+      text-align: left;
+    }
+  }
+  .head {
+    position: sticky;
+    top: 0;
+    z-index: 9;
+    font-weight: 600;
+    background-color: var(--background);
+
+    label {
+      display: inline-flex;
+      font-size: 1rem;
+    }
+    button {
+      margin-left: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--primary);
+    }
+  }
+  li {
+    &:hover {
+      background-color: var(--muted);
+    }
+    > [data-col="name"] button {
+      font-size: 1rem;
+      font-weight: 400;
+      text-align: left;
+    }
+    > [data-on] {
+      color: var(--flay-active);
+    }
+    > [data-col="flay"] {
+      display: flex;
+      flex-wrap: wrap;
+    }
+  }
+
+  /* 커버의 앞면(오른쪽)만 이름 아래에 보인다 */
+  &[data-cover] li {
+    align-items: flex-start;
+    > [data-col="name"] {
+      max-height: 150px;
+      overflow: hidden;
+    }
+    img {
+      width: 100%;
+      cursor: pointer;
+      transform: scale(2.4);
+      transform-origin: top right;
+    }
+  }
+}

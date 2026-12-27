@@ -189,7 +189,7 @@ query:
 
 ## 대화
 
-일상 대화 챗봇(`/talk` 화면, `packages/talk`). 모델은 `config.yaml.models.talk_llm`, 수치는 `talk:` 절.
+일상 대화 챗봇(`/ai/talk` 화면, `packages/talk`). 모델은 `config.yaml.models.talk_llm`, 수치는 `talk:` 절.
 
 프로필 칸(`persona`·`me`·`imagine`·`imagine_tail`·`emphasis`)과 인물 목록은 **설정 세트**(`talk_sets`) 단위로 둔다. 대화는 만들 때 세트 하나를 골라 고정하고(`talk_sessions.set_id`), 매 턴 그 세트의 프로필·인물로 system 을 만든다. 새 세트는 마지막(id 가 가장 큰) 세트의 프로필 칸과 인물을 복사해 시작하고, 그 뒤로는 서로 따로 고친다. 세트를 지우면 그 세트를 쓰던 대화는 남은 첫 세트로 옮겨지며, 마지막 하나는 지울 수 없다. `set_id` 를 받는 요청에서 값을 빼면 첫(id 가 가장 작은) 세트를 쓴다.
 
@@ -237,7 +237,7 @@ SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}`
 
 ## 에이전트
 
-로컬 에이전트(Hermes Agent)에 일을 시키고 진행을 보는 화면(`/agent`)의 API(`apps/api/routers/agent.py`). 설정은 `config.yaml` 의 `agent:` 절.
+로컬 에이전트(Hermes Agent)에 일을 시키고 진행을 보는 화면(`/ai/agent`)의 API(`apps/api/routers/agent.py`). 설정은 `config.yaml` 의 `agent:` 절.
 
 흐름: 웹 → `POST /api/agent/run` → Hermes API 서버(`agent.hermes_url`, 로컬 전용). 어떤 모델로 실행할지는 Hermes 자신의 설정(데이터 폴더 `agent.hermes_home` 의 `config.yaml` `model` 절)이 정하고, 이 API 는 지시만 넘긴다. 인증 키는 같은 폴더의 `.env`(`API_SERVER_KEY`)에서 읽는다. `start` 이벤트의 `sessionId` 를 다음 요청에 넣으면 같은 대화로 이어져 에이전트가 앞선 내용을 기억한다.
 
@@ -260,7 +260,7 @@ SSE 이벤트: `start {runId, sessionId}` → `tool {phase: "started" | "complet
   - `approvals.mode: manual` — 차단 목록에 없더라도 Hermes 가 위험하다고 판정한 명령(`powershell -Command …` 등)은 `approval` 이벤트로 묻는다.
   - `agent.max_turns: 30`·`tool_loop_guardrails.hard_stop_enabled: true` — 한 지시의 도구 호출은 30회에서 끝나고, 같은 실패를 되풀이하면 먼저 멈춘다.
   - `terminal.cwd` 는 Hermes 폴더 안의 `cache/scratch` — 상대 경로는 이 폴더를 기준으로 한다.
-- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway start`(중지는 `gateway stop`) — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다. Windows 로그인 때 자동으로 뜨지 않으므로 쓸 때 직접 띄운다(`/agent` 화면의 켜기·끄기 버튼이 `POST /api/agent/power` 로 같은 명령을 실행한다).
+- API 서버 기동(PowerShell): `$env:HERMES_HOME='C:\kamoru\Apps\hermes'; C:\kamoru\Apps\hermes\bin\hermes.exe gateway start`(중지는 `gateway stop`) — `HERMES_HOME` 을 지정하지 않으면 Hermes 가 `%LOCALAPPDATA%\hermes` 에 데이터 폴더를 새로 만든다. Windows 로그인 때 자동으로 뜨지 않으므로 쓸 때 직접 띄운다(`/ai/agent` 화면의 켜기·끄기 버튼이 `POST /api/agent/power` 로 같은 명령을 실행한다).
 
 ## 관리
 

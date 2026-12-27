@@ -1,7 +1,7 @@
 {
   "name": "Flay AI",
   "short_name": "FlayAI",
-  "start_url": "/",
+  "start_url": "/ai",
   "scope": "/",
   "display": "minimal-ui",
   "orientation": "portrait-primary",

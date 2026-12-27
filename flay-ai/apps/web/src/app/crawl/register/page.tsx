@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FLAY_WEB } from "../../_components/api";
-import { translateTitle } from "../api";
+import { translateTitle } from "../../(flay)/(menu)/crawl/api";
 
 const FLAY_API = `${FLAY_WEB}/api/v1`;
 const URL_DONDETH = "http://www.dondetch.com/dvd/database2.cgi?index=";

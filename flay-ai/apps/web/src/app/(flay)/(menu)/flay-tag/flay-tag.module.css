@@ -1,0 +1,160 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.75rem 1rem;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 0.1rem;
+
+  > div {
+    flex: 1 1 auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.1rem;
+    max-width: fit-content;
+    margin-bottom: 0.2rem;
+    border-radius: 0.4rem;
+    &:hover {
+      background-color: var(--accent);
+    }
+  }
+  span {
+    padding: 0.1rem 0.4rem;
+    font-size: max(0.8rem, 16px);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: grab;
+    user-select: none;
+    &:active {
+      cursor: grabbing;
+    }
+    &[data-used] {
+      opacity: 0.2;
+      cursor: default;
+    }
+  }
+}
+
+.zones {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.1rem;
+  min-height: 2.5rem;
+  margin-top: 0.2rem;
+}
+.zone {
+  --zone-color: var(--primary);
+  position: relative;
+  flex: 1 1 auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: flex-start;
+  gap: 0.1rem;
+  min-height: 2rem;
+  margin-bottom: 0.2rem;
+  padding: 0.4rem;
+  border: 0.1rem dashed color-mix(in srgb, var(--zone-color) 50%, transparent);
+  border-radius: 0.4rem;
+  transition: background-color 0.3s ease;
+
+  &[data-type="or"] {
+    --zone-color: var(--success);
+  }
+  &[data-over] {
+    background-color: var(--accent);
+  }
+  > span {
+    position: relative;
+    padding: 0.2rem 1.2rem 0.2rem 0.4rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--primary-foreground);
+    background-color: var(--zone-color);
+    border-radius: 0.2rem;
+    user-select: none;
+  }
+  button {
+    position: absolute;
+    font-size: 0.7rem;
+    opacity: 0.7;
+    &:hover {
+      color: var(--destructive);
+      opacity: 1;
+    }
+  }
+  > span button {
+    top: 50%;
+    right: 0.3rem;
+    transform: translateY(-50%);
+  }
+  > .removeZone {
+    top: 0;
+    right: 0.3rem;
+  }
+}
+.addZone {
+  position: absolute;
+  top: -1.4rem;
+  right: 0;
+  display: flex;
+  gap: 0.2rem;
+  background-color: var(--background);
+
+  button {
+    padding: 0 0.5rem;
+    font-size: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.4rem;
+  }
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.1rem;
+  margin-top: 0.2rem;
+
+  button {
+    padding: 0.2rem 0.3rem;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+    border-radius: 0.25rem;
+    &[aria-pressed="true"] {
+      color: var(--background);
+      background-color: var(--flay-active);
+      border-color: var(--flay-active);
+    }
+  }
+}
+
+/* 표시가 격자 한 칸을 가득 채운다 */
+.list > button {
+  width: 100%;
+  margin: 0.25rem auto;
+}
+
+.footer {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  background-color: var(--flay-overlay);
+  border-top-left-radius: 1rem;
+}

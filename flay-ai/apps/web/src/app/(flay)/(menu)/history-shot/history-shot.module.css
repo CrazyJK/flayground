@@ -1,0 +1,375 @@
+.main {
+  position: relative;
+
+  > h2 {
+    position: absolute;
+    top: 0.75rem;
+    left: 3rem;
+    font-size: 1.5rem;
+    font-weight: 600;
+    line-height: 1.875rem;
+  }
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 0.5rem 1rem;
+}
+
+/* 요약 */
+.hero {
+  display: grid;
+  gap: 0.75rem 1.25rem;
+  padding: 1rem 1.25rem;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.dailyHero {
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 2fr) minmax(280px, 2fr);
+  @media (max-width: 960px) {
+    grid-template-columns: 1fr;
+  }
+}
+.releaseHero {
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.5fr);
+  @media (max-width: 760px) {
+    grid-template-columns: 1fr;
+  }
+}
+.title {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+
+  h3 {
+    font-size: 1.75rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  p {
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+
+  > div {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.125rem;
+    padding: 0.5rem 0.25rem;
+    border: 1px dashed var(--border);
+    border-radius: 0.5rem;
+    transition: border-color 0.3s;
+    &:hover {
+      border: 1px solid var(--flay-active);
+    }
+  }
+  b {
+    font-size: 1.5rem;
+    font-weight: 600;
+    color: var(--flay-active);
+  }
+  span {
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+    text-align: center;
+  }
+}
+
+.heatmap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.4rem;
+
+  i {
+    border-radius: 2px;
+    background-color: var(--muted);
+    &[data-level="1"] {
+      background-color: color-mix(in srgb, var(--flay-active) 20%, transparent);
+    }
+    &[data-level="2"] {
+      background-color: color-mix(in srgb, var(--flay-active) 45%, transparent);
+    }
+    &[data-level="3"] {
+      background-color: color-mix(in srgb, var(--flay-active) 70%, transparent);
+    }
+    &[data-level="4"] {
+      background-color: var(--flay-active);
+    }
+  }
+}
+/* 한 열이 일주일 */
+.cells {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  height: 84px;
+
+  i {
+    transition: transform 0.15s;
+    &:hover {
+      transform: scale(1.5);
+    }
+  }
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+
+  i {
+    width: 10px;
+    height: 10px;
+  }
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  background-color: var(--muted);
+  border-radius: 999px;
+  &[data-active] {
+    color: var(--flay-active);
+  }
+}
+.gauge {
+  position: relative;
+  display: inline-block;
+  width: 160px;
+  height: 6px;
+  overflow: hidden;
+  background-color: var(--muted);
+  border-radius: 999px;
+
+  i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background-color: var(--flay-active);
+    transition: width 0.6s ease;
+  }
+}
+
+/* 날짜별 — 왼쪽 세로선에 날짜를 꿴다 */
+.timeline {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 100px;
+    width: 1px;
+    background-color: var(--border);
+  }
+}
+.day {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  animation: appear 0.4s ease both;
+
+  > header {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+
+    b {
+      font-size: 2rem;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--foreground);
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      top: 1.1rem;
+      right: -9px;
+      width: 9px;
+      height: 9px;
+      background-color: var(--background);
+      border: 2px solid var(--border);
+      border-radius: 50%;
+    }
+  }
+
+  &[data-shot] > header {
+    b {
+      color: var(--flay-active);
+    }
+    &::after {
+      background-color: var(--flay-active);
+      border-color: var(--flay-active);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--flay-active) 25%, transparent);
+    }
+  }
+
+  &[data-empty] {
+    padding: 0.15rem 0;
+    opacity: 0.55;
+
+    > header {
+      flex-direction: row;
+      justify-content: center;
+      gap: 0.4rem;
+      padding-top: 0;
+      font-size: 0.7rem;
+
+      b {
+        font-size: 1.125rem;
+        font-weight: 400;
+      }
+      .month {
+        display: none;
+      }
+      &::after {
+        top: 0.5rem;
+        right: -7px;
+        width: 5px;
+        height: 5px;
+        border-width: 1px;
+      }
+    }
+    .body {
+      padding: 0.1rem 0 0.1rem 1rem;
+    }
+    .meta {
+      font-size: 0.75rem;
+    }
+  }
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.25rem 0 0.5rem 1rem;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+}
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+
+  > div {
+    width: 100%;
+    max-width: 480px;
+    transition: transform 0.2s;
+    &:hover {
+      transform: translateY(-2px);
+    }
+    /* 다른 날의 shot 은 빼고 그날 shot 한 작품만 두른다 */
+    &:not([data-shot]) > article {
+      border-color: var(--border);
+    }
+  }
+}
+.more {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.6rem 1.5rem;
+  font-size: 1rem;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+
+  small {
+    color: var(--muted-foreground);
+  }
+}
+
+/* 출시 연도별 */
+.years {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+
+  button {
+    padding: 0.25rem 0.6rem;
+    font-size: 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    &:hover {
+      border-color: var(--primary);
+    }
+  }
+  small {
+    color: var(--muted-foreground);
+  }
+}
+.year {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: 1rem;
+  padding: 1rem 0.5rem;
+  border-top: 1px solid var(--border);
+  @media (max-width: 600px) {
+    grid-template-columns: 1fr;
+  }
+
+  aside {
+    position: sticky;
+    top: 1rem;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  h3 {
+    margin-bottom: 0.2rem;
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    color: var(--foreground);
+  }
+  .gauge {
+    width: 110px;
+    height: 4px;
+    margin-top: 0.15rem;
+  }
+}
+.markers {
+  position: relative;
+  min-width: 0;
+  min-height: 100px;
+
+  > button {
+    position: absolute;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

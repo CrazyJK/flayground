@@ -1,0 +1,77 @@
+.card {
+  position: relative;
+  container-type: inline-size;
+  width: 100%;
+  margin: auto;
+  overflow: hidden;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+
+  &[data-shot] {
+    border-color: var(--destructive);
+  }
+  &[data-archive] [data-part="cover"] {
+    opacity: 0.7;
+  }
+}
+
+.blank {
+  display: grid;
+  place-items: center;
+  aspect-ratio: var(--flay-cover-ratio);
+  color: var(--muted-foreground);
+}
+
+.info {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  pointer-events: none;
+
+  > [data-part] {
+    max-width: 100%;
+    min-height: 0;
+    padding: 0.25rem 0.5rem;
+    background-color: var(--flay-overlay);
+    border-radius: 0.25rem;
+    pointer-events: auto;
+  }
+  :is(button, span) {
+    font-size: 1rem;
+  }
+  [data-part="title"] > * {
+    font-size: 1.25rem;
+  }
+}
+
+@container (max-width: 400px) {
+  .info {
+    gap: 0.25rem;
+    padding: 0.25rem;
+
+    > :is([data-part="comment"], [data-part="tag"]) {
+      display: none;
+    }
+    > [data-part] {
+      padding: 0.125rem;
+    }
+    :is(button, span),
+    [data-part="title"] > * {
+      font-size: 0.875rem;
+    }
+    /* 좁은 카드에는 화면 재생·영상 버튼과 등급·shot 만 남긴다 */
+    [data-part="files"] [data-kind="sub"],
+    [data-part="rank"] > span:last-child {
+      display: none;
+    }
+    svg {
+      width: 1.1rem;
+      height: 1.1rem;
+    }
+  }
+}

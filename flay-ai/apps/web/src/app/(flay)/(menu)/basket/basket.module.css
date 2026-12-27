@@ -1,0 +1,128 @@
+.main {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+.body {
+  height: 100%;
+  overflow: hidden auto;
+  padding-bottom: 3rem;
+}
+
+.names {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  background-color: var(--flay-overlay);
+
+  label {
+    display: inline-block;
+    padding: 0.125rem 0.5rem 0.25rem;
+    font-size: 1rem;
+    background-color: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+}
+
+.list {
+  padding: 0.5rem;
+}
+.item {
+  position: relative;
+  min-width: 0;
+  padding: 0.5rem;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.cover {
+  position: relative;
+  aspect-ratio: var(--flay-cover-ratio);
+  background: center / cover no-repeat;
+
+  > p {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    max-width: 100%;
+    padding: 0.25rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-color: var(--flay-overlay);
+  }
+}
+.title {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.info {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+
+  > div {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    &:first-child {
+      flex: 1 0 auto;
+      max-width: 100%;
+    }
+  }
+  button {
+    margin-right: 0.5rem;
+    font-size: 1rem;
+    font-weight: 400;
+  }
+}
+.remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 0 0 0.25rem 0.125rem;
+  background-color: var(--flay-overlay);
+  border-bottom-left-radius: 0.5rem;
+  opacity: 0;
+
+  svg {
+    width: 1.75rem;
+  }
+  .item:hover &,
+  &:focus-visible {
+    opacity: 1;
+  }
+}
+
+.control {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem;
+  background-color: var(--flay-overlay);
+  border-top-left-radius: 1rem;
+  transition: background-color 0.4s;
+
+  &:hover {
+    background-color: var(--background);
+  }
+  svg {
+    width: 1.75rem;
+  }
+}

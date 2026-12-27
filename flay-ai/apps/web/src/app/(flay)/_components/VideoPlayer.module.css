@@ -1,0 +1,59 @@
+.player {
+  position: relative;
+  display: flex;
+  background-color: #000;
+  opacity: 0;
+
+  &[data-state="loaded"] {
+    opacity: 1;
+  }
+  &[data-state="error"] {
+    opacity: 0.5;
+  }
+  video {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    &[poster] {
+      object-fit: cover;
+    }
+  }
+  &:hover .info {
+    z-index: 2;
+    opacity: 1;
+  }
+}
+
+.info {
+  position: absolute;
+  top: 0;
+  z-index: -1;
+  width: 100%;
+  padding: 0.5rem;
+  background-color: var(--flay-overlay);
+  opacity: 0;
+  transition: opacity 0.4s;
+
+  > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+  }
+  &:hover + .poster {
+    z-index: 1;
+    opacity: 1;
+    transition: opacity 0.4s 0.2s;
+  }
+}
+
+.poster {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  margin: 8rem 1rem 3rem;
+  background: transparent no-repeat center / contain;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s;
+}

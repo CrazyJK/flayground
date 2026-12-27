@@ -4,7 +4,7 @@ flayAI 시스템 상태를 한눈에 확인하고 인덱서 배치 작업을 시
 
 ## 접근 방법
 
-- URL: `https://ai.kamoru.jk:3000/admin`
+- URL: `https://ai.kamoru.jk:3000/ai/admin`
 - 모든 페이지 우측 상단 네비게이션 **관리자** 링크
 
 ## 화면 구성
@@ -243,8 +243,8 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 | [apps/api/indexer_jobs.py](../../flay-ai/apps/api/indexer_jobs.py)               | 인덱서 잡 정의(허용·파이프라인·GPU)·실행 상태·시작/일시정지/재개 |
 | [apps/api/routers/admin_events.py](../../flay-ai/apps/api/routers/admin_events.py) | SSE 스트림 — 샘플러(1초/5초) + 팬아웃 + kick |
 | [apps/api/sse.py](../../flay-ai/apps/api/sse.py)                                 | 공용 SSE 유틸 — Broadcaster·poll_stream·프레임 인코딩 |
-| [apps/web/src/app/admin/page.tsx](../../flay-ai/apps/web/src/app/admin/page.tsx) | Next.js 관리자 페이지                  |
-| [apps/web/src/app/admin/](../../flay-ai/apps/web/src/app/admin/)                 | 섹션 컴포넌트(`QdrantSection`·`OllamaSection`·`GpuSection`·`SqliteSection`·`IndexerSection`·`SystemSection`.tsx), 작업 버튼·진행 막대(`JobControls.tsx`), 파이프라인 단계 정의(`pipeline.ts`), 타입·표시 함수(`types.ts`·`format.ts`) |
+| [apps/web/src/app/ai/admin/page.tsx](../../flay-ai/apps/web/src/app/ai/admin/page.tsx) | Next.js 관리자 페이지                  |
+| [apps/web/src/app/ai/admin/](../../flay-ai/apps/web/src/app/ai/admin/)                 | 섹션 컴포넌트(`QdrantSection`·`OllamaSection`·`GpuSection`·`SqliteSection`·`IndexerSection`·`SystemSection`.tsx), 작업 버튼·진행 막대(`JobControls.tsx`), 파이프라인 단계 정의(`pipeline.ts`), 타입·표시 함수(`types.ts`·`format.ts`) |
 | [apps/web/src/app/_components/useEventStream.ts](../../flay-ai/apps/web/src/app/_components/useEventStream.ts) | SSE 구독 공용 훅 (가시성 게이팅·자동 재연결) |
 
 ---

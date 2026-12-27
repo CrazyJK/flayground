@@ -1,0 +1,855 @@
+"use client";
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { API_BASE, failure, readSse } from "../../_components/api";
+import AppHeader from "../../_components/AppHeader";
+import { AssistantBlock } from "./AssistantBlock";
+import { ClockIco, ImageIco, SendIco } from "./icons";
+import { Lightbox, ViewerContext, type MediaViewer } from "./Lightbox";
+import MediaPane from "./MediaPane";
+import { DateDivider, PastSession } from "./PastSession";
+import { SessionActions } from "./SessionActions";
+import { TagChips } from "./TagChips";
+import { TagPanel } from "./TagPanel";
+import { type Message, type RecallSession, type TagItem } from "./types";
+
+const MAX_IMAGES = 8;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB (config.upload_max_bytes 와 일치)
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100MB (config.upload_video_max_bytes 와 일치)
+const MAX_VIDEOS = 4; // 한 메시지당 동영상 상한(백엔드 MAX_VIDEOS 와 일치)
+const HIST_PAGE = 5; // 이전 일기 한 번에 불러올 세션 수(화면 채울 만큼)
+const PIN_TOP = 44; // 보낸 글 상단 정렬 위치(sticky 날짜 헤더 높이만큼 내려 가리지 않게)
+
+// 전송 대기 첨부 — 이미지는 dataURL(기존 계약), 동영상은 즉시 업로드된 asset URL + 로컬 미리보기
+type PendingItem =
+  { kind: "image"; data: string } | { kind: "video"; url: string; preview: string };
+
+// 메시지 id(`u-<ts>`/`a-<ts>`)에서 작성 시각을 복원해 "오후 9:24" 형태로
+function msgTime(id: string): string {
+  const ts = Number(id.replace(/^[ua]-/, ""));
+  if (!Number.isFinite(ts)) return "";
+  return new Date(ts).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+}
+
+// 오늘 날짜 구분선 라벨 — "2026년 6월 20일 · 오늘"
+function todayLabel(): string {
+  const d = new Date();
+  const date = d.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+  return `${date} · 오늘`;
+}
+
+export default function DiaryPage() {
+  // 일기/미디어 뷰 전환 — 두 패널을 모두 마운트한 채 visibility 로만 전환해
+  // 각 화면의 스크롤·로드 상태·입력이 서로 오갈 때 그대로 유지된다.
+  const [view, setView] = useState<"diary" | "media">("diary");
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState("");
+  const [pending, setPending] = useState<PendingItem[]>([]); // 전송 대기 첨부(이미지/동영상)
+  const [uploading, setUploading] = useState(0); // 진행 중 동영상 업로드 수(전송 잠금)
+  const [busy, setBusy] = useState(false);
+  const [sessionId, setSessionId] = useState<number | null>(null);
+  const [viewer, setViewer] = useState<MediaViewer | null>(null); // 사진/영상 확대 보기
+  const [tagFilter, setTagFilter] = useState<string | null>(null); // 이전 일기 태그 필터
+  const [tagPanel, setTagPanel] = useState(false); // 태그 관리 패널 표시
+  const [dragOver, setDragOver] = useState(false); // 이미지 드래그 오버 표시
+  const dragDepth = useRef(0); // 자식 위를 지날 때 dragleave 오작동 방지(깊이 카운트)
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingTopRef = useRef<string | null>(null); // 상단 정렬 대기 중인 질문 id
+  const pinDeadlineRef = useRef(0); // 이 시각까지만 상단 정렬 시도(회상 도착 대기)
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  // 이전 일기 열람(위로 무한 스크롤) — 과거→최신 순으로 보관
+  const [history, setHistory] = useState<RecallSession[]>([]);
+  const [histOffset, setHistOffset] = useState(0);
+  const [histHasMore, setHistHasMore] = useState(true);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histLoaded, setHistLoaded] = useState(false); // 한 번이라도 불러왔는지
+  const seenSessions = useRef<Set<number>>(new Set()); // 중복 세션 방지
+  const anchorIdRef = useRef<number | null>(null); // prepend 위치 보존 기준(현재 맨 위 세션) id
+  const anchorTopRef = useRef(0); // 그 세션의 뷰포트 상단 기준 오프셋(이 위치로 복원)
+  const histToBottomRef = useRef(false); // 첫 로드 후 초기 위치 결정
+  const initialPinRef = useRef(false); // 첫 로드 초기 배치 중(이미지 로드마다 재정렬) 여부
+
+  const readAsDataUrl = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = () => reject(fr.error);
+      fr.readAsDataURL(file);
+    });
+
+  // 동영상 1개를 multipart 로 즉시 업로드 → asset URL (100MB 급이라 base64 JSON 부적합)
+  const uploadVideo = useCallback(async (f: File): Promise<string | null> => {
+    const fd = new FormData();
+    fd.append("file", f);
+    setUploading((n) => n + 1);
+    try {
+      const r = await fetch(`${API_BASE}/api/diary/upload`, { method: "POST", body: fd });
+      if (!r.ok) {
+        alert(`${f.name || "동영상"} 업로드 실패: ${(await failure(r)).message}`);
+        return null;
+      }
+      const j = await r.json();
+      return typeof j.url === "string" ? j.url : null;
+    } catch (e) {
+      alert(`${f.name || "동영상"} 업로드 실패: ${(e as Error).message}`);
+      return null;
+    } finally {
+      setUploading((n) => n - 1);
+    }
+  }, []);
+
+  const addFiles = useCallback(
+    async (files: FileList | File[] | null) => {
+      if (!files) return;
+      const items: PendingItem[] = [];
+      for (const f of Array.from(files)) {
+        if (f.type.startsWith("image/")) {
+          if (f.size > MAX_IMAGE_BYTES) {
+            alert(`${f.name || "이미지"} 은(는) 10MB 를 넘어 건너뜁니다.`);
+            continue;
+          }
+          items.push({ kind: "image", data: await readAsDataUrl(f) });
+        } else if (f.type.startsWith("video/")) {
+          if (f.size > MAX_VIDEO_BYTES) {
+            alert(`${f.name || "동영상"} 은(는) 100MB 를 넘어 건너뜁니다.`);
+            continue;
+          }
+          const url = await uploadVideo(f);
+          if (url) items.push({ kind: "video", url, preview: URL.createObjectURL(f) });
+        }
+      }
+      if (items.length) {
+        setPending((prev) => {
+          const merged = [...prev, ...items].slice(0, MAX_IMAGES);
+          // 동영상은 백엔드 상한(MAX_VIDEOS)에 맞춰 초과분 제거
+          let v = 0;
+          return merged.filter((p) => (p.kind !== "video" ? true : ++v <= MAX_VIDEOS));
+        });
+      }
+    },
+    [uploadVideo]
+  );
+
+  // 클립보드에서 이미지/동영상 붙여넣기 → 첨부
+  const onPaste = useCallback(
+    (e: React.ClipboardEvent) => {
+      const files = Array.from(e.clipboardData?.items ?? [])
+        .filter(
+          (it) =>
+            it.kind === "file" && (it.type.startsWith("image/") || it.type.startsWith("video/"))
+        )
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => !!f);
+      if (files.length) {
+        e.preventDefault(); // 미디어일 때만 텍스트 입력 대신 첨부
+        void addFiles(files);
+      }
+    },
+    [addFiles]
+  );
+
+  useEffect(() => {
+    // 보낸 질문을 화면 맨 위로 올린다. 회상/답변 내용이 아래에 채워져야 올릴 수 있으므로
+    // (회상은 빠르게 도착) 상단에 닿을 때까지 렌더마다 시도하고, 닿으면(또는 시간 초과) 멈춘다.
+    const id = pendingTopRef.current;
+    const c = scrollRef.current;
+    if (!id || !c) return;
+    const el = c.querySelector(`[data-mid="${id}"]`) as HTMLElement | null;
+    if (!el) return;
+    const top = () => el.getBoundingClientRect().top - c.getBoundingClientRect().top;
+    if (top() > PIN_TOP) c.scrollTop += top() - PIN_TOP; // 내용이 부족하면 자연 클램프(끝까지 못 올라감)
+    if (top() <= PIN_TOP + 1 || performance.now() > pinDeadlineRef.current)
+      pendingTopRef.current = null;
+  }, [messages]);
+
+  const updateAssistant = useCallback((id: string, patch: (m: Message) => Message) => {
+    setMessages((prev) => prev.map((m) => (m.id === id ? patch(m) : m)));
+  }, []);
+
+  // 이전 일기 한 페이지 로드. 첫 호출은 버튼, 이후는 위로 스크롤 시 자동.
+  // 서버는 최신순으로 주므로 페이지 내에서 뒤집어(과거→최신) 기존 위에 prepend.
+  const loadHistory = useCallback(async () => {
+    if (histLoading || !histHasMore) return;
+    const first = !histLoaded;
+    if (!first) {
+      // 위치 보존: 현재 맨 위(가장 과거) 세션을 기준으로 잡아, prepend 후 그 세션이
+      // 같은 화면 위치로 돌아오게 한다(scrollHeight 차이 방식은 브라우저 스크롤 앵커링과
+      // 충돌하고 이미지 지연 로드로 어긋나므로 요소 기준으로 변경).
+      const c = scrollRef.current;
+      const top = history[0];
+      if (c && top) {
+        const el = c.querySelector<HTMLElement>(`[data-session="${top.session_id}"]`);
+        if (el) {
+          anchorIdRef.current = top.session_id;
+          anchorTopRef.current = el.getBoundingClientRect().top - c.getBoundingClientRect().top;
+        }
+      }
+    }
+    setHistLoading(true);
+    try {
+      const tagQ = tagFilter ? `&tag=${encodeURIComponent(tagFilter)}` : "";
+      const r = await fetch(
+        `${API_BASE}/api/diary/history?limit=${HIST_PAGE}&offset=${histOffset}${tagQ}`
+      );
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const items = (Array.isArray(j.items) ? j.items : []) as RecallSession[];
+      if (sessionId != null) seenSessions.current.add(sessionId); // 진행 중 세션 중복 방지
+      const fresh = items.filter((s) => !seenSessions.current.has(s.session_id));
+      fresh.forEach((s) => seenSessions.current.add(s.session_id));
+      const chrono = fresh.slice().reverse(); // 페이지 내 최신순 → 과거순(이 페이지 전체는 기존보다 과거)
+      if (first) histToBottomRef.current = true;
+      if (chrono.length) setHistory((prev) => [...chrono, ...prev]);
+      setHistOffset((o) => o + HIST_PAGE);
+      setHistHasMore(Boolean(j.has_more));
+      setHistLoaded(true);
+    } catch {
+      setHistHasMore(false); // 실패 시 더 시도하지 않음
+    } finally {
+      setHistLoading(false);
+    }
+  }, [histLoading, histHasMore, histLoaded, histOffset, sessionId, history, tagFilter]);
+
+  // prepend 후(그리고 새로 들어온 이미지 로드 시마다) 기준 세션을 원래 화면 위치로 복원
+  const reAnchor = useCallback(() => {
+    const c = scrollRef.current;
+    const id = anchorIdRef.current;
+    if (!c || id == null) return;
+    const el = c.querySelector<HTMLElement>(`[data-session="${id}"]`);
+    if (!el) return;
+    const cur = el.getBoundingClientRect().top - c.getBoundingClientRect().top;
+    const delta = cur - anchorTopRef.current;
+    if (delta) c.scrollTop += delta;
+  }, []);
+
+  // 콘텐츠 높이가 뒤늦게 변하는 동안(이미지 로드·동영상 metadata·폰트 스왑) 잠깐
+  // 위치를 계속 다시 잡는 공용 도우미 — img load 리스너만으론 동영상/폰트를 놓쳐
+  // 마지막 일기가 화면 밖으로 밀리던 문제의 해법(ResizeObserver 가 전부 커버).
+  const observeSettle = useCallback((c: HTMLDivElement, fn: () => void, ms = 2500) => {
+    const inner = c.firstElementChild;
+    if (!inner) return;
+    const deadline = performance.now() + ms;
+    const ro = new ResizeObserver(() => {
+      if (performance.now() > deadline) {
+        ro.disconnect();
+        return;
+      }
+      fn();
+    });
+    ro.observe(inner);
+    window.setTimeout(() => ro.disconnect(), ms + 100);
+  }, []);
+
+  // 이전 일기 prepend 후 스크롤 위치 보존 / 첫 로드 후 초기 위치 결정
+  useLayoutEffect(() => {
+    const c = scrollRef.current;
+    if (!c) return;
+    if (histToBottomRef.current) {
+      histToBottomRef.current = false;
+      // 직전(가장 최근) 일기 세션이 화면보다 길면 그 날짜(상단)를 맨 위에 맞추고,
+      // 화면 안에 들어오면 맨 아래(최신이 컴포저 근처)에 둔다.
+      const pin = () => {
+        const sessions = c.querySelectorAll<HTMLElement>("[data-session]");
+        const el = sessions.length ? sessions[sessions.length - 1] : null;
+        if (el && el.offsetHeight > c.clientHeight) {
+          c.scrollTop =
+            el.getBoundingClientRect().top - c.getBoundingClientRect().top + c.scrollTop;
+        } else {
+          c.scrollTop = c.scrollHeight;
+        }
+      };
+      pin();
+      initialPinRef.current = true;
+      observeSettle(c, () => {
+        if (initialPinRef.current) pin(); // 사용자가 위로 스크롤하면 중단(onThreadScroll)
+      });
+      return;
+    }
+    if (anchorIdRef.current != null) {
+      // prepend 직후 기준 세션을 원래 위치로 복원하고, 옛 일기의 이미지·동영상이
+      // 실리며 위가 늘어나는 동안에도 재복원해 현재 읽던 일기가 밀리지 않게 한다.
+      reAnchor();
+      observeSettle(c, reAnchor);
+      window.setTimeout(() => {
+        anchorIdRef.current = null; // 관찰 종료와 함께 보정도 종료
+      }, 2600);
+    }
+  }, [history, reAnchor, observeSettle]);
+
+  // 위로 스크롤 시 더 과거 로드(이미 한 번 불러온 뒤에만 자동)
+  const onThreadScroll = useCallback(() => {
+    const c = scrollRef.current;
+    if (!c || !histLoaded || histLoading || !histHasMore) return;
+    if (c.scrollTop < 80) {
+      initialPinRef.current = false; // 사용자가 위로 스크롤하면 초기 자동 재정렬 중단
+      void loadHistory();
+    }
+  }, [histLoaded, histLoading, histHasMore, loadHistory]);
+
+  const resetHistory = useCallback(() => {
+    setHistory([]);
+    setHistOffset(0);
+    setHistHasMore(true);
+    setHistLoaded(false);
+    seenSessions.current.clear();
+  }, []);
+
+  const newConversation = useCallback(() => {
+    abortRef.current?.abort();
+    setMessages([]);
+    setSessionId(null);
+    setTagFilter(null);
+    setPending((prev) => {
+      prev.forEach((p) => p.kind === "video" && URL.revokeObjectURL(p.preview));
+      return [];
+    });
+    resetHistory();
+  }, [resetHistory]);
+
+  // 태그 필터: 이전 일기 목록을 그 태그가 붙은 일기로만 다시 불러온다(현재 쓰는 일기는 그대로).
+  // loadHistory 가 tagFilter 를 읽으므로 상태 반영 뒤(다음 렌더) 자동 첫 로드.
+  const applyTagFilter = useCallback(
+    (tag: string | null) => {
+      setTagPanel(false);
+      setTagFilter(tag);
+      resetHistory();
+      pendingFilterLoad.current = true;
+    },
+    [resetHistory]
+  );
+  const pendingFilterLoad = useRef(false);
+  useEffect(() => {
+    if (!pendingFilterLoad.current || histLoaded || histLoading) return;
+    pendingFilterLoad.current = false;
+    void loadHistory();
+  }, [tagFilter, histLoaded, histLoading, loadHistory]);
+
+  const send = useCallback(
+    async (query: string, images: string[] = [], videos: string[] = [], asEntry = false) => {
+      if ((!query.trim() && images.length === 0 && videos.length === 0) || busy) return;
+      const userMsg: Message = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        text: query,
+        images: images.length ? images : undefined,
+        videos: videos.length ? videos : undefined,
+        status: "done",
+      };
+      pendingTopRef.current = userMsg.id; // 보낸 질문을 화면 상단으로(회상 도착까지 잠깐 재시도)
+      pinDeadlineRef.current = performance.now() + 2000;
+      const asstId = `a-${Date.now()}`;
+      const asstMsg: Message = { id: asstId, role: "assistant", text: "", status: "streaming" };
+      setMessages((prev) => [...prev, userMsg, asstMsg]);
+      setBusy(true);
+
+      const ac = new AbortController();
+      abortRef.current = ac;
+      try {
+        const r = await fetch(`${API_BASE}/api/diary/chat`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
+          body: JSON.stringify({
+            query,
+            images: images.length ? images : undefined,
+            videos: videos.length ? videos : undefined,
+            as_entry: asEntry || undefined, // 회상 판정을 건너뛰고 일기로 저장
+          }),
+          signal: ac.signal,
+        });
+        if (!r.ok) throw await failure(r);
+        await readSse(r, (ev) => {
+          switch (ev.type) {
+            case "session": {
+              // 세션(=일기 한 편)은 서버가 첫 작성부터 1시간 창으로 결정한다. 같은 일기를
+              // 이어 쓰는 중이면 노트는 최종 하나만 남으므로(서버도 교체 저장) 이전 일반
+              // 노트를 화면에서도 내린다 — 회상 카드(recall)는 조회 결과라 그대로 둔다.
+              const sid = Number(ev.session_id);
+              if (sid === sessionId)
+                setMessages((prev) =>
+                  prev.filter(
+                    (m) => m.id === asstId || m.role !== "assistant" || (m.recall?.length ?? 0) > 0
+                  )
+                );
+              setSessionId(sid);
+              break;
+            }
+            case "recall":
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                recall: ev.sessions as RecallSession[],
+              }));
+              break;
+            case "not_found":
+              // 질문으로 판정됐지만 결과 없음 — 원문을 붙여 두고 '일기로 저장' 을 제안
+              updateAssistant(asstId, (m) => ({ ...m, notFound: { query, userId: userMsg.id } }));
+              break;
+            case "token":
+              updateAssistant(asstId, (m) => ({ ...m, text: m.text + String(ev.text ?? "") }));
+              break;
+            case "tags":
+              // 일기 저장 후 서버가 뽑은 태그(이 일기 전체 기준) — 이어 쓴 경우 이전 글의 칩은 지우고
+              // 방금 글 아래에만 보여준다(태그는 일기 한 편 단위).
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.role !== "user"
+                    ? m
+                    : m.id === userMsg.id
+                      ? { ...m, messageId: Number(ev.message_id), tags: ev.tags as TagItem[] }
+                      : { ...m, tags: undefined }
+                )
+              );
+              break;
+            case "done":
+              // 정리된 최종본으로 교체(스트리밍 중 섞인 노이즈를 done 에서 정정).
+              // 일기 저장은 반응 없이 끝나므로(message 빈 문자열) 빈 노트 자리는 치운다.
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                text: String(ev.message ?? m.text),
+                status: "done",
+              }));
+              setMessages((prev) =>
+                prev.filter(
+                  (m) => m.id !== asstId || m.text || (m.recall?.length ?? 0) > 0 || ev.message
+                )
+              );
+              break;
+            case "error":
+              updateAssistant(asstId, (m) => ({
+                ...m,
+                status: "error",
+                error: String(ev.message ?? "unknown error"),
+              }));
+              break;
+          }
+        });
+        updateAssistant(asstId, (m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
+      } catch (e) {
+        const aborted = ac.signal.aborted;
+        updateAssistant(asstId, (m) => ({
+          ...m,
+          status: aborted ? "aborted" : "error",
+          error: aborted ? undefined : (e as Error).message,
+        }));
+      } finally {
+        abortRef.current = null;
+        setBusy(false);
+      }
+    },
+    [busy, sessionId, updateAssistant]
+  );
+
+  const abort = useCallback(() => abortRef.current?.abort(), []);
+  // '일기로 저장': 질문으로 오판된 글을 화면에서 걷어내고 같은 글을 일기로 다시 보낸다(as_entry)
+  const saveAsEntry = useCallback(
+    (msg: Message) => {
+      const nf = msg.notFound;
+      if (!nf) return;
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id && m.id !== nf.userId));
+      void send(nf.query, [], [], true);
+    },
+    [send]
+  );
+  // 대화 또는 불러온 이전 일기가 있으면 스레드(스크롤) 뷰
+  const showThread = messages.length > 0 || history.length > 0;
+
+  // 화면 위로 이미지(파일) 드래그 → 첨부로 인식
+  const hasFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+  // 컴포저(글 쓰는 면) — hero(빈 화면·중앙) / docked(작성 후·하단) 두 변형으로 크기만 분기.
+  // 종이 면: rounded-[18px] + 상단 얇은 강조 룰 + 세리프 입력 + 강조색 포커스 링.
+  const composer = (hero: boolean) => (
+    <form
+      className={
+        hero ? "w-full max-w-[600px] mx-auto" : "shrink-0 w-full max-w-[720px] mx-auto px-4 py-3"
+      }
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (uploading > 0) return; // 동영상 업로드 중엔 전송 대기
+        const q = input;
+        const imgs = pending.filter((p) => p.kind === "image").map((p) => p.data);
+        const vids = pending.filter((p) => p.kind === "video").map((p) => p.url);
+        pending.forEach((p) => p.kind === "video" && URL.revokeObjectURL(p.preview));
+        setInput("");
+        setPending([]);
+        if (taRef.current) taRef.current.style.height = "auto";
+        void send(q, imgs, vids);
+      }}
+    >
+      <div
+        className={
+          "rounded-[18px] border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 focus-within:border-[var(--diary-accent)] focus-within:ring-4 focus-within:ring-[var(--diary-accent-soft)] " +
+          (hero ? "px-5 pt-5 pb-3.5" : "px-[18px] pt-4 pb-3")
+        }
+      >
+        {/* 첨부 미리보기(이미지/동영상) — 박스 안, 강조 룰 위에 배치 */}
+        {(pending.length > 0 || uploading > 0) && (
+          <div className="flex flex-wrap gap-2 mb-3">
+            {pending.map((p, i) => (
+              <div key={i} className="relative">
+                {p.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={p.data}
+                    alt="첨부 미리보기"
+                    className="h-64 w-64 object-cover rounded-md border border-border"
+                  />
+                ) : (
+                  <video
+                    src={p.preview}
+                    muted
+                    playsInline
+                    className="h-64 w-64 object-cover rounded-md border border-border"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPending((prev) =>
+                      prev.filter((x, j) => {
+                        if (j === i && x.kind === "video") URL.revokeObjectURL(x.preview);
+                        return j !== i;
+                      })
+                    )
+                  }
+                  aria-label="첨부 제거"
+                  className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-black/70 text-white text-xs leading-none flex items-center justify-center hover:bg-black"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {uploading > 0 && (
+              <div className="h-64 w-64 rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-2 font-sans text-xs text-muted-foreground">
+                <span className="h-5 w-5 rounded-full border-2 border-[var(--diary-accent)] border-t-transparent animate-spin" />
+                동영상 업로드 중…
+              </div>
+            )}
+          </div>
+        )}
+        {/* 상단 얇은 강조 룰 */}
+        <div
+          className={"h-px bg-[var(--diary-accent)] opacity-[0.28] " + (hero ? "mb-4" : "mb-3")}
+        />
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*,video/mp4,video/webm,video/quicktime"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            void addFiles(e.target.files);
+            e.target.value = ""; // 같은 파일 재선택 허용
+          }}
+        />
+        <textarea
+          ref={taRef}
+          rows={hero ? 3 : 2}
+          className={
+            "w-full bg-transparent outline-none resize-none leading-relaxed text-foreground placeholder:text-muted-foreground " +
+            (hero ? "text-lg" : "text-base")
+          }
+          // 내용에 맞춰 화면 높이의 90% 까지 늘어난다(그 이상은 내부 스크롤)
+          style={{ maxHeight: "90vh" }}
+          placeholder="오늘 있었던 일, 떠오른 생각…"
+          value={input}
+          disabled={busy}
+          autoFocus
+          onPaste={onPaste}
+          onChange={(e) => setInput(e.target.value)}
+          onInput={(e) => {
+            const ta = e.currentTarget;
+            ta.style.height = "auto";
+            ta.style.height = Math.min(ta.scrollHeight, window.innerHeight * 0.9) + "px";
+          }}
+          // Enter 는 줄바꿈만 한다 — 전송은 '기록' 버튼으로만(줄 바꾸다 실수로 전송되는 것 방지)
+        />
+        <div className="flex items-center mt-2">
+          {/* 사진·동영상 첨부 */}
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={busy || pending.length >= MAX_IMAGES}
+            title="사진·동영상 첨부"
+            aria-label="사진·동영상 첨부"
+            className="p-1 text-muted-foreground hover:text-[var(--diary-accent)] disabled:opacity-30"
+          >
+            <ImageIco size={19} />
+          </button>
+          <span className="flex-1" />
+          {busy ? (
+            <button
+              type="button"
+              onClick={abort}
+              title="중단"
+              aria-label="중단"
+              className="p-1 text-destructive hover:opacity-80"
+            >
+              <svg width={18} height={18} viewBox="0 0 24 24" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              title="기록"
+              aria-label="기록"
+              disabled={(!input.trim() && pending.length === 0) || uploading > 0}
+              className="p-1 text-[var(--diary-accent)] hover:opacity-80 disabled:opacity-30"
+            >
+              <SendIco size={19} />
+            </button>
+          )}
+        </div>
+      </div>
+    </form>
+  );
+
+  return (
+    <ViewerContext.Provider value={setViewer}>
+      <main
+        className="relative flex-1 flex flex-col w-full min-h-0"
+        onDragEnter={(e) => {
+          if (view !== "diary" || !hasFiles(e)) return; // 첨부는 일기 뷰에서만
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragOver(true);
+        }}
+        onDragOver={(e) => {
+          if (view === "diary" && hasFiles(e)) e.preventDefault(); // drop 허용
+        }}
+        onDragLeave={(e) => {
+          if (view !== "diary" || !hasFiles(e)) return;
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (dragDepth.current === 0) setDragOver(false);
+        }}
+        onDrop={(e) => {
+          if (view !== "diary" || !hasFiles(e)) return;
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragOver(false);
+          void addFiles(e.dataTransfer.files);
+        }}
+      >
+        {dragOver && (
+          <div className="absolute inset-0 z-50 m-2 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--diary-accent)] bg-[var(--diary-accent-soft)] backdrop-blur-[1px] pointer-events-none">
+            <div className="rounded-xl bg-card px-5 py-3 text-sm font-semibold text-[var(--diary-accent)] shadow-lg">
+              여기에 놓으면 사진·동영상 첨부
+            </div>
+          </div>
+        )}
+        <AppHeader
+          active="diary"
+          actions={
+            <span className="flex items-baseline gap-3">
+              {view === "diary" && tagFilter && (
+                <button
+                  type="button"
+                  onClick={() => applyTagFilter(null)}
+                  title="필터 해제"
+                  className="text-xs text-[var(--diary-accent)] hover:opacity-80"
+                >
+                  #{tagFilter} ×
+                </button>
+              )}
+              {view === "diary" && (
+                <button
+                  type="button"
+                  onClick={() => setTagPanel((v) => !v)}
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                >
+                  태그
+                </button>
+              )}
+              {view === "diary" && showThread && (
+                <button
+                  type="button"
+                  onClick={newConversation}
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                >
+                  + 새 대화
+                </button>
+              )}
+              {view === "diary" ? (
+                <button
+                  type="button"
+                  onClick={() => setView("media")}
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                >
+                  미디어
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setView("diary")}
+                  className="text-xs text-muted-foreground hover:text-foreground"
+                >
+                  ← 일기
+                </button>
+              )}
+            </span>
+          }
+        />
+
+        {tagPanel && view === "diary" && (
+          <TagPanel onFilter={(t) => applyTagFilter(t)} onClose={() => setTagPanel(false)} />
+        )}
+
+        {/* 두 패널을 겹쳐 두고 visibility 로만 전환 — 숨겨진 쪽 상태·스크롤 유지 */}
+        <div className="relative flex-1 min-h-0">
+          <div
+            className={
+              "absolute inset-0 flex flex-col " +
+              (view === "diary" ? "" : "invisible pointer-events-none")
+            }
+          >
+            {!showThread ? (
+              // 빈 상태 = 글쓰기 초대. 중앙에 hero 컴포저 + '이전 일기 불러오기'.
+              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-6 px-6 pb-16">
+                <div className="text-center">
+                  <div className="text-[32px] font-semibold text-foreground tracking-[0.01em]">
+                    오늘은 어땠어?
+                  </div>
+                  <div className="text-base italic text-muted-foreground mt-2.5">
+                    그냥 떠오르는 대로 적어. 예전 일이 궁금하면 물어봐도 돼.
+                  </div>
+                </div>
+                {composer(true)}
+                <button
+                  type="button"
+                  onClick={() => void loadHistory()}
+                  disabled={histLoading || (histLoaded && !histHasMore)}
+                  className="font-sans inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-[var(--diary-accent)] disabled:opacity-40"
+                >
+                  <ClockIco size={15} />
+                  {histLoading
+                    ? "불러오는 중…"
+                    : histLoaded && !histHasMore
+                      ? "이전 일기 없음"
+                      : "이전 일기 불러오기"}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div
+                  ref={scrollRef}
+                  onScroll={onThreadScroll}
+                  style={{ overflowAnchor: "none" }}
+                  className="flex-1 min-h-0 overflow-y-auto w-full"
+                >
+                  <div className="max-w-[720px] mx-auto px-6 pt-6 pb-6 flex flex-col gap-[18px]">
+                    {/* 위로 더 불러오기 상태 표시(맨 위) */}
+                    {history.length > 0 && histLoading && (
+                      <div className="font-sans text-center text-xs text-muted-foreground py-1">
+                        이전 일기 불러오는 중…
+                      </div>
+                    )}
+                    {history.length > 0 && !histHasMore && !histLoading && (
+                      <div className="font-sans text-center text-xs text-muted-foreground opacity-70 py-1">
+                        — 더 이전 일기가 없어요 —
+                      </div>
+                    )}
+                    {/* 이전 일기(과거→최신) */}
+                    {history.map((s) => (
+                      <PastSession key={s.session_id} s={s} />
+                    ))}
+                    {/* 오늘(현재 대화) */}
+                    {messages.length > 0 && <DateDivider label={todayLabel()} />}
+                    {messages.map((m) =>
+                      m.role === "user" ? (
+                        // 사용자 글 = 페이지의 주인공(민무늬 — 캔버스 위 세리프 본문)
+                        <article key={m.id} data-mid={m.id} className="px-0.5 pt-1 pb-2">
+                          {msgTime(m.id) && (
+                            <div className="font-sans flex items-center gap-2 mb-3 text-[12.5px] tracking-[0.02em] text-muted-foreground">
+                              <span>{msgTime(m.id)}</span>
+                            </div>
+                          )}
+                          {m.text && (
+                            <div
+                              className="whitespace-pre-wrap text-[20px] leading-[1.75] text-foreground"
+                              style={{ letterSpacing: "0.005em" }}
+                            >
+                              {m.text}
+                            </div>
+                          )}
+                          {m.images && m.images.length > 0 && (
+                            <div className="flex flex-wrap gap-3 mt-4">
+                              {m.images.map((src, i) => (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  key={i}
+                                  src={src}
+                                  alt="첨부 이미지"
+                                  onClick={() => setViewer({ kind: "image", src })}
+                                  className="w-[180px] max-h-[240px] object-cover rounded-[10px] border border-border cursor-zoom-in"
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {m.videos && m.videos.length > 0 && (
+                            <div className="flex flex-wrap gap-3 mt-4">
+                              {m.videos.map((url, i) => (
+                                <video
+                                  key={i}
+                                  preload="metadata"
+                                  muted
+                                  playsInline
+                                  src={`${API_BASE}${url}`}
+                                  title="클릭하면 크게 재생"
+                                  onClick={() =>
+                                    setViewer({ kind: "video", src: `${API_BASE}${url}` })
+                                  }
+                                  className="w-[360px] max-w-full rounded-[10px] border border-border cursor-pointer"
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {m.messageId != null && m.tags && (
+                            <TagChips
+                              messageId={m.messageId}
+                              tags={m.tags}
+                              onChange={(tags) =>
+                                setMessages((prev) =>
+                                  prev.map((x) => (x.id === m.id ? { ...x, tags } : x))
+                                )
+                              }
+                            />
+                          )}
+                        </article>
+                      ) : (
+                        <div key={m.id}>
+                          <AssistantBlock msg={m} onSaveEntry={saveAsEntry} />
+                        </div>
+                      )
+                    )}
+                    {/* 현재 일기의 반응은 버튼으로만(자동 생성 없음) */}
+                    {sessionId != null && messages.some((m) => m.role === "user") && !busy && (
+                      <SessionActions
+                        key={`${sessionId}-${messages.filter((m) => m.role === "user").length}`}
+                        sessionId={sessionId}
+                      />
+                    )}
+                  </div>
+                </div>
+                {composer(false)}
+              </>
+            )}
+          </div>
+
+          {/* 미디어 패널 — 첫 활성화 때 로드, 이후 상태 유지 */}
+          <div
+            className={
+              "absolute inset-0 flex flex-col " +
+              (view === "media" ? "" : "invisible pointer-events-none")
+            }
+          >
+            <MediaPane active={view === "media"} onWrite={() => setView("diary")} />
+          </div>
+        </div>
+      </main>
+      <Lightbox viewer={viewer} onClose={() => setViewer(null)} />
+    </ViewerContext.Provider>
+  );
+}

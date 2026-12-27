@@ -15,7 +15,7 @@
 flayground/
 ├── flay-web/            # frontend/ (Webpack+TS) · backend/ (Express) · playwright/ (E2E)
 ├── flay-mcp/            # MCP AI 라우터
-├── flay-ai/             # apps/{api,web} · packages/{indexer,rag,diary,talk,enhancer,stabilizer,subtitler,icogen} · tests · eval
+├── flay-ai/             # apps/{api,flay,web} · packages/{flay,indexer,rag,diary,talk,enhancer,stabilizer,subtitler,icogen} · tests · eval
 ├── bin/                 # 실행·운영 스크립트(PowerShell) — flay.ps1(전체) · common.ps1 · web/ · ai/ · backup/
 ├── docs/                # 문서 — plans/·design/(공용) · flay-web/ · flay-ai/
 ├── .claude/skills/      # Claude Code 스킬

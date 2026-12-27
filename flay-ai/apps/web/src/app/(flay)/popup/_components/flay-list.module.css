@@ -1,0 +1,90 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--border);
+
+  > * {
+    width: 100%;
+    max-width: 768px;
+    margin: 0 auto;
+  }
+  :is(input:not([type="checkbox"]), select, textarea, button) {
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+  button {
+    padding: 0 0.5rem;
+  }
+}
+@media screen and (min-width: 992px) {
+  .header > * {
+    max-width: 992px;
+  }
+}
+@media screen and (min-width: 1200px) {
+  .header > * {
+    max-width: 1200px;
+  }
+}
+
+/* 입력 칸이 한 줄로 늘어서 남는 너비를 나눠 갖는다 */
+.row {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  gap: 0.25rem;
+  min-height: 2.5rem;
+
+  > input:where(:not([type="checkbox"])) {
+    flex: 1 1 auto;
+    width: 1px;
+  }
+}
+
+.checks {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+
+  label {
+    display: inline-block;
+    padding: 0.25rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 20px;
+  }
+}
+.box {
+  min-height: 2.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.list {
+  padding: 0.5rem;
+}
+.slot {
+  min-width: 0;
+  aspect-ratio: var(--flay-cover-ratio);
+}
+.footer {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 1rem;
+  background-color: var(--flay-overlay);
+  border-top-left-radius: 1rem;
+  transition: background-color 0.4s;
+
+  &:hover {
+    background-color: var(--background);
+  }
+}

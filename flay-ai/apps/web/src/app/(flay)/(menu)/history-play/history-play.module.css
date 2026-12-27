@@ -1,0 +1,22 @@
+.year {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 16rem;
+  overflow: hidden;
+  border-bottom: 2px solid var(--border);
+
+  > div {
+    flex: 1 1 auto;
+    min-width: 1px;
+    background-color: var(--flay-active);
+    &:hover {
+      background-color: var(--destructive);
+    }
+  }
+}
+.legend {
+  font-size: 1.5rem;
+  font-weight: 600;
+  text-align: center;
+}

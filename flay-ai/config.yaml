@@ -397,16 +397,16 @@ agent:
   hermes_url:   "http://127.0.0.1:8642"
   hermes_home:  "C:/kamoru/Apps/hermes"
 
-library:
-  # 일상용 서버(apps/library) — 작품 조회·재생·정리. torch 를 쓰지 않는다.
+flay:
+  # 일상용 서버(apps/flay) — 작품 조회·재생·정리. torch 를 쓰지 않는다.
   host:         "0.0.0.0"
   port:         8443
   # false 면 작품 파일·정보 파일·기록을 바꾸지 않는다(바꾸는 요청은 503).
   # flay-web 백엔드가 떠 있는 동안에는 반드시 false — 같은 파일을 두 서버가 쓰면 서로의 변경을 지운다.
   writable:     false
-  data_dir:     "data/library"      # 이 서버가 만드는 SQLite·프로필 (flay-ai/ 기준)
+  data_dir:     "data/flay"         # 이 서버가 만드는 SQLite·프로필 (flay-ai/ 기준)
   # 키 이름은 /api/v1/config 응답으로 나가므로 바꾸지 않는다
-  flay:
+  options:
     archivePath: K:/Crazy/Archive
     storagePath: K:/Crazy/Storage
     stagePaths:

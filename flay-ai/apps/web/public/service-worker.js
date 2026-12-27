@@ -1,4 +1,4 @@
-/** 서버가 보낸 푸시 알림을 보이고, 누르면 라이브러리 화면을 연다. 요청은 가로채지 않는다. */
+/** 서버가 보낸 푸시 알림을 보이고, 누르면 Flay 화면을 연다. 요청은 가로채지 않는다. */
 
 const ICON = "/favicon.ico";
 const TAG = "flayground-notification";
@@ -31,10 +31,10 @@ async function show({ title = "Flayground 알림", body = "새로운 알림이 �
   shown.forEach((notification) => notification.close());
 }
 
-/** 열려 있는 라이브러리 창을 앞으로 가져온다. 없으면 새로 연다 */
-async function open(url = "/library") {
+/** 열려 있는 Flay 창을 앞으로 가져온다. 없으면 새로 연다 */
+async function open(url = "/") {
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const client = clients.find(({ url }) => new URL(url).pathname.startsWith("/library"));
+  const client = clients.find(({ url }) => !/^\/ai(\/|$)/.test(new URL(url).pathname));
   await (client ? client.focus() : self.clients.openWindow(url));
 }
 

@@ -29,7 +29,7 @@
   스케줄러 등록(nightly_index 와 시간 분리 — GPU 동시 사용 방지).
 - ⬜ **phase 2(번역메모리)**: 159개 팬자막으로 JP↔KO TM/용어집 → LLM few-shot 번역 + 평가셋.
 - ⬜ **phase 3(싱크 수정)**: 기존 자막 드리프트를 Whisper 발화구간에 DTW 재정렬(타이밍만 교정).
-- ✅ **자막 화면**: `/subtitle` 단독 페이지 3섹션 — ① 무자막 목록 선택→일괄 생성 신청(검색/정렬/
+- ✅ **자막 화면**: `/ai/subtitle` 단독 페이지 3섹션 — ① 무자막 목록 선택→일괄 생성 신청(검색/정렬/
   페이지·목록 스캔) ② resync(opus 입력 + 자막보유 목록·원본복원 필터·전체 재시도) ③ 처리 큐(진행 막대).
   백엔드: `candidates.py` + `subtitle_status` 캐시, `/candidates`·`/subbed`·`/scan`·`/requests/bulk`·`/enqueue-all`.
   남은 개선: 스튜디오/태그 필터 드롭다운, 자막 미리보기, 야간 예정 시각 표시.
@@ -42,7 +42,7 @@
 
 - 🔴 **모델 받기**: `ollama pull huihui_ai/gemma-4-abliterated:12b` (무검열, 12B Q4 ≈ 8GB VRAM — 영상 시청과 GPU 공유 유의).
 - 🔴 **레거시 일기 일회성 임포트**: `.\.venv\Scripts\python.exe -m packages.diary.import_legacy` (Qdrant·Ollama 기동 상태에서). 정본 `.diary` 24개 적재, 멱등.
-- ⚪ 후속 아이디어: 세션 제목/요약 LLM 지연 생성, assistant 발화 양방향 임베딩, `/diary` 히스토리 사이드 패널.
+- ⚪ 후속 아이디어: 세션 제목/요약 LLM 지연 생성, assistant 발화 양방향 임베딩, `/ai/diary` 히스토리 사이드 패널.
 
 ---
 

@@ -1,0 +1,38 @@
+.condition {
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  padding: 0.5rem;
+
+  > div {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  input {
+    width: 16rem;
+  }
+  button {
+    color: var(--muted-foreground);
+    &[aria-pressed="true"] {
+      color: var(--flay-active);
+    }
+  }
+  svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  select {
+    font-size: 1rem;
+    text-transform: capitalize;
+  }
+  &[data-empty] {
+    animation: empty 1s;
+  }
+}
+
+@keyframes empty {
+  from {
+    background-color: var(--destructive);
+  }
+}

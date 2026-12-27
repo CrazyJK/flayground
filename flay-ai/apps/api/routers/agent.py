@@ -1,6 +1,6 @@
 """에이전트 API — 로컬 Hermes Agent 에 일을 시키고 진행을 중계한다.
 
-구성: 웹(/agent) -> 이 라우터 -> Hermes API 서버(로컬 전용). 어떤 모델로 실행할지는
+구성: 웹(/ai/agent) -> 이 라우터 -> Hermes API 서버(로컬 전용). 어떤 모델로 실행할지는
 Hermes 자신의 설정(데이터 폴더 config.yaml 의 model 절)이 정하고, 이 라우터는 지시만 넘긴다.
 
 엔드포인트(prefix=/api/agent):

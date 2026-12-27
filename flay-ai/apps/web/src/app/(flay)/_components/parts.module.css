@@ -1,0 +1,336 @@
+.part {
+  position: relative;
+  min-height: 2rem;
+
+  span,
+  i {
+    font-style: normal;
+  }
+  > span {
+    font-size: 1.25rem;
+    font-weight: 600;
+  }
+  i {
+    margin-left: 0.25rem;
+    font-size: 0.875rem;
+    font-weight: 400;
+    vertical-align: super;
+  }
+  [data-empty] {
+    color: var(--muted-foreground);
+  }
+  &[data-archive] :is(button, span, i) {
+    color: var(--muted-foreground);
+  }
+}
+
+.center {
+  text-align: center;
+
+  input {
+    display: block;
+    width: 100%;
+  }
+}
+.translate {
+  margin-right: 0.5rem;
+}
+
+.opus {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
+
+  svg {
+    width: 1.4rem;
+  }
+  button[title] {
+    opacity: 0;
+  }
+  &:hover button[title] {
+    opacity: 1;
+  }
+}
+
+.title {
+  text-align: center;
+
+  > * {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 1.5rem;
+    vertical-align: top;
+  }
+}
+
+.cover {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  max-width: 900px;
+  aspect-ratio: var(--flay-cover-ratio);
+  padding: 0.5rem;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  transition: background-color 0.2s;
+
+  img {
+    width: 100%;
+    height: auto;
+    border-radius: 0.25rem;
+    opacity: 0;
+    transform: scale(0.5);
+    transition:
+      opacity 0.2s,
+      transform 0.2s;
+  }
+  &[data-ready] img {
+    opacity: 1;
+    transform: none;
+  }
+  &[data-contain] img {
+    width: auto;
+    height: 100%;
+  }
+  &[data-archive] img {
+    filter: saturate(0.6);
+  }
+  > button {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    opacity: 0;
+    svg {
+      width: 1.25rem;
+    }
+    &:hover {
+      opacity: 1;
+    }
+  }
+  &[data-compact] {
+    align-items: flex-start;
+    max-width: none;
+    padding: 0;
+  }
+}
+.colors {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  display: flex;
+  gap: 0.5rem;
+
+  span {
+    width: 1.5rem;
+    height: 0.5rem;
+    border-radius: 0.25rem;
+  }
+}
+
+.actress > .actressRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+
+  > span {
+    font-size: 1.25rem;
+    font-weight: 600;
+    text-align: right;
+  }
+}
+.favorite {
+  flex: 0 0 2rem;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--muted-foreground);
+
+  svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  &[aria-pressed="true"] {
+    color: var(--flay-active);
+  }
+}
+.name {
+  flex: 1 1 auto;
+  text-align: start;
+}
+.count {
+  flex: 0 0 3rem;
+}
+.age,
+.debut {
+  flex: 0 0 4rem;
+}
+.actress > .actressRow > .body {
+  flex: 0 0 7rem;
+  text-align: center;
+}
+.height {
+  flex: 0 0 3.5rem;
+}
+
+.release {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 1rem;
+
+  > .date {
+    min-width: 7rem;
+    font-size: 1rem;
+  }
+}
+
+.rank {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 1rem;
+
+  > button,
+  > .plays {
+    min-width: 4rem;
+    text-align: start;
+  }
+  > .score {
+    min-width: 6rem;
+  }
+}
+.ranks {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-self: center;
+
+  button {
+    color: var(--muted-foreground);
+    &[aria-checked="true"] {
+      color: var(--flay-active);
+    }
+    &[data-rank="-1"][aria-checked="true"] {
+      color: var(--destructive);
+    }
+    &[data-rank="0"][aria-checked="true"] {
+      color: var(--primary);
+    }
+  }
+  svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+.fileInfo {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
+
+  svg {
+    width: 1.75rem;
+  }
+}
+.size {
+  min-width: 4rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  text-align: right;
+}
+.torrent {
+  opacity: 0;
+  &:hover {
+    opacity: 1;
+  }
+}
+.fileList {
+  padding-bottom: 0.5rem;
+  font-family: var(--font-mono), monospace;
+
+  ol {
+    padding: 0.5rem;
+    border: 1px dashed var(--border);
+    border-bottom: 0;
+  }
+  li button {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.7rem;
+    font-weight: 400;
+  }
+}
+.rename {
+  display: flex;
+
+  input,
+  button {
+    flex: 0 0 auto;
+    padding: 4px;
+    font-size: 0.7rem;
+    border: 1px dashed var(--border);
+    border-radius: 0;
+    + * {
+      border-left: 0;
+    }
+  }
+  [name="studio"],
+  [name="opus"],
+  [name="release"] {
+    width: 4.5rem;
+  }
+  [name="title"] {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  [name="actress"] {
+    width: 6rem;
+  }
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.125rem 1rem;
+
+  > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem;
+    margin-bottom: 0.25rem;
+    border-radius: 0.25rem;
+    &:hover {
+      background-color: var(--accent);
+    }
+  }
+  button {
+    padding: 0.25rem;
+    font-size: 1.125rem;
+    color: var(--muted-foreground);
+    &[data-candidate] {
+      text-decoration: underline dotted var(--flay-active);
+      text-underline-offset: 0.25rem;
+    }
+    &[aria-pressed="true"] {
+      color: var(--flay-active);
+    }
+  }
+  &[data-compact] {
+    gap: 0.125rem;
+    button {
+      padding: 0.125rem;
+    }
+  }
+}

@@ -1,0 +1,233 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem;
+  background-color: var(--background);
+  border-bottom: 1px solid var(--border);
+
+  > div {
+    display: flex;
+    justify-content: center;
+    align-items: baseline;
+    gap: 0.25rem;
+    width: 100%;
+    max-width: 1200px;
+    min-height: 2.5rem;
+    margin: 0 auto;
+  }
+  h1 {
+    margin-right: 0.75rem;
+    font-size: 2rem;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    small {
+      font-size: 1.25rem;
+      color: var(--muted-foreground);
+    }
+  }
+  :is(label, button, input[type="date"]) {
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+  input[type="date"] {
+    flex: 1 1 auto;
+  }
+  button[aria-selected="true"] {
+    color: var(--flay-active);
+  }
+}
+
+/* 이름별 표 */
+.names {
+  width: calc(100% - 2rem);
+  margin: 0 1rem;
+
+  :is(th, td) {
+    width: 4rem;
+    padding: 2px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    &:first-child {
+      width: auto;
+      text-align: left;
+    }
+  }
+  th {
+    white-space: nowrap;
+    span {
+      display: inline-block;
+      width: 0.8rem;
+      margin-left: 0.25rem;
+      font-size: 0.8em;
+      font-weight: 400;
+    }
+    &[aria-sort="none"] span {
+      opacity: 0.4;
+    }
+    &:not([aria-sort="none"]) button {
+      color: var(--flay-active);
+    }
+  }
+  td {
+    font-size: 0.9rem;
+    button {
+      font-size: inherit;
+      font-weight: 400;
+      text-align: left;
+    }
+  }
+  tbody tr {
+    border: solid transparent;
+    border-width: 1px 0 2px;
+    &:hover {
+      border-color: var(--border);
+    }
+  }
+}
+
+/* 랭크별 칸 */
+.rankGrid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(4rem, auto));
+  gap: 0.25rem;
+
+  > div {
+    border: solid var(--border);
+    border-width: 0 1px 1px 0;
+  }
+}
+
+/* 고르는 이름 */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+
+  li {
+    position: relative;
+  }
+  label {
+    display: flex;
+    padding: 0.25rem 0.75rem;
+    font-size: 0.9rem;
+    font-weight: 400;
+    border-radius: 0.5rem;
+
+    span:first-child {
+      flex: 1 1 auto;
+    }
+    span:not(:first-child) {
+      flex: 0 0 2rem;
+      text-align: right;
+    }
+  }
+  input:not(:checked, :disabled) + label {
+    color: var(--foreground);
+  }
+  input:disabled + label {
+    cursor: default;
+    opacity: 0.6;
+  }
+}
+
+/* 커버 목록 */
+.shots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20%, 400px));
+  justify-content: space-evenly;
+  align-content: start;
+
+  li {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: 0.5rem;
+    aspect-ratio: var(--flay-cover-ratio);
+    margin: 1rem;
+    padding: 0.25rem;
+    overflow: hidden;
+    border-radius: 0.25rem;
+    box-shadow: var(--flay-shadow);
+  }
+  img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  :is(span, button) {
+    position: relative;
+    max-width: 100%;
+    padding: 0 0.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 1.25rem;
+    font-weight: 600;
+    background-color: var(--flay-overlay);
+    border-radius: 0.25rem;
+  }
+}
+
+/* 분포 막대 */
+.histogram {
+  padding: 20px;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+
+  + .histogram {
+    margin-top: 0.75rem;
+  }
+  ol {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  li {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  li > div {
+    position: relative;
+    margin-bottom: 5px;
+    background-color: var(--primary);
+    border-radius: 4px 4px 0 0;
+    opacity: 0.8;
+    transition: opacity 0.2s;
+    &[data-zero] {
+      background-color: var(--muted-foreground);
+      border-radius: 0;
+      opacity: 0.4;
+    }
+  }
+  li span {
+    position: absolute;
+    top: -24px;
+    left: 50%;
+    z-index: 1;
+    padding: 2px 4px;
+    font-weight: 600;
+    background-color: var(--popover);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    opacity: 0;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  li:hover :is(div, span) {
+    opacity: 1;
+  }
+}

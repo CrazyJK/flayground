@@ -1,6 +1,6 @@
 # 지시 편집 LoRA — 내려받을 목록과 절차
 
-지시 편집(`/studio/edit`)에 붙일 LoRA 를 구동 PC 에 내려받아 두는 작업 지침이다. LoRA 는 편집 모델 본체에 덧붙이는
+지시 편집(`/ai/studio/edit`)에 붙일 LoRA 를 구동 PC 에 내려받아 두는 작업 지침이다. LoRA 는 편집 모델 본체에 덧붙이는
 작은 보정 가중치 파일로, 화풍·조명·각도 같은 특정 성향을 더한다.
 
 ## 넣는 곳과 이름
@@ -24,7 +24,7 @@
    만들거나 다른 미러에서 받지 않는다.
 6. 끝나면 확인한다(cwd = `flay-ai/`):
    - `.\.venv\Scripts\python.exe -m pytest tests/test_photo_edit.py -q` — 설정 항목이 실제 모델 이름을 가리키는지 검사한다.
-   - API 재시작(`..\bin\ai\api.ps1 restart`) 후 `/studio/edit` 에서 모델을 바꿔 가며 LoRA 추가 목록에 파일과 용도가
+   - API 재시작(`..\bin\ai\api.ps1 restart`) 후 `/ai/studio/edit` 에서 모델을 바꿔 가며 LoRA 추가 목록에 파일과 용도가
      나오는지 본다. `config.yaml` 은 API 가 뜰 때 한 번 읽으므로 고친 뒤에는 재시작해야 한다.
    - 모델마다 LoRA 하나를 붙여 편집이 끝까지 도는지 한 번씩 돌려 본다. 실패하는 LoRA 는 떼고 보고한다.
 7. 보고: 받은 파일(저장 이름 · 원본 파일 이름 · 크기), 건너뛴 항목과 사유, `config.yaml` 에서 고친 항목.

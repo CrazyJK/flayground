@@ -25,7 +25,7 @@ description: 'flay-ai 재인덱싱. Use when: 원본 데이터(K:\Crazy\* — vi
 1. 무엇이 바뀌었는지 묻거나 추정 → 모드 추천.
 2. 사전 조건 확인: Qdrant(Docker) · (AI 단계면) Ollama 기동 여부 — `bin\flay.ps1 status`. 없으면 `bin\ai\qdrant.ps1 start` / `bin\ai\ollama.ps1 start`.
 3. 명령 제시 또는 실행(사용자 요청 시). 장시간 작업은 백그라운드로 띄우고 진행을 보고.
-4. 진행 확인: `Get-Content flay-ai\data\state.json | ConvertFrom-Json`, `/admin` 대시보드, `flay-ai\logs\<job>.log`.
+4. 진행 확인: `Get-Content flay-ai\data\state.json | ConvertFrom-Json`, `/ai/admin` 대시보드, `flay-ai\logs\<job>.log`.
 
 ## 주의
 

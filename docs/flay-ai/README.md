@@ -11,17 +11,17 @@
 | 5 | [api-reference.md](api-reference.md) | REST 엔드포인트 목록 |
 | 6 | [dev-guide.md](dev-guide.md) | 로컬 실행, 자주 쓰는 명령 |
 | 7 | [admin.md](admin.md) | 관리자 모니터링 페이지 + 인덱서 작업 트리거 |
-| 8 | [diary.md](diary.md) | 일기형 대화(`/diary`) — 일상 챗 + 영구 일기 + 회상 |
+| 8 | [diary.md](diary.md) | 일기형 대화(`/ai/diary`) — 일상 챗 + 영구 일기 + 회상 |
 | 9 | [translate-api.md](translate-api.md) | 일본어→한국어 번역 API — **외부 시스템 연동 가이드** |
 
 상위 문서로 [`AI_PLAN.md`](AI_PLAN.md) 가 있습니다. 거기는 전체 설계 명세이고,
 이 폴더는 **이미 구현된 것을 기준으로 한 동작 설명서**입니다.
 검토로 드러난 문서·구현 불일치와 남은 작업은 [`TODO.md`](TODO.md) 에 정리되어 있습니다.
 
-**영상·이미지 도구**(`/studio/*`) — 컬렉션 검색과 무관한 도구 화면. flayAI 헤더의 "영상 편집"·"사진 편집"·"지시 편집"·"ICO 만들기"
+**영상·이미지 도구**(`/ai/studio/*`) — 컬렉션 검색과 무관한 도구 화면. flayAI 헤더의 "영상 편집"·"사진 편집"·"지시 편집"·"ICO 만들기"
 링크로 바로 진입하며, 옛 경로(`/stabilize`·`/enhance`·`/showcase`·`/ico`)는 영구 리다이렉트된다.
 
-- **영상 스튜디오** `/studio/video` — [`video-studio-plan.md`](video-studio-plan.md). 구간 추출(0.1초)·처리 구역(사각형
+- **영상 스튜디오** `/ai/studio/video` — [`video-studio-plan.md`](video-studio-plan.md). 구간 추출(0.1초)·처리 구역(사각형
   핸들 + 설정 패널 % 수치 입력, 파일별 기억)·오디오 제거 → **② 안정화**(끔/배경/인물, 강도·여백·주인공 클릭·크기 고정·저fps
   보간; 인물 모드는 **중앙 고정(pin)** — 화면 정중앙을 목표로 이동 전체를 상쇄하고, 잘라내기와 함께 쓰면 고정 크기 창이
   주인공을 따라가는 **추적 크롭**) → **③ 화질 개선**(끔/켬, 업스케일·배속·AI 보간·60fps·실사/애니) → 결과(원본↔결과 비교,
@@ -32,7 +32,7 @@
   (`showcase.max_clip_seconds`), 끔 120초(`stabilize.max_input_seconds`).
   - 안정화 엔진 [`video-stabilization-plan.md`](video-stabilization-plan.md) — 배경(vidstab)/인물(클릭→추적 고정), 자동 강도, 여백 블러/크롭.
   - 화질 엔진 [`video-enhance-plan.md`](video-enhance-plan.md) — Real-ESRGAN 업스케일(4K) + 슬로모션 + RIFE 프레임 보간.
-- **사진 편집** `/studio/photo` — 사진에서 누른 사람·물건만 뽑아 배경이 투명한 PNG 로 저장하거나, 누르지 않고 사진
+- **사진 편집** `/ai/studio/photo` — 사진에서 누른 사람·물건만 뽑아 배경이 투명한 PNG 로 저장하거나, 누르지 않고 사진
   전체의 화질만 개선해 저장(동기 처리,
   `POST /api/photo/cutout` — multipart `file` + 누른 위치 목록 `points`(JSON `[[x, y], ...]`, 0~1) + 경계 여유 `margin`(대상 크기 대비 %, 양수 = 바깥으로
   넓힘·음수 = 안쪽으로 깎음, 기본 0. 대상 크기 = 고른 영역 넓이의 제곱근이며 응답의 `size`) + 브러시 칠
@@ -73,7 +73,7 @@
   다시 넣은 경우) 결과가 그보다 불투명해지지 않으며 투명한 곳은 고를 수 없다. 분할 모델은 영상 편집 인물
   모드와 같은 파일을 쓰며, 분할·얼굴 복원 모델은 첫 호출 때 API 프로세스에 올라 남는다. 본체
   `packages/photo/cutout.py`, 얼굴 복원 `packages/photo/face.py`, 밝게 `packages/photo/tone.py`, 흰 모서리 채우기 `packages/photo/corners.py`.
-- **지시 편집** `/studio/edit` — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다(배경 바꾸기·그늘 없애기·
+- **지시 편집** `/ai/studio/edit` — 사진과 지시문을 넣으면 편집 모델이 그 지시대로 새 사진을 그린다(배경 바꾸기·그늘 없애기·
   화풍 바꾸기 등). 지시형 편집 모델은 원본 사진을 참고 그림으로 함께 받아 지시문을 따르는 생성 모델이라, 결과는 원본을
   고친 것이 아니라 새로 그린 그림이다. 화면에서 원본 위의 경계 사각형(가로:세로 비율 고정 — 비율 · 자리 · 크기는 브라우저가 기억)을
   켜 두면 그 안만 잘라 `file` 로 보내고(경계를 사진 밖까지 늘렸으면 그 자리는 흰색으로 두고 여백으로 장면을 이어 그리라는
@@ -116,7 +116,7 @@
   결과 다음부터, `origin=edit|merge` 는 그 화면에서 만든 것만 — 지시 편집의 만든 결과 목록이 10개씩 이어 받고, 갤러리 창은 새 결과 알림을 받으면 `?limit=20` 으로 최신 결과만 받아 합친다), `GET /api/photo/edit/used` → `{changes: [지시문, …]}` 는 지시 편집으로 만든 결과들의 지시문(바꿀 것)을 최근 것부터 겹치지 않게 준다(지시문 칸의 고르는 목록), `GET /api/photo/edit/similar` → `{groups: [[file, …], …]}` 는 지각 해시(dHash 256비트, AI 모델 없음)의 해밍 거리가 51(20%) 이하인 결과끼리 묶은 두 장 이상의 묶음만 준다(해시는 `save_dir` 의 `hashes.json` 에 캐시), `GET /api/photo/edit/results/{name}` 은 결과 PNG, `GET /api/photo/edit/sources/{name}` 은
   원본 사진을 준다(1년 캐시 헤더 `immutable` — 이름이 내용 해시라 바뀌지 않는다). `PUT /api/photo/edit/results/{name}/favorite`(`{on}`) → `{favorite}` 는 결과와 그 정보 파일을
   `photo.edit.save_dir` 아래 `favorite/` 로 옮기거나(`on: true`) 저장 폴더로 되돌린다(없으면 404). `DELETE /api/photo/edit/results/{name}` → `{deleted}` 는 결과 파일 하나와 그 정보 파일을 지우고, 그 원본(`source`·`source2`·`merge` 의 `bg`·`target`·`cut`)을
-  쓰는 다른 결과가 없으면 원본도 지운다(없으면 404. 정보 파일을 읽지 못하는 다른 결과가 남아 있으면 원본은 지우지 않는다). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·
+  쓰는 다른 결과가 없으면 원본도 지운다(없으면 404. 정보 파일을 읽지 못하는 다른 결과가 남아 있으면 원본은 지우지 않는다). 화면의 "갤러리"는 이 목록을 전부 보여 주는 팝업 창(`/ai/studio/gallery`, 지시 편집·사진 합성이 함께 쓰는 창 하나)을 열고, 고른 결과의 원본 사진·모델·
   값·시드·LoRA·지시문을 갤러리를 연 화면을 거쳐 편집 화면에 채워 다시 만들 수 있게 한다(올려 둔 사진이 있어도 묻지 않고 바꾼다). 결과의 생성·지우기·favorite 이동은 열려 있는 창 모두에 바로 반영된다. 편집 중의 원본·결과는 `photo.edit.work_dir` 에 잠시 두었다 지우고, 실행 기록 `comfy.log` 만 엔진을
   다시 띄울 때까지 남는다. 화면은 만든 결과를 20개까지 목록에 보관해 눌러서 크게 보고, x 로 지우며(파일도 지운다), 결과를 원본 자리로 옮겨
   이어서 편집할 수 있다. 자주 쓰는 지시문은 제목을 붙여 `photo.edit.prompts_file`(JSON)에 저장한다 —
@@ -124,7 +124,7 @@
   로 통째로 바꿔 쓴다(제목 100자, 200개까지). `POST /api/photo/edit/translate`(`{change, keep}` 한글 메모) →
   `{change, keep}` 는 번역 모델(`models.translator_llm`, Ollama)에 작성 규칙과 예시를 함께 줘 영문 편집 지시문으로
   옮긴다(편집이 도는 중이면 409, 모델을 부르지 못하면 502 — `packages/photo/edit_translate.py`). 본체 `packages/photo/edit.py`.
-- **사진 합성** `/studio/merge` — 배경 사진(1번)과 대상 사진(2번, 보통 인물)을 한 장으로 합친다. 지시 편집과 같은 편집
+- **사진 합성** `/ai/studio/merge` — 배경 사진(1번)과 대상 사진(2번, 보통 인물)을 한 장으로 합친다. 지시 편집과 같은 편집
   엔진·모델·저장 폴더를 쓰고(결과는 같은 갤러리 창에 함께 나온다), 결과는 배경의 비율을 따라 새로 그린 그림이다.
   위치를 정하는 방식은 세 가지다: **지시문**(두 사진을 `POST /api/photo/edit` 의 `file`·`file2` 로 그대로 보내고 위치·포즈를
   글로 적는다), **상자**(화면이 배경 위에 빨간 테두리 상자를 그린 사진을 `file` 로 보내고 그 안에 넣으라고 지시한다) —
@@ -136,7 +136,7 @@
   목록은 합성에 쓰이지 않는다. 둘째 사진은
   만든 정보에 `source2`·`source2_name` 으로 적고 원본 폴더에 함께 둔다. 지시문은 화면이 입력 칸(넣을 대상·위치·포즈·추가
   지시)으로 영어 문장을 조립해 보내고(첫째 사진은 image 1, 둘째는 image 2 로 가리킨다), 조립한 문장은 화면에서 직접 고칠 수 있다.
-- **인물 뽑기** `/studio/portrait` — 소스 폴더(`photo.portrait.source_dir`)에 직접 넣어 둔 라이브 포토(같은 이름의 사진 +
+- **인물 뽑기** `/ai/studio/portrait` — 소스 폴더(`photo.portrait.source_dir`)에 직접 넣어 둔 라이브 포토(같은 이름의 사진 +
   영상)·영상·사진에서 누른 사람을 인물 전체가 들어오게 사각형으로 잘라 뽑는다(올리기 기능은 없다. 소스 목록은 JPG(사진이
   있는 소스) · MOV(영상이 있는 소스)로 거르고, 다 쓴 소스는 화면에서 지운다 — `DELETE /api/portrait/sources?name`, 라이브
   포토는 사진과 영상을 함께, 그 소스에서 뽑아 둔 것도 지운다). 장면(사진, 또는 영상의 한 시각)에서 사람을 **누르면**
@@ -167,7 +167,7 @@
   같은 것을 같은 순서로, 만든 조합은 다시 만들지 않는다) 고른 것만 보관한다(`POST /api/portrait/keep`). 엔드포인트
   목록은 `apps/api/routers/portrait.py` 머리 주석, 본체 `packages/photo/portrait.py`, 설정 `config.yaml` 의
   `photo.portrait`.
-- **ICO 변환** `/studio/ico` — 이미지 → 멀티 해상도 아이콘(동기 처리).
+- **ICO 변환** `/ai/studio/ico` — 이미지 → 멀티 해상도 아이콘(동기 처리).
 
 ## 한 줄 요약
 

@@ -8,7 +8,7 @@
 flayground/
 ├── flay-web/          # 영화 콘텐츠 웹 (Node.js) — frontend/(Webpack+TS Web Components) · backend/(Express) · playwright/(E2E)
 ├── flay-mcp/          # MCP AI 라우터 (Node.js) — Gemini / 외부 OpenAI 호환 API / 로컬 Ollama
-├── flay-ai/           # 로컬 LLM + RAG 검색 (Python 3.11 + FastAPI + Next.js) — apps/{api,library,web} · packages/*
+├── flay-ai/           # 로컬 LLM + RAG 검색 (Python 3.11 + FastAPI + Next.js) — apps/{api,flay,web} · packages/*
 ├── bin/               # 실행·운영 스크립트 전부(PowerShell) — flay.ps1(전체) · common.ps1 · web/ · ai/ · backup/
 ├── docs/              # 문서 전부 — plans/·design/(공용) · flay-web/ · flay-ai/ (컴포넌트별)
 ├── .claude/skills/    # 스킬 (web-frontend-component, flayai-design, ai-* 절차 스킬)
@@ -20,7 +20,7 @@ flayground/
 | --- | --- | --- |
 | flay-web | `https://flay.kamoru.jk` (:443, backend 가 API + 정적 프론트 서빙) | `flay-web/frontend/CLAUDE.md`, `flay-web/backend/CLAUDE.md` |
 | flay-mcp | HTTP :3002 / MCP stdio | `flay-mcp/CLAUDE.md` |
-| flay-ai | API `https://ai.kamoru.jk:8000`, 작품 라이브러리 API `https://flay.kamoru.jk:8443`(읽기 전용), Web `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/library`, `apps/web`) |
+| flay-ai | API `https://ai.kamoru.jk:8000`, Flay API(일상용) `https://flay.kamoru.jk:8443`(읽기 전용), Web `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
 | bin | — | `bin/CLAUDE.md` |
 
 세 컴포넌트는 같은 원본 데이터(`K:\Crazy\*`)와 같은 인증서를 쓰지만 **코드·의존성·실행은 독립**이다. 한 컴포넌트를 고칠 때 다른 컴포넌트를 건드리지 않는다.

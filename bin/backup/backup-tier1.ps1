@@ -31,21 +31,26 @@ try {
 
     # 1) SQLite online backup (consistent even while the servers are running)
     $Py = Join-Path $Root ".venv\Scripts\python.exe"
+    # data folder = data_root in flay-ai/config.yaml
+    Push-Location $Root
+    $Data = & $Py -c "from packages.settings import repo_path; print(repo_path('data'))"
+    Pop-Location
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Data)) { throw "data folder not found: $Data" }
     foreach ($Db in @("sqlite\flay.db", "flay\crawling.db")) {
         $Dst = Join-Path $Staging (Split-Path $Db -Leaf)
-        & $Py (Join-Path $PSScriptRoot "sqlite_backup.py") (Join-Path $Root "data\$Db") $Dst
+        & $Py (Join-Path $PSScriptRoot "sqlite_backup.py") (Join-Path $Data $Db) $Dst
         if ($LASTEXITCODE -ne 0) { throw "sqlite backup failed: $Db (exit $LASTEXITCODE)" }
         Write-Log ("$Db backed up: " + [math]::Round((Get-Item $Dst).Length / 1MB, 1) + " MB")
     }
 
     # 2) Diary/talk assets + state
     foreach ($Assets in @("diary_assets", "talk_assets")) {
-        if (Test-Path (Join-Path $Root "data\$Assets")) {
-            Copy-Item (Join-Path $Root "data\$Assets") (Join-Path $Staging $Assets) -Recurse
+        if (Test-Path (Join-Path $Data $Assets)) {
+            Copy-Item (Join-Path $Data $Assets) (Join-Path $Staging $Assets) -Recurse
         }
     }
-    if (Test-Path (Join-Path $Root "data\state.json")) {
-        Copy-Item (Join-Path $Root "data\state.json") $Staging
+    if (Test-Path (Join-Path $Data "state.json")) {
+        Copy-Item (Join-Path $Data "state.json") $Staging
     }
 
     # 3) Gitignored private overrides (only what exists), relative to repo root

@@ -1,3 +1,7 @@
+# 런타임 데이터(SQLite·일기와 대화 첨부·사진 결과물·잡 산출물)를 두는 폴더. 실수로 함께 지워지지 않게 저장소 밖에 둔다.
+# 이 파일과 문서에서 "data/" 로 시작하는 경로는 모두 이 폴더 아래를 가리킨다.
+data_root: "C:/kamoru/Flay/data"
+
 data:
   # K: 드라이브 JSON 메타데이터 디렉토리
   info_dir: "K:/Crazy/Info"
@@ -166,7 +170,7 @@ talk:
   summary_keep_events: 15
 
 stabilize:
-  # 영상 안정화 (docs/flay-ai/video-stabilization-plan.md). 잡 산출물은 data/stabilize/ (.gitignore).
+  # 영상 안정화 (docs/flay-ai/video-stabilization-plan.md). 잡 산출물은 data/stabilize/.
   work_dir:        "data/stabilize"
   ffmpeg:          "ffmpeg"          # 바이너리(PATH). vidstab/NVENC 빌드 필요
   ffprobe:         "ffprobe"
@@ -191,7 +195,7 @@ stabilize:
 
 enhance:
   # 영상 화질 개선 — 업스케일·슬로모션·RIFE 보간 (docs/flay-ai/video-enhance-plan.md).
-  # 잡 산출물은 data/enhance/ (.gitignore). 바이너리는 외부 폴더 — config 로만 참조.
+  # 잡 산출물은 data/enhance/. 바이너리는 외부 폴더 — config 로만 참조.
   work_dir:          "data/enhance"
   realesrgan_bin:    "C:/kamoru/Apps/realesrgan/realesrgan-ncnn-vulkan.exe"
   rife_bin:          "C:/kamoru/Apps/rife/rife-ncnn-vulkan.exe"
@@ -356,7 +360,7 @@ photo:
 
 showcase:
   # 연출 클립 — 구간 트림 → 안정화(person) → 화질 개선 체인. 세부는 stabilize:/enhance: 를 따름.
-  work_dir:         "data/showcase"  # 잡 산출물 (.gitignore)
+  work_dir:         "data/showcase"  # 잡 산출물
   max_clip_seconds: 10               # 트림 구간 상한(초) — 업스케일 비용이 프레임당 초 단위
   max_photo_seconds: 60              # 사진 출력 모드(베스트 N장) 구간 상한(초)
   trim_crf:         12               # 트림 중간본 x264 CRF(시각적 무손실 수준)
@@ -365,7 +369,7 @@ showcase:
 subtitle:
   # 자막 생성 (docs/flay-ai/subtitle-plan.md). 외부에서 opus 로 신청 → 야간 드레인이 처리.
   # 산출물은 영상 옆 사이드카 <stem>.srt. 야간 배치 + VRAM 양보 불필요 → 최고 품질.
-  work_dir:        "data/subtitle"   # 잡 로그/임시 (.gitignore)
+  work_dir:        "data/subtitle"   # 잡 로그/임시
   model:           "large-v3"        # faster-whisper STT. 빠르게: large-v3-turbo
   device:          "cuda"            # cuda | cpu
   compute_type:    "float16"         # float16(GPU) | int8_float16 | int8
@@ -387,7 +391,7 @@ subtitle:
   resync_min_match: 0.30             # 매칭률 미만이면 보간이 자막을 몰아 나빠짐 → 원본 복원(건너뜀)
 
 crawl:
-  # 크롤링 기록·수집 포스트 SQLite(flay-ai/ 기준 상대 경로). Flay 서버가 수집해 넣고 API 서버가 읽는다.
+  # 크롤링 기록·수집 포스트 SQLite. Flay 서버가 수집해 넣고 API 서버가 읽는다.
   db_path:      "data/flay/crawling.db"
 
 agent:
@@ -403,7 +407,7 @@ flay:
   # false 면 작품 파일·정보 파일·기록을 바꾸지 않는다(바꾸는 요청은 503).
   # 같은 파일을 쓰는 다른 서버가 떠 있으면 반드시 false — 서로의 변경을 지운다.
   writable:     true
-  data_dir:     "data/flay"         # 이 서버가 만드는 SQLite·프로필 (flay-ai/ 기준)
+  data_dir:     "data/flay"         # 이 서버가 만드는 SQLite·프로필
   # 키 이름은 /api/v1/config 응답으로 나가므로 바꾸지 않는다
   options:
     archivePath: K:/Crazy/Archive

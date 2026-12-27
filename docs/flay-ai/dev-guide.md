@@ -102,7 +102,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/search/poster-ocr -Method Post 
   -ContentType application/json -Body '{"query":"S Model","limit":5}'
 
 # 인덱서 상태
-Get-Content data\state.json | ConvertFrom-Json
+Get-Content C:\kamoru\Flay\data\state.json | ConvertFrom-Json
 
 # Qdrant 컬렉션 카운트
 Invoke-RestMethod http://127.0.0.1:6333/collections | ConvertTo-Json -Depth 5

@@ -27,6 +27,8 @@ $ProgressPreference = "SilentlyContinue"
 
 $root = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "flay-ai"
 Set-Location $root
+# 데이터 폴더 = config.yaml 의 data_root
+$data = & ".\.venv\Scripts\python.exe" -c "from packages.settings import repo_path; print(repo_path('data'))"
 
 $ts  = Get-Date -Format "yyyyMMdd-HHmmss"
 $dst = Join-Path $DstRoot $ts
@@ -34,7 +36,7 @@ New-Item -ItemType Directory -Path $dst -Force | Out-Null
 Write-Host "[backup] dst=$dst"
 
 # ---- 1) SQLite VACUUM INTO ---------------------------------------------
-$srcDb = Join-Path $root "data\sqlite\flay.db"
+$srcDb = Join-Path $data "sqlite\flay.db"
 $dstDb = Join-Path $dst "flay.db"
 if (Test-Path $srcDb) {
     Write-Host "[backup] sqlite VACUUM INTO ..."
@@ -71,10 +73,9 @@ if (-not $SkipQdrant) {
 }
 
 # ---- 3) 설정/state ------------------------------------------------------
-foreach ($f in @("config.yaml", "data\state.json")) {
-    $src = Join-Path $root $f
+foreach ($src in @((Join-Path $root "config.yaml"), (Join-Path $data "state.json"))) {
     if (Test-Path $src) {
-        Copy-Item $src (Join-Path $dst (Split-Path -Leaf $f)) -Force
+        Copy-Item $src (Join-Path $dst (Split-Path -Leaf $src)) -Force
     }
 }
 

@@ -3,7 +3,7 @@
  flayAI - Qdrant vector DB (Docker)
    Container  : flayai-qdrant (flay-ai/docker-compose.yml)
    Port       : 6333 (REST; gRPC 6334 is not published to the host)
-   Volume     : flay-ai/data/qdrant
+   Volume     : flayai_qdrant_storage (Docker named volume)
    Prereq     : Docker Desktop running
 
    start   : docker compose up -d qdrant

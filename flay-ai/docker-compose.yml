@@ -12,7 +12,7 @@ services:
     volumes:
       # Docker 네임드 볼륨 사용 — Windows 바인드마운트(grpcfuse)는 옵티마이저의 세그먼트
       # 디렉토리 rename 을 못 해 "Permission denied"로 컬렉션이 red 가 됨. 네임드 볼륨은
-      # Docker VM 네이티브 FS 라 정상 동작. (이전 바인드마운트 데이터는 ./data/qdrant 에 백업)
+      # Docker VM 네이티브 FS 라 정상 동작.
       - qdrant_storage:/qdrant/storage
     environment:
       QDRANT__SERVICE__HTTP_PORT: 6333

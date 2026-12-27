@@ -70,7 +70,7 @@ bin\ai\reindex.ps1 <quick|sync|full|clean> # flay-ai 재인덱싱
 | LLM | Ollama (`config.yaml.models.*`, `:11434`) — 검색·일기·대화·비전 캡션 |
 | 임베딩 | BGE-M3 (1024d), OpenCLIP ViT-L/14 (768d), InsightFace buffalo_l (512d), RapidOCR, NLLB-200 |
 
-디렉토리: `apps/`(API + 웹), `packages/`(indexer · rag · diary · talk · enhancer · stabilizer · subtitler · icogen · settings), `config.yaml`(경로·모델·포트), `data/`(SQLite·Qdrant·잡 산출물, gitignore), `tests/`, `eval/`, `scripts/`(파이썬 진단 스크립트).
+디렉토리: `apps/`(API + 웹), `packages/`(indexer · rag · diary · talk · enhancer · stabilizer · subtitler · icogen · settings), `config.yaml`(경로·모델·포트), `tests/`, `eval/`, `scripts/`(파이썬 진단 스크립트). 런타임 데이터(SQLite·첨부·잡 산출물)는 저장소 밖 `config.yaml` 의 `data_root`(`C:\kamoru\Flay\data`)에 두며, 문서의 `data/…` 는 이 폴더를 뜻한다.
 
 ```powershell
 # cwd = flay-ai/

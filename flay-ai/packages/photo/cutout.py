@@ -44,7 +44,7 @@ import numpy as np
 
 from packages.photo.corners import fill_white_corners
 from packages.photo.tone import GAMMAS, brighten
-from packages.settings import REPO_ROOT
+from packages.settings import repo_path
 from packages.stabilizer.config import stabilize_config
 
 log = logging.getLogger(__name__)
@@ -435,9 +435,9 @@ def _models() -> tuple[Any, Any, int]:
 
         log.info("loading SAM2 + YOLO for cutout")
         _SAM = SAM2ImagePredictor(
-            build_sam2(cfg["sam2_config"], str(REPO_ROOT / cfg["sam2_checkpoint"]), device="cuda")
+            build_sam2(cfg["sam2_config"], str(repo_path(cfg["sam2_checkpoint"])), device="cuda")
         )
-        _YOLO = YOLO(str(REPO_ROOT / cfg["segment_model"]))
+        _YOLO = YOLO(str(repo_path(cfg["segment_model"])))
     return _SAM, _YOLO, int(cfg["segment_imgsz"])
 
 

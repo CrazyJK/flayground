@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from packages.settings import REPO_ROOT
+from packages.settings import REPO_ROOT, repo_path
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def sam2_available(cfg: dict) -> bool:
         import sam2  # noqa: F401
     except ImportError:
         return False
-    ckpt = REPO_ROOT / cfg.get("sam2_checkpoint", "data/stabilize/_models/sam2.1_hiera_tiny.pt")
+    ckpt = repo_path(cfg.get("sam2_checkpoint", "data/stabilize/_models/sam2.1_hiera_tiny.pt"))
     return ckpt.exists()
 
 
@@ -86,7 +86,7 @@ def build_track_sam2(work_mp4: Path, W: int, H: int, fps: float, subject: dict,
 
     predictor = build_sam2_video_predictor(
         cfg.get("sam2_config", "configs/sam2.1/sam2.1_hiera_t.yaml"),
-        str(REPO_ROOT / cfg.get("sam2_checkpoint", "data/stabilize/_models/sam2.1_hiera_tiny.pt")),
+        str(repo_path(cfg.get("sam2_checkpoint", "data/stabilize/_models/sam2.1_hiera_tiny.pt"))),
         device="cuda")
 
     # 위치 기준: x=마스크 중심(좌우 안정), y=마스크 상단(머리 — 하반신이 군중에 가려도 안정).

@@ -124,11 +124,13 @@ flayAI/
 
 ## 데이터가 사는 곳
 
+`data/` 로 시작하는 경로는 저장소가 아니라 `config.yaml` 의 `data_root`(`C:/kamoru/Flay/data`) 아래를 가리킨다.
+
 | 데이터 | 위치 | 백업 대상? |
 |--------|------|------------|
 | 원본 영상 JSON, 포스터 | `K:\Crazy\*` | (원본이므로 별도) |
 | SQLite | `data/sqlite/flay.db` | ✓ `bin/backup/flayai-backup.ps1` |
-| Qdrant | `data/qdrant/` (도커 볼륨) | ✓ snapshot API |
+| Qdrant | 도커 볼륨 `flayai_qdrant_storage` | ✓ snapshot API |
 | 모델 캐시 | `~/.cache/huggingface` | ✗ 재다운로드 가능 |
 | 인덱싱 진행 cursor | `data/state.json` | ✓ |
 | 로그 | `logs/*.log` | ✗ |

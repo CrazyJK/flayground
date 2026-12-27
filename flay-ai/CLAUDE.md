@@ -80,7 +80,7 @@ cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
 
 ## Python 규칙 (ruff: E,F,W,I,UP / ignore E501, line-length 100)
 
-- 항상 `.\.venv\Scripts\python.exe` 로 실행. 설정은 `packages/settings.py` 의 `load_config()`(lru_cache) 로만 읽고 경로는 `repo_path()` 로 절대화(`REPO_ROOT` = `flay-ai/`). `config.yaml` 값을 코드에 하드코딩하지 말 것.
+- 항상 `.\.venv\Scripts\python.exe` 로 실행. 설정은 `packages/settings.py` 의 `load_config()`(lru_cache) 로만 읽고 경로는 `repo_path()` 로 절대화(`REPO_ROOT` = `flay-ai/`). `data/` 로 시작하는 경로는 저장소가 아니라 `config.yaml` 의 `data_root`(`C:/kamoru/Flay/data`) 아래를 가리킨다 — 코드·문서 모두 이 표기를 쓰고 `REPO_ROOT / "data"` 로 직접 만들지 않는다. `config.yaml` 값을 코드에 하드코딩하지 말 것.
 - `from typing import Iterable | AsyncGenerator` 금지 → `from collections.abc import ...` (UP035). 미사용 import 금지(F401). `.encode("utf-8")` → `.encode()` (UP012). `from __future__ import annotations` 가 있으면 어노테이션에 문자열 리터럴 금지(UP037) — 새 모듈도 이 import 를 둔다. async generator 반환 타입은 `AsyncGenerator[bytes, None]` 처럼 정확히. import 정렬 first-party 는 `apps`, `packages`.
 - 타입 어노테이션 권장, `X | None` 표기. DB 접근은 `packages/indexer/db.py` 의 `connect()` (Row factory + WAL + busy_timeout) — 직접 `sqlite3.connect` 금지. 연결은 `try/finally` close.
 - AI 관련 변경에는 "무엇을 / 왜 / 어떤 입출력" 을 docstring 또는 주석에 남긴다.

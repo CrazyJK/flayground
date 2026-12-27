@@ -6,7 +6,7 @@
 강도(strength)는 smoothing(프레임)으로 매핑. 후속 RAFT+마스킹 엔진은 별도 모듈로 추가.
 
 주의: vidstab 필터의 result/input 경로는 Windows 절대경로의 콜론(C:)이 필터 파싱을 깨므로
-REPO_ROOT 기준 상대(posix) 경로로 주고 cwd=REPO_ROOT 로 ffmpeg 를 실행한다(검증됨).
+파일 이름만 주고 그 파일이 있는 폴더를 cwd 로 ffmpeg 를 실행한다.
 """
 
 from __future__ import annotations
@@ -23,14 +23,9 @@ from packages.settings import REPO_ROOT
 log = logging.getLogger(__name__)
 
 
-def _run(cmd: list[str]) -> tuple[int, str]:
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO_ROOT))
+def _run(cmd: list[str], cwd: Path) -> tuple[int, str]:
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=str(cwd))
     return p.returncode, (p.stderr or "")[-600:]
-
-
-def _rel(p: Path) -> str:
-    """REPO_ROOT 기준 상대 posix 경로(필터 인자용)."""
-    return p.resolve().relative_to(REPO_ROOT).as_posix()
 
 
 def _probe(ffprobe: str, path: Path) -> dict[str, Any]:
@@ -175,8 +170,8 @@ def run_background(jdir: Path, strength: str, options: dict, cfg: dict,
     set_status(stage="detect", progress=30)
     trf = work / "transforms.trf"
     rc, err = _run([ff, "-hide_banner", "-v", "error", "-y", "-i", str(work_mp4),
-                    "-vf", f"vidstabdetect=shakiness=6:accuracy=15:result={_rel(trf)}",
-                    "-f", "null", "-"])
+                    "-vf", f"vidstabdetect=shakiness=6:accuracy=15:result={trf.name}",
+                    "-f", "null", "-"], work)
     if rc != 0:
         raise RuntimeError(f"vidstabdetect 실패: {err}")
 
@@ -186,14 +181,14 @@ def run_background(jdir: Path, strength: str, options: dict, cfg: dict,
     edge = (options or {}).get("edge") or cfg.get("edge", "blur")
     out = jdir / out_name
     zoom = "optzoom=1" if edge == "crop" else "optzoom=0:crop=black"
-    vf = (f"vidstabtransform=input={_rel(trf)}:smoothing={smoothing}"
+    vf = (f"vidstabtransform=input={trf.name}:smoothing={smoothing}"
           f":{zoom}:maxshift=-1:maxangle=-1")
 
     def _encode(encoder: str) -> tuple[int, str]:
         c = [ff, "-hide_banner", "-v", "error", "-y", "-i", str(work_mp4), "-vf", vf, "-c:v", encoder]
         c += (["-preset", "p4", "-cq", "20"] if "nvenc" in encoder else ["-preset", "veryfast", "-crf", "20"])
         c += ["-c:a", "copy", str(out)]
-        return _run(c)
+        return _run(c, work)
 
     enc = cfg.get("encoder", "h264_nvenc")
     rc, err = _encode(enc)

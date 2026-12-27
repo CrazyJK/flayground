@@ -9,6 +9,7 @@
 | 컴포넌트 | 기술 | 포트 |
 | --- | --- | --- |
 | 백엔드 | FastAPI + uvicorn (`apps/api/`) | 8000 (`https://ai.kamoru.jk:8000`) |
+| 작품 라이브러리 백엔드 | FastAPI (`apps/library/`, 상세 지침 `packages/library/CLAUDE.md`), GPU 미사용 | 8443 (`https://flay.kamoru.jk:8443`) |
 | 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 3000 (`https://ai.kamoru.jk:3000`) |
 | 벡터 DB | Qdrant (Docker, `docker-compose.yml`) | 6333 |
 | LLM | Ollama (`config.yaml.models.*`) | 11434 |

@@ -397,6 +397,64 @@ agent:
   hermes_url:   "http://127.0.0.1:8642"
   hermes_home:  "C:/kamoru/Apps/hermes"
 
+library:
+  # 일상용 서버(apps/library) — 작품 조회·재생·정리. torch 를 쓰지 않는다.
+  host:         "0.0.0.0"
+  port:         8443
+  # false 면 작품 파일·정보 파일·기록을 바꾸지 않는다(바꾸는 요청은 503).
+  # flay-web 백엔드가 떠 있는 동안에는 반드시 false — 같은 파일을 두 서버가 쓰면 서로의 변경을 지운다.
+  writable:     false
+  data_dir:     "data/library"      # 이 서버가 만드는 SQLite·프로필 (flay-ai/ 기준)
+  # 키 이름은 /api/v1/config 응답으로 나가므로 바꾸지 않는다
+  flay:
+    archivePath: K:/Crazy/Archive
+    storagePath: K:/Crazy/Storage
+    stagePaths:
+    - J:/Crazy/Stage
+    - K:/Crazy/Stage
+    coverPath: K:/Crazy/Cover
+    queuePath: K:/Crazy/Queue
+    candidatePath: J:/Torrents/Completed
+    subtitlesPath: K:/Crazy/Subtitles
+    infoPath: K:/Crazy/Info
+    todayisPaths:
+    - J:/Todayis/Films
+    imagePaths:
+    - C:/kamoru/Pictures/Girls
+    - C:/Users/namjk/Pictures/Screenshots
+    - C:/Users/namjk/AppData/Roaming/PotPlayer64/Capture
+    backupPath: C:/kamoru/Flay/Backup
+    attachPath: K:/Crazy/Attach
+    playerApp: C:/Program Files/DAUM/PotPlayer/PotPlayerMini64.exe
+    editorApp: C:/Program Files/WindowsApps/Microsoft.WindowsNotepad_11.2405.13.0_x64__8wekyb3d8bbwe/Notepad/Notepad.exe
+    paintApp: C:/Program Files/WindowsApps/Microsoft.Paint_11.2404.1020.0_x64__8wekyb3d8bbwe/PaintApp/mspaint.exe
+    recyclebin: FLAY_RECYCLEBIN
+    recyclebinUse: true
+    deleteLowerScore: false
+    storageLimit: 6700
+    score:
+      rankPoint: 20
+      playPoint: 1
+      subtitlesPoint: 20
+      favoritePoint: 50
+      likePoint: 100
+    backup:
+      instanceJarFilename: flay-instance.jar
+      archiveJarFilename: flay-archive.jar
+      instanceCsvFilename: flay-instance.csv
+      archiveCsvFilename: flay-archive.csv
+      scriptPath: C:/kamoru/Workspace/git/flayground/bin/backup/flay-backup.ps1
+    automaticallyCertificatedIp:
+    - localhost
+    - 127.0.0.1
+    - 0:0:0:0:0:0:0:1
+    - 192.168.0.156
+    useTorProxy: false
+    jsoupTimeout: 60
+  crawling:
+    domain:     "https://www.nanojav.com"
+    listPath:   "/jav/?order=new&type=jav&page="
+
 logging:
   log_dir:        "logs"
   log_file:       "logs/flayai.log"

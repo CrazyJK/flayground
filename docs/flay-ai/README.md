@@ -13,6 +13,7 @@
 | 7 | [admin.md](admin.md) | 관리자 모니터링 페이지 + 인덱서 작업 트리거 |
 | 8 | [diary.md](diary.md) | 일기형 대화(`/ai/diary`) — 일상 챗 + 영구 일기 + 회상 |
 | 9 | [translate-api.md](translate-api.md) | 일본어→한국어 번역 API — **외부 시스템 연동 가이드** |
+| 10 | [studio-screens.md](studio-screens.md) | 사진 편집·지시 편집·합성·갤러리·인물 뽑기 화면의 동작 |
 
 상위 문서로 [`AI_PLAN.md`](AI_PLAN.md) 가 있습니다. 거기는 전체 설계 명세이고,
 이 폴더는 **이미 구현된 것을 기준으로 한 동작 설명서**입니다.
@@ -178,7 +179,7 @@
 
 - **백엔드**: Python 3.11 + FastAPI (포트 8000)
 - **프론트**: Next.js 16 + React 19 + Tailwind 4 (포트 3000)
-- **벡터 DB**: Qdrant (Docker, 포트 6333) — 4 컬렉션
+- **벡터 DB**: Qdrant (Docker, 포트 6333) — 7 컬렉션
 - **관계 DB**: SQLite (`data/sqlite/flay.db`) — 메타데이터 + FTS5
 - **LLM**: Ollama 로 띄운 Qwen2.5 7B (`huihui_ai/qwen2.5-abliterate:7b`) — 한국어 + 도구 호출
 - **임베딩**: BGE-M3 (1024d, 텍스트), OpenCLIP ViT-L/14 (768d, 이미지)

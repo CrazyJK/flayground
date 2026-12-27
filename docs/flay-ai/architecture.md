@@ -59,7 +59,7 @@
 | `face_clusters` | cluster_id → 자동 라벨된 배우 |
 | `videos_fts` | FTS5 가상 테이블. 한국어/일본어 키워드 BM25 검색 |
 
-### 2. Qdrant — 4 컬렉션
+### 2. Qdrant — 7 컬렉션
 
 벡터 검색. Qdrant 는 Docker 컨테이너로 띄움 (`docker-compose.yml`).
 
@@ -69,8 +69,11 @@
 | `posters_clip` | 768 | 포스터 이미지 자체 | OpenCLIP ViT-L/14 |
 | `faces` | 512 | 포스터에서 추출된 개별 얼굴 | InsightFace buffalo_l |
 | `poster_ocr` | 1024 | 포스터에서 OCR 한 텍스트 | BGE-M3 |
+| `poster_caption` | 1024 | 포스터 장면을 설명한 캡션 | BGE-M3 |
+| `diary_messages` | 1024 | 일기 대화에서 사용자가 쓴 말 ([diary.md](diary.md)) | BGE-M3 |
+| `subtitle_tm` | 1024 | 자막 번역 예시 ([subtitle-plan.md](subtitle-plan.md)) | BGE-M3 |
 
-모든 포인트의 **ID 는 opus 의 SHA1 첫 8 바이트(uint63)** — 모든 컬렉션에서 같은 영상이면 같은 ID.
+영상마다 하나씩 두는 포인트의 **ID 는 opus 의 SHA1 첫 8 바이트(uint63)** — `videos`·`poster_ocr`·`poster_caption`·`posters_clip`(전체 그림)에서 같은 영상이면 같은 ID.
 얼굴/포스터/OCR 를 opus 단위로 cross-reference 하기 위한 트릭.
 
 ### 3. Ollama — 모델 서버

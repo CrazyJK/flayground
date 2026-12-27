@@ -26,8 +26,8 @@ K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
         │  packages/indexer  (CLI: python -m packages.indexer.cli <stage>)
         ▼
 ┌─────────────── 데이터 저장소 ───────────────┐
-│ SQLite (data/*.db, WAL) + FTS5(trigram)      │  ← 메타·관계·전문검색
-│ Qdrant 5 컬렉션:                              │  ← 벡터 검색
+│ SQLite (data/sqlite/flay.db, WAL) + FTS5      │  ← 메타·관계·전문검색
+│ Qdrant 검색용 5 컬렉션:                       │  ← 벡터 검색
 │   videos(1024d,bge-m3) posters_clip(768d,CLIP)│
 │   faces(512d,InsightFace) poster_ocr(1024d)   │
 │   poster_caption(1024d)                       │
@@ -62,20 +62,11 @@ cd apps\web ; yarn build ; yarn lint                               # 프론트 �
 ..\bin\ai\reindex.ps1 <quick|sync|full|clean>
 ```
 
-개발 모드(핫리로드)는 `.vscode/launch.json` 또는 아래 인앱 기동으로만 띄운다 — `bin/` 에는 운영 스크립트만 있다.
+개발 모드(핫리로드)는 `.vscode/launch.json` 또는 `bin/CLAUDE.md` 의 인앱 기동으로만 띄운다 — `bin/` 에는 운영 스크립트만 있다.
 
-### 인앱 기동 명령·주의 (기동 범위·절차는 `bin/CLAUDE.md` "인앱 개발 모드 기동·중지")
+### 재시작·확인 (기동·중지 절차와 명령은 `bin/CLAUDE.md` "인앱 개발 모드 기동·중지")
 
-```
-.venv\Scripts\python.exe -m uvicorn apps.api.main:app --host ai.kamoru.jk --port 8000 --ssl-keyfile ../.cert/kamoru.jk.key --ssl-certfile ../.cert/kamoru.jk.pem
-.venv\Scripts\python.exe -m apps.flay.main --reload   # https://flay.kamoru.jk
-cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
-```
-
-- 선행 의존성 qdrant(6333)·ollama(11434)는 먼저 떠 있어야 한다 — 없으면 `bin\ai\qdrant.ps1 start` / `bin\ai\ollama.ps1 start`.
-- **API 재시작은 수동**: FastAPI 자동 reload 없음 → 코드 변경 시 8000 포트 PID 를 `taskkill /F` 후 다시 띄운다. **`uvicorn --reload` 금지** — torch 무거운 import 로 reload 가 멈추고 WatchFiles 가 편집을 놓치며 워커 고아 소켓으로 포트 정리가 꼬인다(검증됨). 백엔드 변경을 모아 재시작 1회로 최소화. `taskkill /F` 로 끝낸 백그라운드 작업은 'exit 1 실패'로 표시되지만 강제종료 흔적일 뿐이다.
-- 포트 정리 시 `Get-NetTCPConnection -LocalPort 8000` 의 OwningProcess 가 죽은 PID 면 자식 워커가 소켓을 상속한 것 — `Win32_Process` 로 자식 python(PPID=그 PID)을 찾아 `taskkill /F`.
-- 인앱 프로세스는 클로드 앱 종료/업데이트 시 함께 죽는다 → 독립 유지는 운영 모드 `bin\flay.ps1 start`.
+- **API 재시작은 수동**: FastAPI 자동 reload 없음 → 새 라우터·모듈도 다시 띄워야 반영된다. **`uvicorn --reload` 금지** — torch 무거운 import 로 reload 가 멈추고 WatchFiles 가 편집을 놓치며 워커 고아 소켓으로 포트 정리가 꼬인다(검증됨). 백엔드 변경을 모아 재시작 1회로 최소화.
 - 프론트 변경의 실제 동작 확인은 브라우저 도구로 `https://ai.kamoru.jk:3000` 을 직접 띄워 확인해도 된다(자체 서명 경고 무시). 불가능할 때만 빌드/lint/HTTP 200 으로 대체하고 시각 확인이 안 됐음을 알린다.
 
 ## Python 규칙 (ruff: E,F,W,I,UP / ignore E501, line-length 100)
@@ -88,19 +79,10 @@ cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
 ## 핵심 함정
 
 - **GPU 빌드는 uv 설정으로 고정** (NVIDIA + CUDA 12.4 단일 PC 전제): `pyproject.toml [tool.uv]` 가 torch/torchvision 을 cu124 인덱스로, onnxruntime 은 CPU판 제외로 잡아 둠 → `uv sync` 안전. onnxruntime CPU/GPU 는 같은 모듈명이라 공존 불가 — 항상 `onnxruntime-gpu` 만 유지(CPU 가 덮어쓰면 InsightFace 가 CPU 로 떨어짐).
-- **OCR** 은 `rapidocr-onnxruntime` (`packages/indexer/ocr.py`). PaddleOCR 계열은 제거됨.
 - **Qdrant v1.18+**: `collection.search()` 삭제 → `client.query_points(collection_name, query=vec, limit=N, with_payload=True)`, 결과는 `resp.points`.
-- **FTS5(trigram)**: 토큰을 `"phrase"` 로 감싸 `OR` 결합(`packages/rag/retriever.py._fts_query`). 생 키워드는 CJK/짧은 토큰에서 `syntax error near "?"`.
-- **Qdrant 포인트 ID**: opus 의 SHA1 앞 8바이트(uint63) — 컬렉션 공통(`embed_text.opus_to_id`). 직접 만들지 말 것.
-- **번역 모델**: 주 엔진 `config.yaml.models.translator_llm`(Ollama, `think=False`), 폴백·자막 nllb 모드는 `facebook/nllb-200-distilled-600M`(`src_lang=jpn_Jpan`, `forced_bos_token_id` → `kor_Hang`). 캐시 키에 주 엔진 모델명이 들어가 엔진별로 분리된다.
 - **스튜디오 alias**: DB 에 `"S1"` 대신 `"sone"`, `"s1no1style"` 등으로 저장될 수 있음 → alias 없는 필터는 0건.
 - **GPU 12GB**: LLM·CLIP·InsightFace 동시 로드 금지. 야간 스크립트가 단계 사이 unload 를 조정.
 - **API 서버의 GPU 모델은 화면이 쓰는 것만 남긴다**: 모델(임베딩·CLIP·얼굴 인식·NLLB·오려 내기·얼굴 복원·Ollama·사진 편집 엔진)은 처음 쓸 때 올라가 프로세스에 남으므로, GPU 를 쓰는 요청은 시작할 때 `apps/api/routers/_gpu.py` 의 `keep_only("쓰는 모델", ...)` 로 나머지를 내린다(잡은 `gpu_busy(...)` 가 함께 한다). 안 내리면 다른 화면의 모델이 GPU 에 다 못 올라가 크게 느려진다(사진 편집 한 장 30초 → 십여 분, 실측). GPU 모델을 쓰는 엔드포인트를 새로 만들면 이 호출을 넣고, 프로세스에 남는 모델을 새로 들이면 `_gpu.py` 의 `_releasers`·`MODELS` 에 해제 함수를 등록한다.
-- 코드 변경 후 FastAPI 는 새 라우터/모듈을 자동 반영하지 않는다 → 재시작 필요. 변경 후 **어떤 프로세스를 재시작할지** 알려준다(`bin\ai\api.ps1 restart` 등).
-
-## 문서
-
-코드 변경이 문서에 영향을 주면 같은 폴더 README → 없으면 `docs/flay-ai/` 관련 파일을 갱신한다. 새 문서는 함부로 만들지 않는다.
 
 ## 반복 절차 스킬 (`.claude/skills/`)
 

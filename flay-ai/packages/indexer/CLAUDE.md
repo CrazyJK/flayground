@@ -18,7 +18,7 @@ AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미�
 | 이미지 임베딩 | OpenCLIP `ViT-L-14` (`laion2b_s32b_b82k`) | 768d, `posters_clip` |
 | 얼굴 | InsightFace `buffalo_l` | 512d, `faces` |
 | OCR | RapidOCR (`rapidocr_onnxruntime`) | ONNX. PaddleOCR DLL 충돌 회피 |
-| 번역 JP→KO | `config.yaml.models.translator_llm` (Ollama LLM) | 주 엔진. `think=False` 로 호출 |
+| 번역 JP→KO | `config.yaml.models.translator_llm` (Ollama LLM) | 주 엔진. `think=False` 로 호출. 캐시 키에 모델명이 들어가 엔진별로 분리된다 |
 | 번역 폴백 | `facebook/nllb-200-distilled-600M` | `src_lang=jpn_Jpan`, `forced_bos_token_id`→`kor_Hang`. LLM 실패·검증 탈락 시, 자막 nllb 모드 |
 | 캡션 | `config.yaml.models.vision` (Ollama VLM) | 배치 캡션 전용 |
 
@@ -27,11 +27,10 @@ AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미�
 ## 규칙
 
 - **임베딩 모델/Qdrant 클라이언트는 `embed_text.py` 의 `_embedder()` / `_qdrant()` 를 재사용**한다(모듈 전역 lazy singleton). 모듈마다 새로 로드하면 VRAM 낭비.
-- 포인트 ID 는 `embed_text.opus_to_id(opus)` (opus SHA1 앞 8바이트). 컬렉션 공통이라 cross-reference 가능 — 직접 ID 를 만들지 말 것.
+- 포인트 ID 는 `embed_text.opus_to_id(opus)` (opus SHA1 앞 8바이트). `videos`·`poster_ocr`·`poster_caption`·`posters_clip`(전체 그림)이 같은 값을 써서 cross-reference 가능 — 직접 ID 를 만들지 말 것.
 - 진행률은 `packages/indexer/state.py` 의 `update_stage(...)` 로 `data/state.json` 에 기록(50건마다 등). 로그는 `logs/<job>.log`.
 - 빈 OCR 결과도 `ocr_text=""` 로 저장해 재시도를 막는다(`force` 로만 재실행).
 - 새 Qdrant 컬렉션은 `ensure_collection` 패턴(존재 시 skip + payload index 생성)을 따른다.
-- GPU 12GB 한정: LLM·CLIP·InsightFace 동시 로드 금지. 야간 스크립트(`bin/ai/nightly_index.ps1`)가 단계 사이 unload 를 조정.
 
 ## 배우 별칭 / 파일명
 

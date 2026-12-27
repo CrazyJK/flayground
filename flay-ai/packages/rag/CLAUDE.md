@@ -44,7 +44,7 @@
 
 - 하이브리드: `semantic_search`(Qdrant `videos`, BGE-M3) + `fts_search`(SQLite FTS5 trigram) → `rrf_merge`(RRF_K=60).
 - 후보 깊이: `search_videos` 는 두 검색기에서 각각 `config.yaml.ranking.candidate_depth`(300)개를 가져와 합친다(요청 건수와 무관). 요청 건수에 묶으면(예: 3배) 키워드로만 정확히 맞는 영상(포스터 캡션 단어 등)이 RRF 에서 밀린다. 정렬 의도 모드는 그 결과의 관련도 상위 `max(limit*5, 50)` 를 풀로 쓴다.
-- FTS 쿼리는 `_fts_query()` 가 토큰을 `"phrase"` 로 감싸 `OR` 결합(CJK 안전).
+- FTS 쿼리는 `_fts_query()` 가 토큰을 `"phrase"` 로 감싸 `OR` 결합한다 — 생 키워드는 CJK·짧은 토큰에서 `syntax error near "?"` 가 난다.
 - 가중치(`ranker.rank`): semantic 0.70 / fts 0.15 / usage 0.10 / recency 0.05 (half-life 180d). 값은 `config.yaml.ranking` 에서만 조정.
 - query 가 비고 필터만 있으면 `_meta_only_search`(SQL 직접 정렬) 폴백.
 

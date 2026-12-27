@@ -187,13 +187,13 @@ $collector = New-Worker {
                     else {
                         # mode from the ancestor command lines (up to 6 hops):
                         #   prod = started by bin\*.ps1  -> an ancestor cmd.exe redirects to the component log ('> "...\<log>"')
-                        #   dev  = tsx watch / webpack / flay server with --reload in the chain; api has the same uvicorn line in both modes,
+                        #   dev  = flay server with --reload in the chain; api has the same uvicorn line in both modes,
                         #          so a non-script api counts as dev; anything else (ollama tray, manual) = ext
                         $dev = $false; $prod = $false; $p = $owner; $hops = 0
                         $logLeaf = ''; if ($c.Log) { $logLeaf = Split-Path -Leaf $c.Log }
                         while ($p -and $hops -lt 6 -and $cmdOf.ContainsKey($p)) {
                             $cl = $cmdOf[$p]
-                            if ($cl -match 'tsx watch|webpack|apps\.flay\.main --reload') { $dev = $true }
+                            if ($cl -match 'apps\.flay\.main --reload') { $dev = $true }
                             if ($logLeaf -and $cl -like "*> *$logLeaf*") { $prod = $true }
                             $p = $parentOf[$p]; $hops++
                         }

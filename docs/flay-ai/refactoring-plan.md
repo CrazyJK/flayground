@@ -36,12 +36,12 @@ flay-ai 소스를 문법·타입, 프론트·백엔드 경계, 공통화, 성능
 
 | 모듈 | 내용 |
 | --- | --- |
-| `_components/api.ts` | `API_BASE` · `FLAY_WEB` · `openFlayPopup` · `failure`(실패 응답 → 오류) · `api`(JSON 호출) · `readSse`(SSE 읽기) |
+| `_components/api.ts` | `API_BASE` · `FLAY_API` · `openFlayPopup` · `failure`(실패 응답 → 오류) · `api`(JSON 호출) · `readSse`(SSE 읽기) |
 | `studio/ui.ts` | 스튜디오 화면이 함께 쓰는 클래스 상수(`SMALL_BUTTON` · `FIELD`) |
 | `studio/edit/editApi.ts` | 지시 편집 · 사진 합성 · 갤러리가 함께 쓰는 타입 · 주소 · 상수와 `runEdit` · `deleteResult` · `fetchSource` · `fetchModels` · `useGalleryLink` · `isMerge` |
 | `studio/merge/compose.ts` · `prompt.ts` | 사진 합성의 기하 · 캔버스 함수, 지시문 문장과 `buildPrompt` |
 
-검색 SSE(`POST /api/search`)는 `apps/web` 말고도 `flay-web/frontend/src/ai/flayAiSearch.ts` 와 `eval/run_eval.py` 가 읽는다. 이 계약과 `hit` 필드는 세 곳을 함께 봐야 한다.
+검색 SSE(`POST /api/search`)는 `apps/web` 말고도 `eval/run_eval.py` 가 읽는다. 이 계약과 `hit` 필드는 두 곳을 함께 봐야 한다.
 
 ## 남은 일
 

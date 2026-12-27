@@ -13,9 +13,8 @@
    Every start runs the process as a background job of THIS terminal
    (no new window) with stdout+stderr redirected to a log file, then
    waits until the port is LISTENING and prints a colored status line.
-   mcp, web (frontend webpack + backend tsup) and flay (next build) are
-   built first unless -SkipBuild is given; build output -> <log dir>\build.log.
-   -AutoBuild builds only the components whose sources changed since their last build.
+   flay is built first (next build) unless -SkipBuild is given; build output
+   -> <log dir>\build.log. -AutoBuild builds only when the sources changed since the last build.
 
    ASCII only. Windows PowerShell 5.1 (no ??, no ternary, no &&).
 ============================================================
@@ -29,9 +28,8 @@ $script:FlayAi = Join-Path $Root 'flay-ai'
 #  Label   : shown in the status column
 #  Cmd     : command run through  cmd /c  in Dir (relative paths resolve from Dir)
 #  Kind    : 'docker' -> qdrant container, controlled by docker compose
-#  web and mcp are not in the default set; web shares port 443 with flay, so only one of them can run.
 #  Build   : steps run (in order, output -> <log dir>\build.log) before starting;
-#            skipped with -SkipBuild, which requires Dir\<BuildOut> (default 'dist') to exist.
+#            skipped with -SkipBuild, which requires Dir\<BuildOut> to exist.
 #            A successful build touches <log dir>\build.stamp; -AutoBuild compares the sources
 #            (git-tracked and untracked-not-ignored files under the step Dirs) with it.
 $script:Components = [ordered]@{
@@ -40,25 +38,6 @@ $script:Components = [ordered]@{
     ollama = @{ Label = 'ollama'; Port = 11434; Cmd = 'ollama serve'; Dir = $FlayAi; Timeout = 60
                 Log = (Join-Path $FlayAi 'logs\ollama.log')
                 Health = 'http://localhost:11434/' }
-    mcp    = @{ Label = 'mcp';    Port = 3002;  Cmd = 'yarn start'; Timeout = 60
-                Dir = (Join-Path $Root 'flay-mcp')
-                Log = (Join-Path $Root 'flay-mcp\logs\mcp-nexus.log')
-                Build = @(
-                    @{ Dir = (Join-Path $Root 'flay-mcp'); Cmd = 'yarn install' },
-                    @{ Dir = (Join-Path $Root 'flay-mcp'); Cmd = 'yarn run build' })
-                Health = 'https://flay.kamoru.jk:3002/health'; Url = 'https://flay.kamoru.jk:3002/health' }
-    web    = @{ Label = 'web';    Port = 443;   Cmd = 'yarn start'; Timeout = 90
-                Dir = (Join-Path $Root 'flay-web\backend')
-                Log = (Join-Path $Root 'flay-web\backend\logs\web-backend.log')
-                # frontend (webpack -> frontend\dist, served by the backend) then backend (tsup -> backend\dist)
-                Build = @(
-                    @{ Dir = (Join-Path $Root 'flay-web\frontend'); Cmd = 'yarn install' },
-                    @{ Dir = (Join-Path $Root 'flay-web\frontend'); Cmd = 'node madge.cjs' },
-                    @{ Dir = (Join-Path $Root 'flay-web\frontend'); Cmd = 'yarn run build' },
-                    @{ Dir = (Join-Path $Root 'flay-web\backend');  Cmd = 'yarn install' },
-                    @{ Dir = (Join-Path $Root 'flay-web\backend');  Cmd = 'yarn build:schema' },
-                    @{ Dir = (Join-Path $Root 'flay-web\backend');  Cmd = 'yarn build' })
-                Health = 'https://flay.kamoru.jk/'; Url = 'https://flay.kamoru.jk' }
     api    = @{ Label = 'api';    Port = 8000;  Timeout = 180
                 Cmd = '.venv\Scripts\python.exe -m uvicorn apps.api.main:app --host ai.kamoru.jk --port 8000 --ssl-keyfile ../.cert/kamoru.jk.key --ssl-certfile ../.cert/kamoru.jk.pem'
                 Dir = $FlayAi
@@ -147,7 +126,7 @@ function Test-BuildStale {
     <#
       $true when the component needs a build: no $Stamp yet (never built by these scripts), git is
       unavailable, or a source file under its Build step Dirs is newer than $Stamp.
-      Sources = what git lists there (tracked + untracked, ignored files such as node_modules/dist/logs excluded).
+      Sources = what git lists there (tracked + untracked, ignored files such as node_modules/out/logs excluded).
     #>
     param([hashtable]$Component, [string]$Stamp)
     if (-not (Test-Path $Stamp) -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return $true }
@@ -173,10 +152,10 @@ function Start-Component {
     $owner = Get-ListenPid $port
     if ($owner) { Write-Line $name $port 'SKIP' Yellow "already up (pid $owner)"; return $true }
 
-    # build (web: frontend webpack + backend tsup, mcp: tsc, flay: next build) -> <log dir>\build.log
+    # build (flay: next build) -> <log dir>\build.log
     $built = ''
     if ($c.Build) {
-        $out = 'dist'; if ($c.BuildOut) { $out = $c.BuildOut }
+        $out = $c.BuildOut
         $hasOut = Test-Path (Join-Path $c.Dir $out)
         $stamp = Join-Path (Split-Path -Parent $c.Log) 'build.stamp'
         if ($AutoBuild -and $hasOut -and -not (Test-BuildStale $c $stamp)) { $SkipBuild = $true }
@@ -306,7 +285,7 @@ function Show-Summary {
 function Invoke-Flay {
     <#
       Run $Action over $Keys (start order = list order, stop order = reversed).
-      -SkipBuild : start mcp/web/flay from the existing build output without rebuilding.
+      -SkipBuild : start flay from the existing build output without rebuilding.
       -AutoBuild : rebuild only the ones whose sources changed since their last build.
     #>
     param([string]$Action, [string[]]$Keys, [string]$Title, [switch]$SkipBuild, [switch]$AutoBuild)

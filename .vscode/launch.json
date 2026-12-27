@@ -1,7 +1,7 @@
 {
   "version": "0.2.0",
   // 드롭다운 순서는 presentation.order 로 결정 (compounds 는 기본적으로 configurations 뒤에 붙으므로 명시).
-  // 운영 기동은 bin\flay.ps1(전체) / bin\{web,ai}\*.ps1(개별) — 여기는 개발 모드 전용.
+  // 운영 기동은 bin\flay.ps1(전체) / bin\ai\*.ps1(개별) — 여기는 개발 모드 전용.
   "compounds": [
     {
       // AI API(FastAPI) + Flay 서버 + Next.js 를 개발 모드로 동시 기동.
@@ -14,38 +14,6 @@
     }
   ],
   "configurations": [
-    // ── flay-web ─────────────────────────────────────────
-    {
-      "type": "node",
-      "name": "[Web] frontend dev",
-      "request": "launch",
-      "cwd": "${workspaceFolder}/flay-web/frontend",
-      "runtimeExecutable": "yarn",
-      "runtimeArgs": ["dev"],
-      "console": "integratedTerminal",
-      "presentation": { "order": 10 }
-    },
-    {
-      "type": "node",
-      "name": "[Web] backend dev",
-      "request": "launch",
-      "cwd": "${workspaceFolder}/flay-web/backend",
-      "runtimeExecutable": "yarn",
-      "runtimeArgs": ["dev"],
-      "console": "integratedTerminal",
-      "presentation": { "order": 11 }
-    },
-    // ── flay-mcp ─────────────────────────────────────────
-    {
-      "type": "node",
-      "name": "[MCP] flay-mcp dev",
-      "request": "launch",
-      "cwd": "${workspaceFolder}/flay-mcp",
-      "runtimeExecutable": "yarn",
-      "runtimeArgs": ["dev"],
-      "console": "integratedTerminal",
-      "presentation": { "order": 20 }
-    },
     // ── flay-ai ──────────────────────────────────────────
     // subProcess:true → uvicorn --reload 가 자식 프로세스를 재생성해도 VS Code 가 계속 추적
     {

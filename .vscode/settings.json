@@ -1,6 +1,5 @@
 {
   "search.exclude": {
-    "**/dependencies-viewer.json": true,
     "**/node_modules": true,
     "**/dist": true,
     "**/*.log": true,
@@ -29,8 +28,7 @@
   "explorer.fileNesting.patterns": {
     "*.ts": "${capture}.scss, ${capture}.html, ${capture}.md",
     "*.js": "${capture}.js.map, ${capture}.html, ${capture}.css, ${capture}.css.map, ${capture}.json",
-    "*.css": "${capture}.css.map",
-    "webpack.common.cjs": "webpack.*.cjs"
+    "*.css": "${capture}.css.map"
   },
   "js/ts.preferences.includePackageJsonAutoImports": "on",
   "js/ts.suggest.autoImports": true,
@@ -39,9 +37,6 @@
   "js/ts.preferences.importModuleSpecifier": "relative",
   "js/ts.format.enabled": false,
   "eslint.validate": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
-  "eslint.options": {
-    "resolvePluginsRelativeTo": "./flay-web/frontend"
-  },
   "eslint.workingDirectories": [
     { "directory": "flay-ai/apps/web", "changeProcessCWD": true }
   ],

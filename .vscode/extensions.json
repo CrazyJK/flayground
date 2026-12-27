@@ -1,6 +1,6 @@
 {
   "recommendations": [
-    // ── 필수: 저장소 설정(.editorconfig·.prettierrc·.eslintrc.js·.vscode/settings.json·launch.json·.markdownlint.json·.cspell)이 직접 의존 ──
+    // ── 필수: 저장소 설정(.editorconfig·.prettierrc·.vscode/settings.json·launch.json·.markdownlint.json·.cspell)이 직접 의존 ──
     "editorconfig.editorconfig",
     "esbenp.prettier-vscode",
     "dbaeumer.vscode-eslint",
@@ -14,12 +14,11 @@
     // ── 필수: AI 보조 — 이 저장소의 지침(CLAUDE.md)은 Claude Code 전제 ──
     "anthropic.claude-code",
 
-    // ── 선택: 이 저장소 작업에 유용 (bin/*.ps1, config.yaml·docker-compose, pyproject.toml, playwright, SQLite, .env, svg, csv, REST 테스트, Web Components) ──
+    // ── 선택: 이 저장소 작업에 유용 (bin/*.ps1, config.yaml·docker-compose, pyproject.toml, SQLite, .env, svg, csv, REST 테스트) ──
     "ms-vscode.powershell",
     "redhat.vscode-yaml",
     "tamasfe.even-better-toml",
     "ms-azuretools.vscode-docker",
-    "ms-playwright.playwright",
     "qwtel.sqlite-viewer",
     "njpwerner.autodocstring",
     "ms-python.vscode-python-envs",
@@ -31,7 +30,6 @@
     "ecmel.vscode-html-css",
     "formulahendry.auto-rename-tag",
     "christian-kohler.npm-intellisense",
-    "jeremyrajan.webpack",
     "aaron-bond.better-comments",
     "oderwat.indent-rainbow",
 

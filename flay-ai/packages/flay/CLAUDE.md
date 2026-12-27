@@ -10,8 +10,8 @@
 ## 규칙
 
 - **torch·numpy 등 무거운 모듈을 (간접으로도) import 하지 않는다.** `packages/indexer`·`packages/rag`·`packages/photo`, `apps/api` 를 import 하지 않는다. `tests/flay/test_app.py` 가 확인한다.
-- **원본을 바꾸는 함수는 첫 줄에서 `ensure_writable()` 를 부른다.** 작품 파일의 이동·이름 변경·삭제, 정보 파일·기록·첨부·메모 쓰기, 외부 프로그램 실행이 모두 해당한다. `flay.writable` 이 `false` 면 바꾸는 요청은 라우트에 닿기 전에 503 이 된다(`apps/flay/http.py` 의 `ReadOnlyGuard`). 같은 파일을 쓰는 flay-web 백엔드와는 함께 띄우지 않는다.
-- **주소와 응답은 `flay-web/backend` 의 `/api/v1` 과 같다**(경로·키 이름·상태 코드). `flay-web/frontend` 도 이 서버를 쓸 수 있다.
+- **원본을 바꾸는 함수는 첫 줄에서 `ensure_writable()` 를 부른다.** 작품 파일의 이동·이름 변경·삭제, 정보 파일·기록·첨부·메모 쓰기, 외부 프로그램 실행이 모두 해당한다. `flay.writable` 이 `false` 면 바꾸는 요청은 라우트에 닿기 전에 503 이 된다(`apps/flay/http.py` 의 `ReadOnlyGuard`).
+- 주소와 응답의 키 이름은 화면(`apps/web`)과의 계약이다. 바꿀 때는 `(flay)/_lib/types.ts` 와 부르는 곳을 함께 고친다.
 - 데이터는 클래스로 바꾸지 않고 읽은 dict 그대로 다룬다(`models.py` 의 TypedDict). 모르는 키도 보존된다.
 - 라우트는 `async def` 로 쓴다 — 메모리의 목록을 한 스레드에서만 바꾸기 위해서다. 파일 복사·네트워크처럼 오래 걸리는 부분만 `asyncio.to_thread` 로 넘기고, 그 안에서는 목록을 바꾸지 않는다.
 - 작품 목록은 기동한 뒤 뒤에서 읽는다. 첫 적재가 끝날 때까지 요청은 `flay_source.wait_loaded` 에서 기다린다(`events` 를 뺀 모든 라우터에 `main.py` 가 건다) — 다 읽지 않은 목록을 보고 화면이 바구니·재생 기록을 지우지 않게 하기 위해서다.
@@ -22,7 +22,7 @@
 
 ## 화면 서빙
 
-`apps/web/out/`(정적 내보내기 결과)이 있으면 `apps/flay/web.py` 가 `/` 에 붙여 API 와 한 주소로 서빙한다. 없으면 API 만 뜬다. flay-web 의 화면 주소(`/dist/page.<이름>.html`·`/dist/popup.<이름>.html`)와 `/ai` 가 붙지 않은 AI 화면 주소(`/studio/video` 등)는 지금 화면으로 넘긴다.
+`apps/web/out/`(정적 내보내기 결과)이 있으면 `apps/flay/web.py` 가 `/` 에 붙여 API 와 한 주소로 서빙한다. 없으면 API 만 뜬다. 옛 화면 주소(`/dist/page.<이름>.html`·`/dist/popup.<이름>.html`)와 `/ai` 가 붙지 않은 AI 화면 주소(`/studio/video` 등)는 지금 화면으로 넘긴다.
 
 ## 모듈
 

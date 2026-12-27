@@ -1,29 +1,23 @@
 # Flay-Ground — Claude Code 지침
 
-로컬 비디오 컬렉션(`K:\Crazy\*`)을 관리·스트리밍·검색하는 **완전 로컬 개인 프로젝트** 모노레포. 인터넷 노출 금지(LAN + 자체 서명 TLS). 이 파일은 저장소 전역 기본 지침이며, 각 컴포넌트 폴더의 `CLAUDE.md`가 상세 지침을 담는다.
+로컬 비디오 컬렉션(`K:\Crazy\*`)을 관리·스트리밍·검색하는 **완전 로컬 개인 프로젝트**. 인터넷 노출 금지(LAN + 자체 서명 TLS). 이 파일은 저장소 전역 기본 지침이며, 각 컴포넌트 폴더의 `CLAUDE.md`가 상세 지침을 담는다.
 
 ## 저장소 구조
 
 ```
 flayground/
-├── flay-web/          # 영화 콘텐츠 웹 (Node.js) — frontend/(Webpack+TS Web Components) · backend/(Express) · playwright/(E2E)
-├── flay-mcp/          # MCP AI 라우터 (Node.js) — Gemini / 외부 OpenAI 호환 API / 로컬 Ollama
-├── flay-ai/           # 로컬 LLM + RAG 검색 (Python 3.11 + FastAPI + Next.js) — apps/{api,flay,web} · packages/*
-├── bin/               # 실행·운영 스크립트 전부(PowerShell) — flay.ps1(전체) · common.ps1 · web/ · ai/ · backup/
-├── docs/              # 문서 전부 — plans/·design/(공용) · flay-web/ · flay-ai/ (컴포넌트별)
-├── .claude/skills/    # 스킬 (web-frontend-component, flayai-design, ai-* 절차 스킬)
-├── .cert/             # kamoru.jk.{key,pem} 자체 서명 인증서 (gitignore, 세 컴포넌트가 공유)
-└── CLAUDE.md, README.md, LICENSE(MIT), .gitignore(단일), .editorconfig, .prettierrc, .eslintrc.js
+├── flay-ai/           # 화면·API·로컬 LLM + RAG 검색 (Python 3.11 + FastAPI + Next.js) — apps/{api,flay,web} · packages/*
+├── bin/               # 실행·운영 스크립트 전부(PowerShell) — flay.ps1(전체) · common.ps1 · ai/ · backup/
+├── docs/              # 문서 전부 — plans/·design/(공용) · flay-ai/
+├── .claude/skills/    # 스킬 (flayai-design, ai-* 절차 스킬)
+├── .cert/             # kamoru.jk.{key,pem} 자체 서명 인증서 (gitignore)
+└── CLAUDE.md, README.md, LICENSE(MIT), .gitignore(단일), .editorconfig, .prettierrc
 ```
 
 | 컴포넌트 | 서비스 | 상세 지침 |
 | --- | --- | --- |
-| flay-web | 평소 띄우지 않음(되돌릴 때 `bin\web\web.ps1`, 포트 443 이 Flay 서버와 같음) | `flay-web/frontend/CLAUDE.md`, `flay-web/backend/CLAUDE.md` |
-| flay-mcp | 평소 띄우지 않음 (HTTP :3002 / MCP stdio) | `flay-mcp/CLAUDE.md` |
 | flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk`(:443), 화면 개발 서버 `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
 | bin | — | `bin/CLAUDE.md` |
-
-세 컴포넌트는 같은 원본 데이터(`K:\Crazy\*`)와 같은 인증서를 쓰지만 **코드·의존성·실행은 독립**이다. 한 컴포넌트를 고칠 때 다른 컴포넌트를 건드리지 않는다.
 
 ## 대화·언어
 
@@ -33,17 +27,17 @@ flayground/
 
 ## 도구·환경
 
-- **패키지 매니저는 yarn 1.x** — 모든 Node 프로젝트(`flay-web/frontend`, `flay-web/backend`, `flay-mcp`, `flay-ai/apps/web`, `flay-web/playwright`). npm 사용 금지. 각 프로젝트는 독립 `package.json`+`yarn.lock`(workspaces 미사용).
+- **패키지 매니저는 yarn 1.x** — Node 프로젝트는 `flay-ai/apps/web` 하나. npm 사용 금지.
 - **Python 은 `flay-ai/.venv/Scripts/python.exe`** (3.11, uv 로 관리). `python`/`uv run` 직접 호출 금지(PATH 부재·torch DLL 잠금). flay-ai 명령은 **`flay-ai/` 를 cwd 로** 실행한다.
 - PowerShell 은 **Windows PowerShell 5.1** — `??`, 삼항 연산자, `&&` 미지원. `if/else` 로 작성.
 - 줄바꿈은 **LF**(`.editorconfig` 기준). 파일을 고칠 때 줄바꿈을 CRLF 로 바꾸지 않는다 — 전체 줄이 변경으로 잡혀 diff 가 파일 재작성처럼 보이고 리뷰가 불가능해진다. 파일 전체를 다시 쓴 뒤에는 `git diff --stat` 이 실제 변경 분량과 맞는지 확인한다.
-- 인증서는 루트 `.cert/` 하나. 각 컴포넌트는 상대 경로(`../.cert`, `../../.cert` 등)로 참조한다.
+- 인증서는 루트 `.cert/` 하나. flay-ai cwd 기준 상대 경로(`../.cert`)로 참조한다.
 - `git push`·서버 배포는 사용자가 직접 한다.
 - 노골적·사적 콘텐츠(비속어·성적·개인 수위 프롬프트/문구)는 코드·문서·커밋 메시지에 직접 넣지 말고 **gitignore 된 오버라이드 파일**로 분리한다(커밋 코드엔 점잖은 기본값). 예: `flay-ai/diary_prompts.yaml`(ignore) ↔ `diary_prompts.example.yaml`(커밋).
 
 ## 실행·운영
 
-- 실행 스크립트(PowerShell: `flay.ps1`, `common.ps1`, `web/`, `ai/`, `backup/`)와 운영 절차는 전부 `bin/` — 상세는 `bin/CLAUDE.md`. 각 Node 프로젝트는 `yarn dev` / `yarn build`(상세는 폴더 CLAUDE.md).
+- 실행 스크립트(PowerShell: `flay.ps1`, `common.ps1`, `ai/`, `backup/`)와 운영 절차는 전부 `bin/` — 상세는 `bin/CLAUDE.md`. 화면은 `flay-ai/apps/web` 의 `yarn dev` / `yarn build`(상세는 폴더 CLAUDE.md).
 - 사용자가 **"개발 모드 기동", "서버 기동/띄워줘/재시작", "기동 중지", "서버 내려/꺼줘"** 라고 하면 `bin/CLAUDE.md` 의 "인앱 개발 모드 기동·중지" 절차를 읽고 **확인 질문·중간 설명 없이 그대로 수행한 뒤 결과 표만 응답**한다.
 
 ## 문서 규칙
@@ -71,7 +65,7 @@ flayground/
   - 분리하는 경우: 재사용 가능성 있는 로직, 50줄 이상 복잡 로직, 독립 테스트가 필요한 로직.
   - 분리하지 않는 경우: 한 곳에서만 쓰는 단순 계산·포맷팅, 5줄 이하 유틸리티, 단순 템플릿.
 - **리팩토링**: 관련 로직은 한 함수에 응집시키고 주석으로 블록을 구분(데이터 로드·그룹화·집계·정렬 등). 타입 정의와 상수는 파일 상단에.
-- **유틸리티**: 새로 만들기 전에 기존 유틸(`flay-web/frontend/src/lib/**Utils.ts`, `flay-ai/packages/*`)을 먼저 찾아 재사용한다. 시그니처를 바꾸면 모든 호출부를 함께 고치고 영향 파일 목록을 보고한다.
+- **유틸리티**: 새로 만들기 전에 기존 유틸(`flay-ai/apps/web/src/app/_components/`·`(flay)/_lib/`, `flay-ai/packages/*`)을 먼저 찾아 재사용한다. 시그니처를 바꾸면 모든 호출부를 함께 고치고 영향 파일 목록을 보고한다.
 
 ### 단순함 우선
 

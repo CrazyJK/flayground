@@ -113,7 +113,8 @@ async function translateJa(text: string, target: "ko" | "en" = "ko", sentencewis
 ## 5. 브라우저(웹앱)에서 호출할 때 — CORS
 서버-서버 호출은 CORS와 무관하다. **브라우저 자바스크립트**로 호출하려면 호출 페이지의 오리진이
 서버 CORS 화이트리스트(`config.yaml: server.cors_origins`)에 있어야 한다. 현재 허용:
-`https://ai.kamoru.jk:3000`, `http://ai.kamoru.jk:3000`, `http://localhost:3000`, `https://localhost:3000`.
+`https://ai.kamoru.jk:3000`, `http://ai.kamoru.jk:3000`, `http://localhost:3000`, `https://localhost:3000`,
+`https://flay.kamoru.jk`, `https://flay.kamoru.jk:8443`.
 새 웹앱 오리진은 운영자가 `cors_origins` 에 추가해야 한다.
 
 ## 6. 운영 전제 / 성능

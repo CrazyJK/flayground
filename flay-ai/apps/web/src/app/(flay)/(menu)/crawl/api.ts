@@ -1,6 +1,6 @@
-import { API_BASE, FLAY_WEB } from "../../../_components/api";
+import { API_BASE, FLAY_WRITE_API } from "../../../_components/api";
 
-/** flay-web 수집 잡 상태 — status 가 running 이면 진행 중 */
+/** 수집 잡 상태 — status 가 running 이면 진행 중 */
 export type CollectState = {
   status: "idle" | "running" | "done" | "error";
   page: number;
@@ -54,12 +54,12 @@ export type CrawlPostPage = {
 const COLLECT_MAX_PAGES = 50;
 
 /**
- * flay-web 수집 잡의 상태를 조회한다(flay-web 서버를 직접 호출).
- * @returns 수집 상태. flay-web 서버가 응답하지 않으면 null
+ * 수집 잡의 상태를 조회한다.
+ * @returns 수집 상태. Flay 서버가 응답하지 않으면 null
  */
 export async function collectStatus(): Promise<CollectState | null> {
   try {
-    const r = await fetch(`${FLAY_WEB}/api/v1/crawling/collect/status`);
+    const r = await fetch(`${FLAY_WRITE_API}/api/v1/crawling/collect/status`);
     return r.ok ? ((await r.json()) as CollectState) : null;
   } catch {
     return null;
@@ -67,11 +67,11 @@ export async function collectStatus(): Promise<CollectState | null> {
 }
 
 /**
- * flay-web 에 새 포스트 수집을 시작시킨다. 이미 수집 중이면 진행 중인 상태를 그대로 돌려준다.
+ * Flay 서버에 새 포스트 수집을 시작시킨다. 이미 수집 중이면 진행 중인 상태를 그대로 돌려준다.
  * @returns 시작 직후(또는 진행 중인) 수집 상태
  */
 export async function startCollect(): Promise<CollectState> {
-  const r = await fetch(`${FLAY_WEB}/api/v1/crawling/collect`, {
+  const r = await fetch(`${FLAY_WRITE_API}/api/v1/crawling/collect`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ maxPages: COLLECT_MAX_PAGES }),

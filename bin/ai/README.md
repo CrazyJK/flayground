@@ -7,7 +7,7 @@ flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/c
 | 파일       | 대상                       | 포트   | 진입점                                         |
 |------------|----------------------------|--------|------------------------------------------------|
 | api.ps1    | FastAPI / uvicorn (no-reload) | 8000 | `apps.api.main:app` (Python, .venv)            |
-| web.ps1    | Next.js 운영 서버          | 3000   | `apps/web`: `yarn install` → `yarn build` → `node server.js` |
+| flay.ps1   | 일상용 서버 (Flay API + 모든 화면) | 8443 | `apps/web`: `yarn install` → `yarn build`(→ `out/`) → `apps.flay.main` |
 | qdrant.ps1 | Qdrant 벡터 DB (Docker)    | 6333   | `docker compose up -d qdrant` (flayai-qdrant)  |
 | ollama.ps1 | 로컬 LLM 서버              | 11434  | `ollama serve`                                 |
 | reindex.ps1| 인덱싱 파이프라인 (CLI 묶음)| -      | `packages.indexer.cli` 의 load/scan/.../ocr-posters |
@@ -18,7 +18,7 @@ flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/c
 
 ```powershell
 bin\ai\api.ps1      <start|stop|restart|status>
-bin\ai\web.ps1      <start|stop|restart|status> [-SkipBuild]
+bin\ai\flay.ps1     <start|stop|restart|status> [-SkipBuild]
 bin\ai\qdrant.ps1   <start|stop|restart|status>
 bin\ai\ollama.ps1   <start|stop|restart|status>
 bin\ai\reindex.ps1  <quick|sync|full|clean> [apply]
@@ -29,7 +29,7 @@ cmd.exe 에서는 `powershell -NoProfile -File bin\ai\api.ps1 start`.
 예시:
 ```powershell
 bin\ai\api.ps1 restart          # API 만 재시작
-bin\ai\web.ps1 restart          # 프론트 재빌드 + 재기동 (-SkipBuild 로 빌드 생략)
+bin\ai\flay.ps1 restart         # 프론트 재빌드 + Flay 서버 재기동 (-SkipBuild 로 빌드 생략)
 bin\ai\api.ps1 status           # 포트 + 헬스 코드
 bin\ai\reindex.ps1 quick        # K:\Crazy\* 변경 후 메타만 빠르게 반영
 bin\ai\reindex.ps1 sync         # 일상 동기화 (텍스트 AI 포함)
@@ -71,16 +71,16 @@ bin\ai\reindex.ps1 clean apply  # 고아 실제 삭제
 
 ## 동작 규칙
 
-- **start**: 포트가 이미 LISTEN 이면 skip. `web` 은 먼저 `yarn install` → `yarn build`(출력 `flay-ai\logs\build.log`, 실패 시 중단; `-SkipBuild` 면 기존 `.next` 사용). 그다음 새 창 없이 **현재 터미널의 백그라운드**로 띄우고 stdout 을 `flay-ai\logs\{ollama,api,web}.log` 에 쓴다. 포트가 열릴 때까지 `[....] waiting Ns` 로 대기하다 `[ OK ] built Ns, up in N.Ns pid P health 200` 을 찍는다.
+- **start**: 포트가 이미 LISTEN 이면 skip. `flay` 는 먼저 `yarn install` → `yarn build`(출력 `flay-ai\logs\build.log`, 실패 시 중단; `-SkipBuild` 면 기존 `apps/web/out` 사용). 그다음 새 창 없이 **현재 터미널의 백그라운드**로 띄우고 stdout 을 `flay-ai\logs\{ollama,api,flay}.log` 에 쓴다. 포트가 열릴 때까지 `[....] waiting Ns` 로 대기하다 `[ OK ] built Ns, up in N.Ns pid P health 200` 을 찍는다.
 - **stop**: 포트 LISTEN PID → `taskkill /F /T`. `qdrant` 만 `docker compose stop` (데이터 보존).
 - **restart**: stop → 3초 대기 → start(빌드 포함).
 - **status**: 컴포넌트별 `[ UP ] pid health` / `[DOWN]`, qdrant 는 docker 상태 병기.
-- 전체 일괄(qdrant → ollama → api → web 순, 종료 역순)은 `bin\flay.ps1` 이 web·mcp 와 함께 처리한다.
+- 전체 일괄(qdrant → ollama → api → flay 순, 종료 역순)은 `bin\flay.ps1` 이 web·mcp 와 함께 처리한다.
 
 ## 주의
 
 - **Docker Desktop** 실행 중이어야 qdrant 동작.
-- **Node/yarn** PATH 필요 (web).
+- **Node/yarn** PATH 필요 (flay 의 화면 빌드).
 - **Ollama** 트레이 앱이 자동 재기동하는 경우 트레이 아이콘에서 Quit 필요.
 - 백그라운드 프로세스는 이 스크립트를 실행한 터미널을 닫으면 함께 종료된다.
 - 각 프로세스 로그는 자체 기록 (`flay-ai/logs/`).

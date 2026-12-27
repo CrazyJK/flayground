@@ -20,7 +20,7 @@ flayground/
 | --- | --- | --- |
 | flay-web | `https://flay.kamoru.jk` (:443, backend 가 API + 정적 프론트 서빙) | `flay-web/frontend/CLAUDE.md`, `flay-web/backend/CLAUDE.md` |
 | flay-mcp | HTTP :3002 / MCP stdio | `flay-mcp/CLAUDE.md` |
-| flay-ai | API `https://ai.kamoru.jk:8000`, Flay API(일상용) `https://flay.kamoru.jk:8443`(읽기 전용), Web `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
+| flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk:8443`(읽기 전용), 화면 개발 서버 `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
 | bin | — | `bin/CLAUDE.md` |
 
 세 컴포넌트는 같은 원본 데이터(`K:\Crazy\*`)와 같은 인증서를 쓰지만 **코드·의존성·실행은 독립**이다. 한 컴포넌트를 고칠 때 다른 컴포넌트를 건드리지 않는다.
@@ -43,7 +43,7 @@ flayground/
 
 ## 실행·운영
 
-- 실행 스크립트(PowerShell: `flay.ps1`, `common.ps1`, `web/`, `ai/`, `backup/`)와 운영 절차는 전부 `bin/` — 상세는 `bin/CLAUDE.md`. 각 Node 프로젝트는 `yarn dev` / `yarn build` / `yarn start`(상세는 폴더 CLAUDE.md).
+- 실행 스크립트(PowerShell: `flay.ps1`, `common.ps1`, `web/`, `ai/`, `backup/`)와 운영 절차는 전부 `bin/` — 상세는 `bin/CLAUDE.md`. 각 Node 프로젝트는 `yarn dev` / `yarn build`(상세는 폴더 CLAUDE.md).
 - 사용자가 **"개발 모드 기동", "서버 기동/띄워줘/재시작", "기동 중지", "서버 내려/꺼줘"** 라고 하면 `bin/CLAUDE.md` 의 "인앱 개발 모드 기동·중지" 절차를 읽고 **확인 질문·중간 설명 없이 그대로 수행한 뒤 결과 표만 응답**한다.
 
 ## 문서 규칙

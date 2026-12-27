@@ -5,7 +5,7 @@ description: 'flay-ai 서비스 재시작 판단. Use when: flay-ai 코드(apps/
 
 # flay-ai 서비스 재시작
 
-FastAPI 는 `--reload` 를 쓰지 않으므로(torch 무거운 import·WatchFiles·워커 고아 소켓 문제) 수동 재시작이 필요하다.
+AI API(`apps/api`)는 `--reload` 를 쓰지 않으므로(torch 무거운 import·WatchFiles·워커 고아 소켓 문제) 수동 재시작이 필요하다.
 
 ## 무엇을 재시작할지
 
@@ -13,9 +13,10 @@ FastAPI 는 `--reload` 를 쓰지 않으므로(torch 무거운 import·WatchFile
 
 | 변경 영역 | 재시작 |
 | --- | --- |
-| `flay-ai/apps/api/**`, `flay-ai/packages/**`, `flay-ai/config.yaml` | API — 스크립트: `bin\ai\api.ps1 restart` / 인앱: 8000 포트 PID `taskkill /F` 후 uvicorn 재기동 |
-| `flay-ai/apps/web/**` (개발 모드) | dev 서버는 핫리로드 — 보통 불필요. `next.config`/의존성 변경 시 `bin\ai\web.ps1 restart` |
-| `flay-ai/apps/web/**` (운영 빌드) | `bin\ai\web.ps1 restart` (next build 포함) |
+| `flay-ai/apps/flay/**`, `flay-ai/packages/flay/**` | Flay 서버 — `--reload` 로 띄웠으면 자동, 운영은 `bin\ai\flay.ps1 restart -SkipBuild` |
+| `flay-ai/apps/api/**`, 그 밖의 `flay-ai/packages/**`, `flay-ai/config.yaml` | API — 스크립트: `bin\ai\api.ps1 restart` / 인앱: 8000 포트 PID `taskkill /F` 후 uvicorn 재기동 |
+| `flay-ai/apps/web/**` (개발 모드) | dev 서버는 핫리로드 — 보통 불필요. `next.config`/의존성 변경 시 `yarn dev` 재기동 |
+| `flay-ai/apps/web/**` (운영 빌드) | `bin\ai\flay.ps1 restart` (next build 포함) |
 | `flay-ai/docker-compose.yml` (Qdrant) | `bin\ai\qdrant.ps1 restart` |
 | 전체 | `bin\flay.ps1 restart` (web·mcp 포함, `-SkipBuild` 로 빌드 생략) |
 

@@ -67,9 +67,9 @@ Add-Type -AssemblyName System.Drawing
 
 $script:Port    = 7777
 $script:Url     = "http://localhost:$Port/"
-$script:Keys    = @('mcp', 'web', 'qdrant', 'ollama', 'api', 'aiweb')
+$script:Keys    = @('mcp', 'web', 'qdrant', 'ollama', 'api', 'flay')
 $script:Scripts = @{ mcp = 'web\mcp.ps1'; web = 'web\web.ps1'; qdrant = 'ai\qdrant.ps1'
-                     ollama = 'ai\ollama.ps1'; api = 'ai\api.ps1'; aiweb = 'ai\web.ps1'; all = 'flay.ps1' }
+                     ollama = 'ai\ollama.ps1'; api = 'ai\api.ps1'; flay = 'ai\flay.ps1'; all = 'flay.ps1' }
 $env:FLAY_DETACH = '1'             # inherited by the control scripts started from the http runspace
 
 # shared state between the runspaces
@@ -187,13 +187,13 @@ $collector = New-Worker {
                     else {
                         # mode from the ancestor command lines (up to 6 hops):
                         #   prod = started by bin\*.ps1  -> an ancestor cmd.exe redirects to the component log ('> "...\<log>"')
-                        #   dev  = tsx watch / next dev / webpack in the chain; api has the same uvicorn line in both modes,
+                        #   dev  = tsx watch / webpack / flay server with --reload in the chain; api has the same uvicorn line in both modes,
                         #          so a non-script api counts as dev; anything else (ollama tray, manual) = ext
                         $dev = $false; $prod = $false; $p = $owner; $hops = 0
                         $logLeaf = ''; if ($c.Log) { $logLeaf = Split-Path -Leaf $c.Log }
                         while ($p -and $hops -lt 6 -and $cmdOf.ContainsKey($p)) {
                             $cl = $cmdOf[$p]
-                            if ($cl -match 'tsx watch|next dev|webpack') { $dev = $true }
+                            if ($cl -match 'tsx watch|webpack|apps\.flay\.main --reload') { $dev = $true }
                             if ($logLeaf -and $cl -like "*> *$logLeaf*") { $prod = $true }
                             $p = $parentOf[$p]; $hops++
                         }

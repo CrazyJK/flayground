@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FLAY_WEB } from "../../_components/api";
+import { FLAY_WRITE_API } from "../../_components/api";
 import { translateTitle } from "../../(flay)/(menu)/crawl/api";
+import { popupFlay } from "../../(flay)/_lib/popup";
 
-const FLAY_API = `${FLAY_WEB}/api/v1`;
+const FLAY_API = `${FLAY_WRITE_API}/api/v1`;
 const URL_DONDETH = "http://www.dondetch.com/dvd/database2.cgi?index=";
 const URL_MINNANO =
   "https://www.minnano-av.com/search_result.php?search_scope=actress&search=+Go+&search_word=";
@@ -24,7 +25,7 @@ const BODY_PATTERN =
   /^(7[0-9]|8[0-9]|9[0-9]|1\d{2})[A-J]? - (5[0-9]|6[0-9]) - (7[0-9]|8[0-9]|9[0-9]|1\d{2})$/;
 const HEIGHT_PATTERN = /^(1[4-7][0-9])$/;
 
-/** flay-web 영상(보유·보관 공통) — 이 화면이 쓰는 필드만 */
+/** 영상(보유·보관 공통) — 이 화면이 쓰는 필드만 */
 type Flay = {
   studio: string;
   opus: string;
@@ -34,7 +35,7 @@ type Flay = {
   archive: boolean;
 };
 
-/** flay-web 배우 정보 — 이 화면이 쓰는 필드만 */
+/** 배우 정보 — 이 화면이 쓰는 필드만 */
 type Actress = {
   favorite: boolean;
   name: string;
@@ -108,7 +109,7 @@ const GROUP = "flex flex-col gap-2 rounded-[18px] border border-border bg-card p
 const INVALID = "border-destructive bg-destructive/10";
 
 /**
- * flay-web API 호출.
+ * Flay API 호출.
  * @param path `/api/v1` 아래 경로
  * @param method HTTP 메서드(기본 GET)
  * @param body JSON 으로 보낼 본문(선택)
@@ -121,7 +122,7 @@ async function flayApi<T>(path: string, method = "GET", body?: unknown): Promise
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (r.status === 404 || r.status === 204) return null;
-  if (!r.ok) throw new Error(`flay-web [${method}] ${path} - HTTP ${r.status}`);
+  if (!r.ok) throw new Error(`Flay [${method}] ${path} - HTTP ${r.status}`);
   return (await r.json()) as T;
 }
 
@@ -174,7 +175,7 @@ function parseActressRowData(text: string): { birth?: string; body?: string; hei
 }
 
 /**
- * /crawl/register — 영상 등록 창(flay-web 의 영상 등록 폼과 같은 기능).
+ * /crawl/register — 영상 등록 창.
  *
  * 크롤링 화면의 포스트에서 품번·제목·제목 번역·배우(일본어, 공백 구분)·출시일(yyyyMMdd)을 주소의 `#` 뒤로 받아 입력란을 채우고 바로 검색한다.
  * 창이 떠 있는 동안 다른 포스트에서 다시 열면 주소의 `#` 뒤만 바뀌므로 창은 그대로 두고 입력란만 새로 채운다.
@@ -657,16 +658,9 @@ export default function CrawlRegisterPage() {
             <span>{found.studio}</span>
             <button
               type="button"
-              title="누르면 flay-web 에서 열기"
+              title="누르면 열기"
               className="cursor-pointer font-mono hover:underline"
-              onClick={() =>
-                popup(
-                  `${FLAY_WEB}/dist/popup.flay.html?opus=${encodeURIComponent(found.opus)}`,
-                  `flay.${found.opus}`,
-                  900,
-                  1400
-                )
-              }
+              onClick={() => popupFlay(found.opus)}
             >
               {found.opus}
             </button>

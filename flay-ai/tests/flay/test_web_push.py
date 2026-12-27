@@ -84,9 +84,7 @@ def test_broadcast(config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
     assert sent == []
     _keys(config)
     web_push.broadcast("t", "b", {"type": "Notice"})
-    assert json.loads(sent[0]["data"]) == {
-        "title": "t", "body": "b", "icon": "/dist/favicon/flay.png", "data": {"type": "Notice"},
-    }  # fmt: skip
+    assert json.loads(sent[0]["data"]) == {"title": "t", "body": "b", "data": {"type": "Notice"}}
     assert sent[0]["vapid_private_key"] == "PRI"
     assert web_push.find_subscription("u2") is None
     assert web_push.find_subscription("u1")

@@ -4,17 +4,17 @@
   // 운영 기동은 bin\flay.ps1(전체) / bin\{web,ai}\*.ps1(개별) — 여기는 개발 모드 전용.
   "compounds": [
     {
-      // web(frontend watch + backend tsx) + mcp + ai(FastAPI + Next.js) 를 개발 모드로 동시 기동.
+      // web(frontend watch + backend tsx) + mcp + ai(FastAPI + Flay server + Next.js) 를 개발 모드로 동시 기동.
       // Qdrant 는 preLaunchTask 로 먼저 띄우고, Ollama 는 Windows 상시 서비스 전제. 정지 버튼 한 번으로 전부 종료.
       "name": "[All] 전체 개발 모드",
-      "configurations": ["[Web] frontend dev", "[Web] backend dev", "[MCP] flay-mcp dev", "[AI] FastAPI", "[AI] Next.js"],
+      "configurations": ["[Web] frontend dev", "[Web] backend dev", "[MCP] flay-mcp dev", "[AI] FastAPI", "[AI] Flay server", "[AI] Next.js"],
       "preLaunchTask": "ai qdrant: start",
       "stopAll": true,
       "presentation": { "order": 1 }
     },
     {
-      "name": "[AI] 개발 모드 (FastAPI + Next.js)",
-      "configurations": ["[AI] FastAPI", "[AI] Next.js"],
+      "name": "[AI] 개발 모드 (FastAPI + Flay server + Next.js)",
+      "configurations": ["[AI] FastAPI", "[AI] Flay server", "[AI] Next.js"],
       "preLaunchTask": "ai qdrant: start",
       "stopAll": true,
       "presentation": { "order": 2 }
@@ -81,6 +81,19 @@
       "presentation": { "order": 30 }
     },
     {
+      "name": "[AI] Flay server",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "apps.flay.main",
+      "args": ["--reload"],
+      "python": "${workspaceFolder}\\flay-ai\\.venv\\Scripts\\python.exe",
+      "cwd": "${workspaceFolder}/flay-ai",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "subProcess": true,
+      "presentation": { "order": 31 }
+    },
+    {
       "name": "[AI] Next.js",
       "type": "node",
       "request": "launch",
@@ -88,7 +101,7 @@
       "runtimeArgs": ["dev"],
       "cwd": "${workspaceFolder}/flay-ai/apps/web",
       "console": "integratedTerminal",
-      "presentation": { "order": 31 }
+      "presentation": { "order": 32 }
     }
   ]
 }

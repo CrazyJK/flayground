@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 백엔드 | FastAPI + uvicorn (`apps/api/`) | 8000 (`https://ai.kamoru.jk:8000`) |
 | Flay 백엔드(일상용) | FastAPI (`apps/flay/`, 상세 지침 `packages/flay/CLAUDE.md`), GPU 미사용 | 8443 (`https://flay.kamoru.jk:8443`) |
-| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 3000 (`https://ai.kamoru.jk:3000` — `/` 는 Flay 화면, `/ai` 는 AI 화면) |
+| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 개발 3000 (`https://ai.kamoru.jk:3000`), 운영은 빌드한 파일을 8443 이 서빙 — `/` 는 Flay 화면, `/ai` 는 AI 화면 |
 | 벡터 DB | Qdrant (Docker, `docker-compose.yml`) | 6333 |
 | LLM | Ollama (`config.yaml.models.*`) | 11434 |
 | 관계 DB | SQLite `data/sqlite/flay.db` + FTS5(trigram) | — |
@@ -57,7 +57,7 @@ cd apps\web ; yarn build ; yarn lint                               # 프론트 �
 ```powershell
 ..\bin\flay.ps1 <start|stop|restart|status> [-SkipBuild]   # 전체 운영 기동(web·mcp 포함, 현재 터미널 백그라운드, 앱과 독립 유지)
 ..\bin\ai\api.ps1 restart                   # API 재시작(운영, uvicorn no-reload)
-..\bin\ai\web.ps1 restart [-SkipBuild]      # 프론트 next build → node server.js
+..\bin\ai\flay.ps1 restart [-SkipBuild]     # 프론트 next build → Flay 서버(화면 포함) 재기동
 ..\bin\ai\qdrant.ps1 | ollama.ps1 <start|stop|restart|status>
 ..\bin\ai\reindex.ps1 <quick|sync|full|clean>
 ```
@@ -68,6 +68,7 @@ cd apps\web ; yarn build ; yarn lint                               # 프론트 �
 
 ```
 .venv\Scripts\python.exe -m uvicorn apps.api.main:app --host ai.kamoru.jk --port 8000 --ssl-keyfile ../.cert/kamoru.jk.key --ssl-certfile ../.cert/kamoru.jk.pem
+.venv\Scripts\python.exe -m apps.flay.main --reload   # https://flay.kamoru.jk:8443
 cd apps/web && yarn dev   # https://ai.kamoru.jk:3000 (hot-reload)
 ```
 

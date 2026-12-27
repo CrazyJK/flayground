@@ -278,7 +278,7 @@ SSE 이벤트: `start {runId, sessionId}` → `tool {phase: "started" | "complet
 
 ## 인증 / 보안 메모
 
-- CORS: `config.yaml` 의 `server.cors_origins` 화이트리스트만 (`ai.kamoru.jk:3000`·`localhost:3000` 의 http/https, `https://flay.kamoru.jk`).
+- CORS: `config.yaml` 의 `server.cors_origins` 화이트리스트만 (`ai.kamoru.jk:3000`·`localhost:3000` 의 http/https, `https://flay.kamoru.jk`·`:8443`).
 - 인증 없음. **로컬 전용 운영 전제.** 외부로 절대 노출 금지.
 - `/api/admin/*` 는 추가로 client IP 검증.
 - LLM 도구는 read-only. write 는 별도 라우트 (`/api/face/clusters/.../label` 처럼 명시적).

@@ -125,7 +125,7 @@ def broadcast(title: str, body: str, data: dict[str, Any] | None = None) -> None
         from pywebpush import webpush
     except ImportError as e:
         raise HttpError(503, "pywebpush 가 필요합니다 (flay-ai/.venv 에 pywebpush 설치)") from e
-    payload: dict[str, Any] = {"title": title, "body": body, "icon": "/dist/favicon/flay.png"}
+    payload: dict[str, Any] = {"title": title, "body": body}
     if data:
         payload["data"] = data
     message = json.dumps(payload, ensure_ascii=False)

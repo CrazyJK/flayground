@@ -1,7 +1,8 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { API_BASE, failure, openFlayPopup, readSse } from "../_components/api";
+import { API_BASE, failure, readSse } from "../_components/api";
+import { popupFlay } from "../(flay)/_lib/popup";
 import AppHeader from "../_components/AppHeader";
 
 const LIMIT_OPTIONS = [5, 10, 20, 30, 50];
@@ -172,7 +173,7 @@ function KindBadge({ kind }: { kind?: string | null }) {
 }
 
 /**
- * 검색 결과 카드 — 누르거나 Enter/Space 로 flay-web 팝업을 연다.
+ * 검색 결과 카드 — 누르거나 Enter/Space 로 영상 창을 연다.
  * hit·query 가 그대로면 다시 그리지 않아, 입력·스트리밍 중에 채택 이유를 다시 계산하지 않는다.
  * @param hit 검색 결과 1건
  * @param query 채택 이유(키워드 매칭)에 쓰는 질의어
@@ -188,11 +189,11 @@ const VideoCard = memo(function VideoCard({ hit, query = "" }: { hit: VideoHit; 
       className="group relative aspect-[400/269] rounded-[18px] overflow-hidden border border-border cursor-pointer shadow-[3px_5px_30px_rgba(0,0,0,0.22)]"
       role="button"
       tabIndex={0}
-      onClick={() => openFlayPopup(hit.opus)}
+      onClick={() => popupFlay(hit.opus)}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault(); // Space 의 화면 스크롤 방지
-        openFlayPopup(hit.opus);
+        popupFlay(hit.opus);
       }}
       title={`팝업으로 열기: ${hit.opus}`}
     >

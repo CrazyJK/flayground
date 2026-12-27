@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { API_BASE, failure, openFlayPopup } from "../../_components/api";
+import { API_BASE, failure } from "../../_components/api";
+import { popupFlay } from "../../(flay)/_lib/popup";
 import AppHeader from "../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../_components/useImageDropPaste";
 
@@ -140,8 +141,8 @@ export default function FaceSearchPage() {
                     <div className="p-1.5 text-xs">
                       <button
                         type="button"
-                        onClick={() => openFlayPopup(n.opus)}
-                        title="flay-web 상세 화면 열기"
+                        onClick={() => popupFlay(n.opus)}
+                        title="상세 화면 열기"
                         className="font-mono cursor-pointer hover:text-primary hover:underline"
                       >
                         {n.opus}

@@ -113,7 +113,8 @@ server:
     - "http://ai.kamoru.jk:3000"
     - "http://localhost:3000"
     - "https://localhost:3000"
-    - "https://flay.kamoru.jk"      # flay-web (page.flay-ai 검색)
+    - "https://flay.kamoru.jk"
+    - "https://flay.kamoru.jk:8443"
   # 업로드 제한
   upload_max_bytes: 10485760   # 10MB
   upload_allowed_extensions:

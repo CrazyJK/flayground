@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, FLAY_WEB } from "../../../_components/api";
+import { api } from "../../../_components/api";
 import StatusDot from "../../../_components/StatusDot";
+import { popupActress, popupFlay } from "../../_lib/popup";
 import {
   collectStatus,
   startCollect,
@@ -31,7 +32,7 @@ const COVER_RETRY_MS = 1000;
 /** 한 번의 휠 제스처(관성 스크롤 포함)를 한 번의 이동으로 묶는 대기 시간(ms) */
 const WHEEL_IDLE_MS = 150;
 
-/** 본 기록 상태별 카드 안쪽 띠 — 본 것은 초록, 본 뒤에 다시 게시된 것은 빨강(flay-web 크롤링 화면과 같은 표시) */
+/** 본 기록 상태별 카드 안쪽 띠 — 본 것은 초록, 본 뒤에 다시 게시된 것은 빨강 */
 const RECORD_GLOW = {
   viewed: "shadow-[inset_0_2px_16px_4px_var(--success)]",
   updated: "shadow-[inset_0_2px_16px_4px_var(--destructive)]",
@@ -52,21 +53,6 @@ function formatDate(ms: number, withTime: boolean): string {
 
 /** 일본어 글자(가나·한자)가 들어 있는지 — 번역 대상 제목 판별 */
 const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/;
-
-/**
- * flay-web 의 페이지를 새 창으로 연다.
- * @param page `dist/` 아래 페이지와 쿼리(예: `popup.flay.html?opus=...`)
- * @param name 창 이름(같은 이름이면 창 재사용)
- * @param width 창 너비
- * @param height 창 높이
- */
-function openFlayPopup(page: string, name: string, width: number, height: number) {
-  window.open(
-    `${FLAY_WEB}/dist/${page}`,
-    name,
-    `width=${width},height=${height},resizable=yes,scrollbars=yes`,
-  );
-}
 
 /**
  * 영상 등록 창을 열고 포스트의 품번·제목·제목 번역·배우(일본어 이름만, 공백 구분)·출시일(yyyyMMdd)을 넘긴다.
@@ -141,7 +127,7 @@ function CopyText({ text, className }: { text: string; className?: string }) {
  * 포스트 한 건을 크게 보여 준다(가운데 정렬) — 커버(세로 화면에서는 가로폭 가득, 받는 동안 스켈레톤, 받지 못하면 한 번 다시 요청), 품번·제목(누르면 복사),
  * 제목의 한국어 번역(로컬 번역 LLM, 받는 동안 스켈레톤), 배우(영문명은 배우 팝업,
  * 일본어명은 복사), 태그, 다운로드 링크(새 창), 출시·게시일. 영상 등록 버튼은 카드 왼쪽 아래, 원본 페이지 링크는 오른쪽 아래에 고정.
- * 상태 표시(flay-web 크롤링 화면과 같다): 컬렉션에 있으면 주황 테두리 + 영상 정보 줄(누르면 영상 팝업),
+ * 상태 표시: 컬렉션에 있으면 주황 테두리 + 영상 정보 줄(누르면 영상 팝업),
  * 이전부터 본 것은 안쪽 초록 띠 + 본 시각, 본 뒤에 다시 게시된 것은 안쪽 빨강 띠.
  * @param post 포스트 데이터
  * @param seenBefore 이번에 띄우기 전부터 본 포스트인지(과거 쪽 '본 것')
@@ -222,16 +208,9 @@ function PostView({
       {post.video && (
         <button
           type="button"
-          title="컬렉션에 있는 품번 — 누르면 flay-web 에서 열기"
+          title="컬렉션에 있는 품번 — 누르면 열기"
           className="flex justify-center gap-4 text-warning cursor-pointer active:scale-95 transition-transform"
-          onClick={() =>
-            openFlayPopup(
-              `popup.flay.html?opus=${encodeURIComponent(post.opus)}`,
-              `flay.${post.opus}`,
-              900,
-              1400,
-            )
-          }
+          onClick={() => popupFlay(post.opus)}
         >
           <span>
             {post.video.rank}
@@ -272,14 +251,7 @@ function PostView({
                   type="button"
                   title="누르면 배우 페이지 열기"
                   className="font-semibold text-primary cursor-pointer hover:underline"
-                  onClick={() =>
-                    openFlayPopup(
-                      `popup.actress.html?name=${encodeURIComponent(a.eng)}&s=&e=`,
-                      `actress.${a.eng}`,
-                      1080,
-                      1200,
-                    )
-                  }
+                  onClick={() => popupActress(a.eng)}
                 >
                   {a.eng}
                 </button>
@@ -351,7 +323,7 @@ function PostView({
 }
 
 /**
- * /crawl — 새 포스트 수집을 시작시키고(flay-web 수집 잡), 안 본 포스트를 가장 오래된 것부터 한 건씩 본다.
+ * /crawl — 새 포스트 수집을 시작시키고, 안 본 포스트를 가장 오래된 것부터 한 건씩 본다.
  * 화면에 띄운 포스트는 본 것으로 기록한다.
  *
  * 이동 방향: (최근 · 1페이지 첫 포스트) … (가장 오래된 안 본 포스트 = 시작 위치) … (과거 · 본 것 몇 건).
@@ -359,7 +331,7 @@ function PostView({
  * 다시 간다 — 거기서 최근 쪽으로만 가면 안 본 것을 모두 본다. 보는 포스트의 번호(가장 최근 = 1)를 전체 건수와 함께 보인다.
  */
 export default function CrawlPage() {
-  // flay-web 수집 잡 상태 — undefined 는 확인 중, null 은 flay-web 서버가 꺼져 있음
+  // 수집 잡 상태 — undefined 는 확인 중, null 은 Flay 서버가 꺼져 있음
   const [collect, setCollect] = useState<CollectState | null | undefined>(undefined);
   const [collectError, setCollectError] = useState("");
   // 불러온 안 본 포스트(오래된 순). 본 뒤에도 남겨 두어 되돌아갈 수 있다
@@ -384,7 +356,7 @@ export default function CrawlPage() {
 
   const current: CrawlPost | undefined = pos >= 0 ? queue[pos] : older[-pos - 1];
 
-  /** flay-web 수집 잡 상태를 조회해 반영한다(서버가 꺼져 있으면 null). */
+  /** 수집 잡 상태를 조회해 반영한다(서버가 꺼져 있으면 null). */
   const loadCollect = useCallback(async () => setCollect(await collectStatus()), []);
 
   /**
@@ -567,18 +539,18 @@ export default function CrawlPage() {
   return (
     <main className="px-4 py-3">
       <div className="mx-auto w-full max-w-[1100px] portrait:max-w-none flex flex-col gap-3">
-        {/* 수집 — flay-web 수집 잡을 직접 시작하고, 끝날 때까지 상태를 따라간다 */}
+        {/* 수집 — 수집 잡을 시작하고, 끝날 때까지 상태를 따라간다 */}
         <div className="flex items-center gap-4 flex-wrap">
           <button
             type="button"
             disabled={!collect || collect.status === "running"}
             onClick={() => void collectNew()}
-            title={collect === null ? "flay-web 서버가 꺼져 있어 수집할 수 없습니다" : undefined}
+            title={collect === null ? "Flay 서버가 꺼져 있어 수집할 수 없습니다" : undefined}
             className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-default"
           >
             새 포스트 가져오기
           </button>
-          <StatusDot label="flay-web" up={collect === undefined ? null : collect !== null} />
+          <StatusDot label="Flay 서버" up={collect === undefined ? null : collect !== null} />
           {collect && collect.status !== "idle" && (
             <span
               className={`text-xs font-mono ${collect.status === "error" ? "text-destructive" : "text-muted-foreground"}`}

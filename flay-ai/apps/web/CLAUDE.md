@@ -62,7 +62,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 
 ## API 연동
 
-- 백엔드 주소는 `src/app/_components/api.ts` 의 `API_BASE` 를 import 해 쓴다(flay-web 주소는 `FLAY_WEB`, Flay 서버는 `FLAY_API`). 주소 상수를 파일마다 다시 정의하거나 절대 URL 을 새로 하드코딩하지 말 것.
+- 백엔드 주소는 `src/app/_components/api.ts` 의 `API_BASE` 를 import 해 쓴다(Flay 서버는 `FLAY_API`, 영상 등록·포스트 수집은 `FLAY_WRITE_API`). 주소 상수를 파일마다 다시 정의하거나 절대 URL 을 새로 하드코딩하지 말 것.
 - JSON 호출은 같은 파일의 `api<T>()`, 실패 응답을 오류로 바꾸는 것은 `failure`, SSE 읽기는 `readSse` 를 쓴다.
 - 검색은 `POST /api/search` SSE: `data:` 줄마다 JSON 1건, 이벤트 타입 `tool_call`/`tool_result`/`token`/`done`/`error`. 이 계약은 `packages/rag/router.py` 와 공유 — 한쪽만 바꾸지 말 것.
 - 검색 결과 카드는 `hit` 구조(opus, title(ko 우선), studio, release_date, kind, actresses[], poster_path, playable, score?). 포스터 이미지는 `GET /static/posters/{opus}`.
@@ -71,7 +71,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 ## 실행 / HTTPS
 
 - 개발: `yarn dev` → `next dev -H ai.kamoru.jk --experimental-https` (인증서 `../../../.cert/`).
-- 운영: `yarn build` → `node server.js` (커스텀 HTTPS 서버, `bin\ai\web.ps1` / `bin\flay.ps1` 이 호출). `build` 는 먼저 `.next/dev`(개발 서버 캐시)를 지운다 — `tsconfig` 가 `.next/dev/types/**` 까지 타입 검사에 포함하므로, 개발 서버가 남긴 손상된 `routes.d.ts` 가 운영 빌드를 막지 않게 한다.
+- 운영: `yarn build` 가 정적 파일(`out/`)을 만들고 Flay 서버(`apps/flay/web.py`)가 Flay API 와 같은 주소로 내준다(`bin\ai\flay.ps1` / `bin\flay.ps1` 이 호출). 이때 `FLAY_API`·`FLAY_WRITE_API` 는 빈 문자열이다(`next.config.ts`). 서버에서 실행되는 기능(route handler, 동적 렌더링)은 쓸 수 없다. `build` 는 먼저 `.next/dev`(개발 서버 캐시)를 지운다 — `tsconfig` 가 `.next/dev/types/**` 까지 타입 검사에 포함하므로, 개발 서버가 남긴 손상된 `routes.d.ts` 가 운영 빌드를 막지 않게 한다.
 - `predev`/`prebuild` 가 `scripts/ensure-favicon.js` 로 개인 `favicon.ico`(gitignore) 없으면 기본값 복사.
 
 <!-- BEGIN:nextjs-agent-rules -->

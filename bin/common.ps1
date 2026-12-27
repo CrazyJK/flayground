@@ -13,7 +13,7 @@
    Every start runs the process as a background job of THIS terminal
    (no new window) with stdout+stderr redirected to a log file, then
    waits until the port is LISTENING and prints a colored status line.
-   mcp, web (frontend webpack + backend tsup) and ai-web (next build) are
+   mcp, web (frontend webpack + backend tsup) and flay (next build) are
    built first unless -SkipBuild is given; build output -> <log dir>\build.log.
    -AutoBuild builds only the components whose sources changed since their last build.
 
@@ -63,15 +63,16 @@ $script:Components = [ordered]@{
                 Dir = $FlayAi
                 Log = (Join-Path $FlayAi 'logs\api.log')
                 Health = 'https://ai.kamoru.jk:8000/healthz'; Url = 'https://ai.kamoru.jk:8000/docs' }
-    aiweb  = @{ Label = 'ai-web'; Port = 3000;  Cmd = 'node server.js'; Timeout = 90
-                Dir = (Join-Path $FlayAi 'apps\web')
-                Log = (Join-Path $FlayAi 'logs\web.log')
-                # next build -> .next, served by the custom HTTPS server apps/web/server.js
+    flay   = @{ Label = 'flay';   Port = 8443;  Timeout = 90
+                Cmd = '.venv\Scripts\python.exe -m apps.flay.main'
+                Dir = $FlayAi
+                Log = (Join-Path $FlayAi 'logs\flay.log')
+                # next build -> apps/web/out, served by apps.flay.main together with the Flay API
                 Build = @(
                     @{ Dir = (Join-Path $FlayAi 'apps\web'); Cmd = 'yarn install' },
                     @{ Dir = (Join-Path $FlayAi 'apps\web'); Cmd = 'yarn build' })
-                BuildOut = '.next'
-                Health = 'https://ai.kamoru.jk:3000/'; Url = 'https://ai.kamoru.jk:3000' }
+                BuildOut = 'apps\web\out'
+                Health = 'https://flay.kamoru.jk:8443/'; Url = 'https://flay.kamoru.jk:8443' }
 }
 
 # ---- primitives ----------------------------------------------------------
@@ -171,7 +172,7 @@ function Start-Component {
     $owner = Get-ListenPid $port
     if ($owner) { Write-Line $name $port 'SKIP' Yellow "already up (pid $owner)"; return $true }
 
-    # build (web: frontend webpack + backend tsup, mcp: tsc, ai-web: next build) -> <log dir>\build.log
+    # build (web: frontend webpack + backend tsup, mcp: tsc, flay: next build) -> <log dir>\build.log
     $built = ''
     if ($c.Build) {
         $out = 'dist'; if ($c.BuildOut) { $out = $c.BuildOut }
@@ -304,7 +305,7 @@ function Show-Summary {
 function Invoke-Flay {
     <#
       Run $Action over $Keys (start order = list order, stop order = reversed).
-      -SkipBuild : start mcp/web/ai-web from the existing build output without rebuilding.
+      -SkipBuild : start mcp/web/flay from the existing build output without rebuilding.
       -AutoBuild : rebuild only the ones whose sources changed since their last build.
     #>
     param([string]$Action, [string[]]$Keys, [string]$Title, [switch]$SkipBuild, [switch]$AutoBuild)

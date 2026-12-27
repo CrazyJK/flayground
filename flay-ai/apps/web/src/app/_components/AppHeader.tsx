@@ -42,7 +42,7 @@ export type NavKey = (typeof NAV)[number]["key"] | (typeof PRIVATE_NAV)[number][
 
 /**
  * 모든 페이지 공통 상단 헤더.
- * 검색 화면과 동일하게 상단 중앙에 900px 고정폭으로 고정(shrink-0).
+ * 창 너비를 다 쓰고 상단에 고정(shrink-0)한다. 이름 중간에서는 줄을 바꾸지 않고, 창이 좁으면 항목 단위로 다음 줄에 넘긴다.
  * actions: 제목과 네비게이션 사이에 들어가는 페이지별 추가 버튼(예: 일기의 태그 버튼).
  */
 export default function AppHeader({
@@ -53,10 +53,10 @@ export default function AppHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <header className="shrink-0 mx-auto w-full max-w-[900px] px-4 py-4 border-b border-border flex items-baseline gap-2 font-sans">
+    <header className="shrink-0 w-full px-4 py-4 border-b border-border flex items-baseline gap-2 font-sans whitespace-nowrap">
       <h1 className="text-lg font-semibold">flayAI</h1>
       {actions}
-      <nav className="ml-auto flex items-center gap-2 text-xs">
+      <nav className="ml-auto flex flex-wrap items-center justify-end gap-2 text-xs">
         {NAV.map((n) => (
           <Link
             key={n.key}

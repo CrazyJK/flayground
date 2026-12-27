@@ -72,7 +72,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 
 ## 실행 / HTTPS
 
-- 개발: `yarn dev` → `next dev -H ai.kamoru.jk --experimental-https` (인증서 `../../../.cert/`).
+- 개발: `yarn dev` → `next dev -H ai.kamoru.jk --experimental-https` (:3000, 인증서 `../../../.cert/`). 화면은 `https://flay.kamoru.jk` 에서 본다 — 개발 모드(`--reload`)의 Flay 서버가 요청과 핫리로드 연결을 3000 으로 넘긴다(`apps/flay/web_dev.py`). 이 주소는 `next.config.ts` 의 `allowedDevOrigins` 에 있어야 한다.
 - 운영: `yarn build` 가 정적 파일(`out/`)을 만들고 Flay 서버(`apps/flay/web.py`)가 Flay API 와 같은 주소로 내준다(`bin\ai\flay.ps1` / `bin\flay.ps1` 이 호출). 이때 `FLAY_API` 는 빈 문자열이다(`next.config.ts`). 서버에서 실행되는 기능(route handler, 동적 렌더링)은 쓸 수 없다. `build` 는 먼저 `.next/dev`(개발 서버 캐시)를 지운다 — `tsconfig` 가 `.next/dev/types/**` 까지 타입 검사에 포함하므로, 개발 서버가 남긴 손상된 `routes.d.ts` 가 운영 빌드를 막지 않게 한다.
 - 앱으로 설치(PWA): `public/manifest.webmanifest` 하나로 모든 화면이 Flay 앱이 된다. 아이콘은 `favicon.ico` 를 같이 쓰며, `type` 을 `image/png` 로 적어 둔다 — Chrome 은 `image/x-icon` 이면 설치를 제안하지 않는다. `id` 를 바꾸면 이미 설치한 앱과 다른 앱이 된다.
 - `predev`/`prebuild` 가 `scripts/ensure-favicon.js` 로 개인 `favicon.ico`(gitignore) 없으면 기본값 복사.

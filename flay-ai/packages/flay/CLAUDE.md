@@ -22,7 +22,7 @@
 
 ## 화면 서빙
 
-`apps/web/out/`(정적 내보내기 결과)이 있으면 `apps/flay/web.py` 가 `/` 에 붙여 API 와 한 주소로 서빙한다. 없으면 API 만 뜬다. 옛 화면 주소(`/dist/page.<이름>.html`·`/dist/popup.<이름>.html`)와 `/ai` 가 붙지 않은 AI 화면 주소(`/studio/video` 등)는 지금 화면으로 넘긴다.
+`apps/web/out/`(정적 내보내기 결과)이 있으면 `apps/flay/web.py` 가 `/` 에 붙여 API 와 한 주소로 서빙한다. 없으면 API 만 뜬다. 개발 모드(`--reload`)에서는 `web_dev.py` 가 화면 요청을 Next.js 개발 서버(:3000)로 넘기고, 꺼져 있을 때만 빌드한 파일을 내준다. 옛 화면 주소(`/dist/page.<이름>.html`·`/dist/popup.<이름>.html`)와 `/ai` 가 붙지 않은 AI 화면 주소(`/studio/video` 등)는 지금 화면으로 넘긴다.
 
 ## 모듈
 

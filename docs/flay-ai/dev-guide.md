@@ -87,6 +87,8 @@ cd apps\web
 yarn dev          # https://ai.kamoru.jk:3000 (자체 TLS)
 ```
 
+화면은 `https://flay.kamoru.jk` 에서 본다. `--reload` 로 띄운 Flay 서버가 3000 의 화면과 핫리로드 연결을 대신 내준다. 3000 이 꺼져 있으면 마지막으로 `yarn build` 한 화면이 나온다.
+
 ## 자주 쓰는 명령 모음
 
 ```powershell

@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 백엔드 | FastAPI + uvicorn (`apps/api/`) | 8000 (`https://ai.kamoru.jk:8000`) |
 | Flay 백엔드(일상용) | FastAPI (`apps/flay/`, 상세 지침 `packages/flay/CLAUDE.md`), GPU 미사용 | 443 (`https://flay.kamoru.jk`) |
-| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 개발 3000 (`https://ai.kamoru.jk:3000`), 운영은 빌드한 파일을 443 이 서빙 — `/` 는 Flay 화면, `/ai` 는 AI 화면 |
+| 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`) | 443 이 서빙 — 운영은 빌드한 파일, 개발은 3000 의 `yarn dev` 화면을 대신 내준다 — `/` 는 Flay 화면, `/ai` 는 AI 화면 |
 | 벡터 DB | Qdrant (Docker, `docker-compose.yml`) | 6333 |
 | LLM | Ollama (`config.yaml.models.*`) | 11434 |
 | 관계 DB | SQLite `data/sqlite/flay.db` + FTS5(trigram) | — |
@@ -67,7 +67,7 @@ cd apps\web ; yarn build ; yarn lint                               # 프론트 �
 ### 재시작·확인 (기동·중지 절차와 명령은 `bin/CLAUDE.md` "인앱 개발 모드 기동·중지")
 
 - **API 재시작은 수동**: FastAPI 자동 reload 없음 → 새 라우터·모듈도 다시 띄워야 반영된다. **`uvicorn --reload` 금지** — torch 무거운 import 로 reload 가 멈추고 WatchFiles 가 편집을 놓치며 워커 고아 소켓으로 포트 정리가 꼬인다(검증됨). 백엔드 변경을 모아 재시작 1회로 최소화.
-- 프론트 변경의 실제 동작 확인은 브라우저 도구로 `https://ai.kamoru.jk:3000` 을 직접 띄워 확인해도 된다(자체 서명 경고 무시). 불가능할 때만 빌드/lint/HTTP 200 으로 대체하고 시각 확인이 안 됐음을 알린다.
+- 프론트 변경의 실제 동작 확인은 브라우저 도구로 `https://flay.kamoru.jk` 를 직접 띄워 확인해도 된다(자체 서명 경고 무시). 불가능할 때만 빌드/lint/HTTP 200 으로 대체하고 시각 확인이 안 됐음을 알린다.
 
 ## Python 규칙 (ruff: E,F,W,I,UP / ignore E501, line-length 100)
 

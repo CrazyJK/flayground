@@ -63,10 +63,10 @@ bin/
 사용자가 "개발 모드 기동", "서버 기동/띄워줘/재시작"이라고 하면 별도 지정이 없는 한 **flay-ai 의 세 프로세스를 개발 모드**로 띄운다. 방식은 `bin\*.ps1`(운영·빌드 산출물 기동)이 아니라 **클로드 앱 내부 백그라운드 프로세스**(Bash 도구 `run_in_background`, 로그 실시간 확인). 절차는 정해져 있으므로 **확인 질문·중간 설명 없이 아래를 그대로 수행하고 결과 표만 응답**한다. 인앱 프로세스는 클로드 앱 종료 시 함께 죽는다 → 독립 유지가 필요하면 운영 모드 `bin\flay.ps1 start`.
 
 1. 포트 확인: `Get-NetTCPConnection -State Listen` 으로 443·8000·3000·6333·11434 를 본다. 선행 Qdrant(6333)·Ollama(11434)는 떠 있는지 확인만(없으면 `bin\ai\qdrant.ps1 start` / `bin\ai\ollama.ps1 start`). 이미 LISTEN 중인 컴포넌트 포트는 건너뛴다.
-2. `flay-ai/apps/web` 에서 `yarn build` 로 443 이 내줄 화면(`out/`)을 만든 뒤, 세 프로세스를 각각 백그라운드로 기동(cwd 는 각 프로젝트 폴더). `yarn build` 는 개발 서버의 캐시를 지우므로 `yarn dev` 가 떠 있는 동안에는 돌리지 않는다:
+2. 세 프로세스를 각각 백그라운드로 기동(cwd 는 각 프로젝트 폴더). 화면은 443 에서 본다 — `--reload` 로 띄운 Flay 서버가 3000 의 화면을 대신 내주므로 `yarn build` 는 필요 없다(3000 이 꺼져 있으면 마지막으로 빌드한 화면이 나온다). `yarn build` 는 개발 서버의 캐시를 지우므로 `yarn dev` 가 떠 있는 동안에는 돌리지 않는다:
    - flay-ai: `./.venv/Scripts/python.exe -m uvicorn apps.api.main:app --host ai.kamoru.jk --port 8000 --ssl-keyfile ../.cert/kamoru.jk.key --ssl-certfile ../.cert/kamoru.jk.pem` (`--reload` 금지 — 이유는 `flay-ai/CLAUDE.md`)
    - flay-ai: `./.venv/Scripts/python.exe -m apps.flay.main --reload` (일상용 서버, :443)
-   - flay-ai/apps/web: `yarn dev` (next dev, :3000)
+   - flay-ai/apps/web: `yarn dev` (next dev, :3000 — 443 뒤에서 화면을 변환)
 3. 대기: `until curl -sk … ; do sleep 2; done` 형태의 백그라운드 명령으로 8000·3000·443 이 응답할 때까지 기다린다(포그라운드 `sleep` 금지).
 4. 헬스 점검(HTTP 코드): `https://flay.kamoru.jk/`, `https://flay.kamoru.jk/api/v1/health`, `https://ai.kamoru.jk:8000/healthz`, `https://ai.kamoru.jk:3000/`. 실패한 것만 해당 백그라운드 로그를 읽어 원인을 적는다.
 5. 응답: 컴포넌트·포트·상태 표 한 개 + 이상 징후(로그의 오류·비활성 메시지)만 한두 줄. flay-ai API 는 자동 reload 가 없어 코드 변경 시 8000 프로세스를 종료 후 재기동해야 함을 필요할 때만 덧붙인다.

@@ -13,6 +13,8 @@ export default function config(phase: string): NextConfig {
     // AI 도구용 안내 파일(AGENTS.md)을 만들지 않는다 — 지침은 CLAUDE.md 에 둔다
     agentRules: false,
     experimental: { agentUpgrade: false },
+    // 개발 모드의 Flay 서버(apps/flay/web_dev.py)가 이 주소로 받은 요청을 넘겨 온다
+    allowedDevOrigins: ["flay.kamoru.jk"],
     // 다른 주소로 저장돼 있을 수 있는 화면 — 북마크·외부 링크를 지금 화면으로 넘긴다.
     // 정적 파일로 서빙할 때는 apps/flay/web.py 가 같은 일을 한다.
     async redirects() {

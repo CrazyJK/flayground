@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -39,6 +40,9 @@ _ROUTERS = [
     media.router,
     flays.opus_router,
 ]
+
+# `--reload` 로 띄운 프로세스가 다시 띄우는 자식에게 개발 모드임을 알리는 환경 변수
+_DEV_ENV = "FLAY_DEV"
 
 _ALLOWED_ORIGIN = r"https?://(([\w-]+\.)*kamoru\.jk|localhost|127\.0\.0\.1)(:\d+)?"
 
@@ -80,7 +84,7 @@ def create_app() -> FastAPI:
         app.include_router(
             router, prefix=API_PREFIX, dependencies=[Depends(flay_source.wait_loaded)]
         )
-    install_web(app)
+    install_web(app, dev=_DEV_ENV in os.environ)
     return app
 
 
@@ -102,10 +106,14 @@ def serve() -> None:
 
 
 def main() -> None:
-    """`python -m apps.flay.main [--reload]` — `--reload` 면 소스를 저장할 때마다 다시 띄운다."""
+    """`python -m apps.flay.main [--reload]` — `--reload` 면 개발 모드.
+
+    소스를 저장할 때마다 다시 띄우고, 화면은 Next.js 개발 서버의 것을 내준다.
+    """
     if "--reload" not in sys.argv:
         serve()
         return
+    os.environ[_DEV_ENV] = "1"
     # uvicorn 의 reload 는 콘솔 신호로 이전 프로세스를 끝내므로 콘솔 없이 띄우면 멈춘다
     folders = [repo_path("apps/flay"), repo_path("packages/flay")]
     files = [repo_path("config.yaml")]

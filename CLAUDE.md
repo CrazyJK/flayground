@@ -16,7 +16,7 @@ flayground/
 
 | 컴포넌트 | 서비스 | 상세 지침 |
 | --- | --- | --- |
-| flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk`(:443), 화면 개발 서버 `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
+| flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk`(:443), 화면 개발 서버 `:3000`(개발 모드에서만, 443 이 대신 내준다), Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
 | bin | — | `bin/CLAUDE.md` |
 
 ## 대화·언어

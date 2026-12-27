@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.types import ASGIApp, Scope
 
+from apps.flay.web_dev import DevWeb
 from packages.settings import repo_path
 
 WEB_DIR = repo_path("apps/web/out")
@@ -52,9 +53,12 @@ class WebFiles(StaticFiles):
         return response
 
 
-def install_web(app: FastAPI, folder: Path = WEB_DIR) -> None:
-    """화면을 붙인다. API 경로보다 뒤에 붙여야 한다. 빌드한 파일이 없으면 붙이지 않는다."""
-    if not folder.is_dir():
+def install_web(app: FastAPI, folder: Path = WEB_DIR, dev: bool = False) -> None:
+    """화면을 붙인다. API 경로보다 뒤에 붙여야 한다.
+
+    `dev` 면 Next.js 개발 서버의 화면을 먼저 내준다. 아니면서 빌드한 파일도 없으면 붙이지 않는다.
+    """
+    if not folder.is_dir() and not dev:
         return
 
     def moved(request: Request, target: str) -> RedirectResponse:
@@ -79,4 +83,9 @@ def install_web(app: FastAPI, folder: Path = WEB_DIR) -> None:
     async def _flay_page(request: Request, kind: str, name: str) -> Response:
         return moved(request, f"/{'popup/' if kind == 'popup' else ''}{name}")
 
-    app.mount("/", WebFiles(directory=folder, html=True))
+    pages: ASGIApp
+    if folder.is_dir():
+        pages = WebFiles(directory=folder, html=True)
+    else:
+        pages = PlainTextResponse("화면이 없습니다. yarn dev 를 켜거나 yarn build 를 하세요.", 503)
+    app.mount("/", DevWeb(pages) if dev else pages)

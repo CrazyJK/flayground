@@ -8,7 +8,7 @@
     작업명               스크립트            주기
     flayAI Backup Tier1  backup-tier1.ps1    매일 03:30       (SQLite·일기 자산·private 오버라이드)
     flayAI Backup Tier2  backup-tier2.ps1    일요일 04:00     (Qdrant 스냅샷)
-    Flay-Weekly-Backup   flay-backup.ps1     일요일 05:00     (flay-web 인스턴스/아카이브 zip → iCloud)
+    Flay-Weekly-Backup   flay-backup.ps1     일요일 05:00     (인스턴스/아카이브 zip → iCloud)
 
   - 현재 로그인 사용자 권한으로 실행 (K:, J: 드라이브 접근 필요)
   - 예정 시각에 PC가 꺼져 있었으면 부팅 후 가능한 시점에 실행 (StartWhenAvailable)

@@ -3,17 +3,14 @@
   Flay 주간 백업 스크립트 — 인스턴스/아카이브 2개 zip 파일 생성
 
 .DESCRIPTION
-  flay-web/backend 설정(default.json)에서 백업 대상 경로를 읽어
-  Windows 내장 tar(bsdtar)로 압축한 뒤 iCloud 공유 폴더에 저장한다.
+  flay-ai/config.yaml 의 flay.options 에서 백업 대상 경로를 읽어
+  zip 으로 압축한 뒤(flay_backup_zip.py) iCloud 공유 폴더에 저장한다.
 
   - flay-instance.zip : Info 폴더 + Storage/Stage/Cover의 이미지·자막 파일 (동영상 제외)
   - flay-archive.zip  : Archive 폴더 전체
 
   zip은 임시 폴더에 먼저 생성한 뒤 목적지로 이동한다.
   (iCloud가 작성 중인 미완성 파일을 동기화하는 것을 방지)
-
-.PARAMETER ConfigPath
-  flay-web/backend 설정 파일 경로 (기본: 저장소의 default.json)
 
 .PARAMETER DestDir
   백업 목적지 폴더 (기본: iCloud 공유 폴더)
@@ -22,7 +19,6 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File flay-backup.ps1
 #>
 param(
-  [string]$ConfigPath = (Join-Path $PSScriptRoot '..\..\flay-web\backend\config\default.json'),
   [string]$DestDir = 'C:\Users\namjk\iCloudDrive\Flay'
 )
 
@@ -45,21 +41,6 @@ function Write-Log([string]$msg) {
 }
 
 <#
-  tar.exe를 실행하고 출력과 종료 코드를 로그에 남긴다. 실패 시 예외를 던진다.
-  @param $tarArgs [string[]] tar 인자 배열
-#>
-function Invoke-Tar([string[]]$tarArgs) {
-  Write-Log "tar $($tarArgs -join ' ')"
-  # 네이티브 stderr가 ErrorRecord로 승격되어 중단되지 않도록 EAP를 일시 완화
-  $prevEAP = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  $output = & tar.exe @tarArgs 2>&1 | ForEach-Object { $_.ToString() }
-  $ErrorActionPreference = $prevEAP
-  foreach ($line in $output) { Write-Log "  tar: $line" }
-  if ($LASTEXITCODE -ne 0) { throw "tar 종료 코드 $LASTEXITCODE" }
-}
-
-<#
   바이트 크기를 KB/MB/GB 문자열로 변환한다.
   @param $size [long] 바이트 크기
   @return [string] 사람이 읽기 좋은 크기 문자열
@@ -74,11 +55,6 @@ $startTime = Get-Date
 Write-Log '[Backup] START'
 
 try {
-  # ── 설정 읽기 ──
-  $config = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  $flay = $config.flay
-  Write-Log "[Backup] 설정 로드: $ConfigPath"
-
   if (-not (Test-Path $DestDir)) { New-Item -ItemType Directory -Path $DestDir | Out-Null }
 
   # 임시 작업 폴더 (zip 생성 후 목적지로 이동)
@@ -86,38 +62,22 @@ try {
   if (Test-Path $tempDir) { Remove-Item $tempDir -Recurse -Force }
   New-Item -ItemType Directory -Path $tempDir | Out-Null
 
-  # ── 인스턴스 백업: Info + Storage/Stage/Cover (동영상 제외) ──
-  # flay-source.ts의 VIDEO_EXTS와 동일한 확장자 목록 (대소문자 모두 제외)
-  $videoExts = @('avi', 'mpg', 'mkv', 'wmv', 'mp4', 'mov', 'rmvb', 'm2ts')
-  $excludes = foreach ($e in $videoExts) { "--exclude=*.$e"; "--exclude=*.$($e.ToUpper())" }
+  # ── 압축 ──
+  $flayAi = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'flay-ai'
+  # 네이티브 stderr가 ErrorRecord로 승격되어 중단되지 않도록 EAP를 일시 완화
+  $ErrorActionPreference = 'Continue'
+  & (Join-Path $flayAi '.venv\Scripts\python.exe') -X utf8 (Join-Path $PSScriptRoot 'flay_backup_zip.py') $tempDir 2>&1 |
+    ForEach-Object { Write-Log "  $_" }
+  $exitCode = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($exitCode -ne 0) { throw "압축 실패 (종료 코드 $exitCode)" }
 
-  $instanceRoots = @($flay.infoPath, $flay.storagePath) + @($flay.stagePaths) + @($flay.coverPath)
-  # hdrcharset=UTF-8: 파일명을 UTF-8로 기록 (미지정 시 ANSI 코드페이지로 저장되어 일본어 한자 등이 깨짐)
-  $tmpInstanceZip = Join-Path $tempDir 'flay-instance.zip'
-  $instanceArgs = @('-a', '-cf', $tmpInstanceZip, '--options', 'hdrcharset=UTF-8') + $excludes
-  foreach ($root in $instanceRoots) {
-    if (Test-Path $root) {
-      # -C <부모폴더> <폴더명> 쌍으로 추가하여 zip 내부 경로를 "Info/", "Storage/" 형태로 유지
-      $instanceArgs += @('-C', (Split-Path $root -Parent), (Split-Path $root -Leaf))
-    }
-    else {
-      Write-Log "[Backup] 경고: 경로 없음, 건너뜀 - $root"
-    }
+  # ── 목적지로 이동 ──
+  foreach ($name in 'flay-instance.zip', 'flay-archive.zip') {
+    $dest = Join-Path $DestDir $name
+    Move-Item -Path (Join-Path $tempDir $name) -Destination $dest -Force
+    Write-Log "[Backup] $name 완료 ($(Format-Size (Get-Item $dest).Length))"
   }
-  Write-Log '[Backup] 인스턴스 압축 시작'
-  Invoke-Tar $instanceArgs
-  Move-Item -Path $tmpInstanceZip -Destination (Join-Path $DestDir 'flay-instance.zip') -Force
-  $instanceSize = (Get-Item (Join-Path $DestDir 'flay-instance.zip')).Length
-  Write-Log "[Backup] flay-instance.zip 완료 ($(Format-Size $instanceSize))"
-
-  # ── 아카이브 백업: Archive 폴더 전체 ──
-  $tmpArchiveZip = Join-Path $tempDir 'flay-archive.zip'
-  $archiveArgs = @('-a', '-cf', $tmpArchiveZip, '--options', 'hdrcharset=UTF-8', '-C', (Split-Path $flay.archivePath -Parent), (Split-Path $flay.archivePath -Leaf))
-  Write-Log '[Backup] 아카이브 압축 시작'
-  Invoke-Tar $archiveArgs
-  Move-Item -Path $tmpArchiveZip -Destination (Join-Path $DestDir 'flay-archive.zip') -Force
-  $archiveSize = (Get-Item (Join-Path $DestDir 'flay-archive.zip')).Length
-  Write-Log "[Backup] flay-archive.zip 완료 ($(Format-Size $archiveSize))"
 
   # ── 정리 ──
   Remove-Item $tempDir -Recurse -Force

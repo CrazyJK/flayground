@@ -1,0 +1,56 @@
+# Flay 주간 백업의 zip 두 개를 만든다(flay-backup.ps1 이 부른다). 경로는 flay-ai/config.yaml 의 flay.options.
+# 사용: python bin/backup/flay_backup_zip.py <출력 폴더>
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "flay-ai"))
+from packages.flay.flay_file import VIDEO_EXTS  # noqa: E402
+from packages.settings import load_config  # noqa: E402
+
+
+def write_zip(target: Path, roots: list[str], skip_exts: frozenset[str] = frozenset()) -> None:
+    """폴더들을 `폴더명/…` 구조로 압축한다.
+
+    Args:
+        target: 만들 zip 경로.
+        roots: 담을 폴더. 없는 폴더는 알리고 건너뛴다.
+        skip_exts: 담지 않을 확장자(점 없는 소문자).
+
+    Raises:
+        RuntimeError: 담은 파일이 하나도 없을 때(드라이브가 안 붙은 경우 등).
+    """
+    count = 0
+    # 대부분 이미지라 압축률보다 속도를 택한다
+    with zipfile.ZipFile(
+        target, "w", zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False
+    ) as archive:
+        for root in map(Path, roots):
+            if not root.is_dir():
+                print(f"warning: folder not found, skipped - {root}")
+                continue
+            for path in root.rglob("*"):
+                if path.is_file() and path.suffix[1:].lower() not in skip_exts:
+                    archive.write(path, path.relative_to(root.parent))
+                    count += 1
+    if not count:
+        raise RuntimeError(f"no files for {target.name}")
+    print(f"{target.name}: {count} files")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        print("usage: flay_backup_zip.py <output dir>", file=sys.stderr)
+        sys.exit(2)
+    out = Path(sys.argv[1])
+    options = load_config()["flay"]["options"]
+    write_zip(
+        out / "flay-instance.zip",
+        [options["infoPath"], options["storagePath"], *options["stagePaths"], options["coverPath"]],
+        VIDEO_EXTS,
+    )
+    write_zip(out / "flay-archive.zip", [options["archivePath"]])
+
+
+if __name__ == "__main__":
+    main()

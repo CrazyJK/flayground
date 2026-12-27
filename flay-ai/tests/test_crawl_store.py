@@ -9,7 +9,7 @@ import pytest
 
 from packages.crawl import store
 
-# flay-web 백엔드가 만드는 스키마와 같은 테이블(테스트용 최소 재현)
+# Flay 서버가 만드는 스키마와 같은 테이블(테스트용 최소 재현)
 _DDL = """
 CREATE TABLE crawl_seen(opus TEXT PRIMARY KEY, date INTEGER NOT NULL);
 CREATE TABLE crawl_post(

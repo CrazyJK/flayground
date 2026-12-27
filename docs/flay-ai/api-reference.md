@@ -226,9 +226,9 @@ SSE 이벤트: `status {state: "describing" | "summarizing"}` → `token {text}`
 
 새 포스트 수집을 시작시키고, 안 본 포스트를 가장 오래된 것부터 한 건씩 보는 화면(`/crawl`)의 API(`apps/api/routers/crawl.py`, `packages/crawl`). 설정은 `config.yaml` 의 `crawl:` 절.
 
-수집은 flay-web 백엔드의 수집 잡이 한다. 화면의 "새 포스트 가져오기" 버튼이 브라우저에서 flay-web API 를 직접 호출한다 — `POST /api/v1/crawling/collect` 로 시작하고(최대 50쪽, 이미 아는 구간에 닿으면 멈춘다), 끝날 때까지 `GET /api/v1/crawling/collect/status` 를 2초마다 조회해 읽은 쪽수·신규 건수·멈춘 이유를 보여 준다. flay-web 서버가 꺼져 있으면 버튼은 비활성이다.
+수집은 Flay 서버의 수집 잡이 한다. 화면의 "새 포스트 가져오기" 버튼이 Flay API 를 호출한다 — `POST /api/v1/crawling/collect` 로 시작하고(최대 50쪽, 이미 아는 구간에 닿으면 멈춘다), 끝날 때까지 `GET /api/v1/crawling/collect/status` 를 2초마다 조회해 읽은 쪽수·신규 건수·멈춘 이유를 보여 준다. Flay 서버가 꺼져 있으면 버튼은 비활성이다.
 
-수집 결과(`crawl_post`)와 본 기록(`crawl_seen`)은 flay-web 백엔드가 만드는 SQLite(`crawl.db_path`)에 있고, 이 API 는 그 파일을 직접 열어 읽고 쓴다 — flay-web 서버가 꺼져 있어도 목록 조회와 봤음 표시는 동작한다.
+수집 결과(`crawl_post`)와 본 기록(`crawl_seen`)은 Flay 서버가 만드는 SQLite(`crawl.db_path`)에 있고, 이 API 는 그 파일을 직접 열어 읽고 쓴다 — Flay 서버가 꺼져 있어도 목록 조회와 봤음 표시는 동작한다.
 
 | 메서드·경로 | 본문 | 응답 |
 | --- | --- | --- |

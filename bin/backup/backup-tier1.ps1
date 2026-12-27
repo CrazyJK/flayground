@@ -1,6 +1,6 @@
 # ============================================================
 #  flayAI Tier1 backup - irreplaceable data (daily)
-#    - SQLite flay.db (online backup via VACUUM INTO, safe while API runs)
+#    - SQLite flay.db, crawling.db (online backup via VACUUM INTO, safe while servers run)
 #    - data/diary_assets, data/talk_assets, data/state.json
 #    - gitignored private overrides (.cert, prompts yaml, .env, favicon)
 #  Output : J:\Backup\flayAI\tier1\flayai-tier1-YYYYMMDD.zip (keep 14)
@@ -29,13 +29,14 @@ New-Item -ItemType Directory -Force -Path $Staging | Out-Null
 try {
     Write-Log "start"
 
-    # 1) SQLite online backup (consistent even while API is running)
-    $Py  = Join-Path $Root ".venv\Scripts\python.exe"
-    $Src = Join-Path $Root "data\sqlite\flay.db"
-    $Dst = Join-Path $Staging "flay.db"
-    & $Py (Join-Path $PSScriptRoot "sqlite_backup.py") $Src $Dst
-    if ($LASTEXITCODE -ne 0) { throw "sqlite backup failed (exit $LASTEXITCODE)" }
-    Write-Log ("flay.db backed up: " + [math]::Round((Get-Item $Dst).Length / 1MB, 1) + " MB")
+    # 1) SQLite online backup (consistent even while the servers are running)
+    $Py = Join-Path $Root ".venv\Scripts\python.exe"
+    foreach ($Db in @("sqlite\flay.db", "flay\crawling.db")) {
+        $Dst = Join-Path $Staging (Split-Path $Db -Leaf)
+        & $Py (Join-Path $PSScriptRoot "sqlite_backup.py") (Join-Path $Root "data\$Db") $Dst
+        if ($LASTEXITCODE -ne 0) { throw "sqlite backup failed: $Db (exit $LASTEXITCODE)" }
+        Write-Log ("$Db backed up: " + [math]::Round((Get-Item $Dst).Length / 1MB, 1) + " MB")
+    }
 
     # 2) Diary/talk assets + state
     foreach ($Assets in @("diary_assets", "talk_assets")) {

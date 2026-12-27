@@ -1,13 +1,10 @@
 {
-  "trailingComma": "es5",
-  "useTabs": false,
-  "tabWidth": 2,
-  "detectIndentation": true,
   "semi": true,
-  "singleQuote": true,
-  "code": 360,
-  "printWidth": 360,
-  "importOrder": ["^@/(.*)$", "^@lib/(.*)$", "^@svg/(.*)$", "^@flay/(.*)$", "^@image/(.*)$", "^@movie/(.*)$", "^[./]"],
-  "importOrderSeparation": true,
-  "importOrderSortSpecifiers": true
+  "singleQuote": false,
+  "trailingComma": "es5",
+  "tabWidth": 2,
+  "printWidth": 100,
+  "bracketSpacing": true,
+  "arrowParens": "always",
+  "endOfLine": "lf"
 }

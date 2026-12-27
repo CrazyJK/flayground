@@ -17,7 +17,7 @@ flayground/
 ├── .claude/skills/      # Claude Code 스킬
 ├── .cert/               # kamoru.jk.{key,pem} 자체 서명 인증서 (gitignore)
 ├── CLAUDE.md            # AI 지침 (루트 기본 + 각 폴더 CLAUDE.md 상세)
-└── LICENSE, .gitignore, .editorconfig, .prettierrc, .markdownlint.json
+└── LICENSE, .gitignore, .gitattributes, .editorconfig, .prettierrc, .markdownlint.json
 ```
 
 ## 시스템 요구사항

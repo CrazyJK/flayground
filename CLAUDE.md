@@ -11,7 +11,7 @@ flayground/
 ├── docs/              # 문서 전부 — plans/·design/(공용) · flay-ai/
 ├── .claude/skills/    # 스킬 (flayai-design, ai-* 절차 스킬)
 ├── .cert/             # kamoru.jk.{key,pem} 자체 서명 인증서 (gitignore)
-└── CLAUDE.md, README.md, LICENSE(MIT), .gitignore(단일), .editorconfig, .prettierrc
+└── CLAUDE.md, README.md, LICENSE(MIT), .gitignore(단일), .gitattributes, .editorconfig, .prettierrc
 ```
 
 | 컴포넌트 | 서비스 | 상세 지침 |

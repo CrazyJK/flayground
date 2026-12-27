@@ -15,7 +15,8 @@
   ],
   "configurations": [
     // ── flay-ai ──────────────────────────────────────────
-    // subProcess:true → uvicorn --reload 가 자식 프로세스를 재생성해도 VS Code 가 계속 추적
+    // FastAPI 는 --reload 를 쓰지 않는다(torch import 로 reload 가 멈춤) — 코드를 바꾸면 디버그 재시작.
+    // Flay server 의 subProcess:true → --reload 가 자식 프로세스를 재생성해도 VS Code 가 계속 추적
     {
       "name": "[AI] FastAPI",
       "type": "debugpy",
@@ -27,7 +28,6 @@
         "ai.kamoru.jk",
         "--port",
         "8000",
-        "--reload",
         "--ssl-keyfile",
         "../.cert/kamoru.jk.key",
         "--ssl-certfile",
@@ -38,7 +38,6 @@
       "console": "integratedTerminal",
       "env": { "PYTHONPATH": "${workspaceFolder}/flay-ai" },
       "justMyCode": true,
-      "subProcess": true,
       "presentation": { "order": 30 }
     },
     {

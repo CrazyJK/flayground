@@ -1,0 +1,2 @@
+# 텍스트 파일은 저장소와 작업 폴더 모두 LF — 개인 git 설정(core.autocrlf)과 무관하게 유지한다.
+* text=auto eol=lf

@@ -18,9 +18,9 @@ flayground/
 
 | 컴포넌트 | 서비스 | 상세 지침 |
 | --- | --- | --- |
-| flay-web | `https://flay.kamoru.jk` (:443, backend 가 API + 정적 프론트 서빙) | `flay-web/frontend/CLAUDE.md`, `flay-web/backend/CLAUDE.md` |
-| flay-mcp | HTTP :3002 / MCP stdio | `flay-mcp/CLAUDE.md` |
-| flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk:8443`(읽기 전용), 화면 개발 서버 `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
+| flay-web | 평소 띄우지 않음(되돌릴 때 `bin\web\web.ps1`, 포트 443 이 Flay 서버와 같음) | `flay-web/frontend/CLAUDE.md`, `flay-web/backend/CLAUDE.md` |
+| flay-mcp | 평소 띄우지 않음 (HTTP :3002 / MCP stdio) | `flay-mcp/CLAUDE.md` |
+| flay-ai | API `https://ai.kamoru.jk:8000`, Flay 서버(일상용 API + 화면) `https://flay.kamoru.jk`(:443), 화면 개발 서버 `:3000`, Qdrant `:6333`(Docker), Ollama `:11434` | `flay-ai/CLAUDE.md` (+ `packages/indexer`, `packages/rag`, `packages/flay`, `apps/web`) |
 | bin | — | `bin/CLAUDE.md` |
 
 세 컴포넌트는 같은 원본 데이터(`K:\Crazy\*`)와 같은 인증서를 쓰지만 **코드·의존성·실행은 독립**이다. 한 컴포넌트를 고칠 때 다른 컴포넌트를 건드리지 않는다.

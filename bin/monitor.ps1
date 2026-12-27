@@ -67,8 +67,8 @@ Add-Type -AssemblyName System.Drawing
 
 $script:Port    = 7777
 $script:Url     = "http://localhost:$Port/"
-$script:Keys    = @('mcp', 'web', 'qdrant', 'ollama', 'api', 'flay')
-$script:Scripts = @{ mcp = 'web\mcp.ps1'; web = 'web\web.ps1'; qdrant = 'ai\qdrant.ps1'
+$script:Keys    = @('qdrant', 'ollama', 'api', 'flay')
+$script:Scripts = @{ qdrant = 'ai\qdrant.ps1'
                      ollama = 'ai\ollama.ps1'; api = 'ai\api.ps1'; flay = 'ai\flay.ps1'; all = 'flay.ps1' }
 $env:FLAY_DETACH = '1'             # inherited by the control scripts started from the http runspace
 

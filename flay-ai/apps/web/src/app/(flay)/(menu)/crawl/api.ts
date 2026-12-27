@@ -1,4 +1,4 @@
-import { API_BASE, FLAY_WRITE_API } from "../../../_components/api";
+import { API_BASE, FLAY_API } from "../../../_components/api";
 
 /** 수집 잡 상태 — status 가 running 이면 진행 중 */
 export type CollectState = {
@@ -59,7 +59,7 @@ const COLLECT_MAX_PAGES = 50;
  */
 export async function collectStatus(): Promise<CollectState | null> {
   try {
-    const r = await fetch(`${FLAY_WRITE_API}/api/v1/crawling/collect/status`);
+    const r = await fetch(`${FLAY_API}/api/v1/crawling/collect/status`);
     return r.ok ? ((await r.json()) as CollectState) : null;
   } catch {
     return null;
@@ -71,7 +71,7 @@ export async function collectStatus(): Promise<CollectState | null> {
  * @returns 시작 직후(또는 진행 중인) 수집 상태
  */
 export async function startCollect(): Promise<CollectState> {
-  const r = await fetch(`${FLAY_WRITE_API}/api/v1/crawling/collect`, {
+  const r = await fetch(`${FLAY_API}/api/v1/crawling/collect`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ maxPages: COLLECT_MAX_PAGES }),

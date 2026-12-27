@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FLAY_WRITE_API } from "../../_components/api";
+import { FLAY_API as FLAY_HOST } from "../../_components/api";
 import { translateTitle } from "../../(flay)/(menu)/crawl/api";
 import { popupFlay } from "../../(flay)/_lib/popup";
 
-const FLAY_API = `${FLAY_WRITE_API}/api/v1`;
+const FLAY_API = `${FLAY_HOST}/api/v1`;
 const URL_DONDETH = "http://www.dondetch.com/dvd/database2.cgi?index=";
 const URL_MINNANO =
   "https://www.minnano-av.com/search_result.php?search_scope=actress&search=+Go+&search_word=";

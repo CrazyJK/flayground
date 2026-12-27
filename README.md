@@ -1,13 +1,13 @@
 # Flay-Ground
 
 로컬 비디오 컬렉션(`K:\Crazy\*`)을 **관리·스트리밍·검색**하는 완전 로컬 개인 프로젝트 모노레포.
-성격이 다른 세 컴포넌트가 같은 원본 데이터와 인증서를 공유하면서 독립적으로 동작한다.
+화면과 API 는 `flay-ai` 가 맡는다. `flay-web`·`flay-mcp` 는 평소 띄우지 않으며, `flay-web` 은 되돌릴 때를 위해 남겨 둔다.
 
 | 컴포넌트 | 역할 | 스택 | 서비스 |
 | --- | --- | --- | --- |
-| [`flay-web/`](#flay-web) | 영화 콘텐츠 관리·스트리밍 웹 (이미지 갤러리·다이어리·금융 노트·Web Push 포함) | Node.js 22 · Express · Webpack + TS Web Components | `https://flay.kamoru.jk` |
-| [`flay-mcp/`](#flay-mcp) | MCP AI 라우터 (Gemini / 외부 OpenAI 호환 API / 로컬 Ollama, Shuffle Bag 로드 밸런싱) | Node.js · TypeScript · Express | `:3002` (HTTP), MCP stdio |
-| [`flay-ai/`](#flay-ai) | 로컬 LLM + RAG 자연어 검색, 얼굴·OCR·CLIP 인덱싱, 일기형 대화, 일상 대화 챗봇, 영상 안정화·화질 개선·자막 | Python 3.11 · FastAPI · Qdrant · Ollama · Next.js 16 | `https://flay.kamoru.jk:8443` (화면 — `/` Flay, `/ai` AI), `https://ai.kamoru.jk:8000` (AI API) |
+| [`flay-web/`](#flay-web) | 영화 콘텐츠 관리·스트리밍 웹 (이미지 갤러리·다이어리·금융 노트·Web Push 포함) | Node.js 22 · Express · Webpack + TS Web Components | 평소 띄우지 않음 |
+| [`flay-mcp/`](#flay-mcp) | MCP AI 라우터 (Gemini / 외부 OpenAI 호환 API / 로컬 Ollama, Shuffle Bag 로드 밸런싱) | Node.js · TypeScript · Express | 평소 띄우지 않음 |
+| [`flay-ai/`](#flay-ai) | 로컬 LLM + RAG 자연어 검색, 얼굴·OCR·CLIP 인덱싱, 일기형 대화, 일상 대화 챗봇, 영상 안정화·화질 개선·자막 | Python 3.11 · FastAPI · Qdrant · Ollama · Next.js 16 | `https://flay.kamoru.jk` (화면 — `/` Flay, `/ai` AI), `https://ai.kamoru.jk:8000` (AI API) |
 
 ## 저장소 구조
 
@@ -37,7 +37,7 @@ flayground/
 운영 모드(빌드 → 기동, 현재 터미널 백그라운드, 새 창 없음):
 
 ```powershell
-bin\flay.ps1 start        # web + mcp + ai 전체 기동 (mcp·web·flay 는 빌드 후 기동)
+bin\flay.ps1 start        # 전체 기동 (flay 는 화면을 빌드한 뒤 기동)
 bin\flay.ps1 status       # 포트·헬스 상태
 bin\flay.ps1 stop         # 전체 종료
 ```
@@ -112,7 +112,7 @@ Google Gemini · 외부 OpenAI 호환 API(OpenRouter 등) · 로컬 Ollama 를 �
 
 | 영역 | 기술 |
 | --- | --- |
-| 백엔드 | Python 3.11 + FastAPI + uvicorn (`apps/api/` AI·GPU `:8000`, `apps/flay/` 일상용 `:8443`) |
+| 백엔드 | Python 3.11 + FastAPI + uvicorn (`apps/api/` AI·GPU `:8000`, `apps/flay/` 일상용 `:443`) |
 | 프론트 | Next.js 16 + React 19 + Tailwind 4 (`apps/web/`, 빌드한 화면은 `apps/flay` 가 서빙, 개발 서버 `:3000`) |
 | 벡터 DB | Qdrant (Docker, `:6333`) — videos / posters_clip / faces / poster_ocr / poster_caption |
 | 관계 DB | SQLite (`data/sqlite/flay.db`) + FTS5(trigram) |

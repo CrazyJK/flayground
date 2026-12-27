@@ -1,8 +1,8 @@
-"""크롤링 저장소 접근 — flay-web 백엔드가 만드는 SQLite(crawling.db)를 직접 읽고 쓴다.
+"""크롤링 저장소 접근 — Flay 서버(apps/flay)와 함께 쓰는 SQLite(crawling.db)를 직접 읽고 쓴다.
 
 무엇을: 수집된 포스트 목록 조회(본 기록·컬렉션 영상 정보 포함)와 '봤음' 기록.
-왜: flay-web 서버가 꺼져 있어도 목록 조회·봤음 표시가 되도록 HTTP 를 거치지 않고 파일을 직접 연다.
-    스키마(crawl_post, crawl_seen)는 flay-web 백엔드가 소유하며 여기서는 만들지 않는다.
+왜: Flay 서버가 꺼져 있어도 목록 조회·봤음 표시가 되도록 HTTP 를 거치지 않고 파일을 직접 연다.
+    스키마(crawl_post, crawl_seen)는 이미 있다고 보고 여기서는 만들지 않는다.
 입출력: list_posts -> {"total", "all", "items"[CrawlPost]}, mark_seen -> {"opus", "date"}.
     배우 항목에는 영문명(eng)·일본어명(jap)·즐겨찾기(favorite)를 붙인다.
 """
@@ -197,7 +197,7 @@ def mark_seen(opus: str, date: int | None = None) -> dict[str, Any]:
         {"opus", "date"}.
 
     Raises:
-        FileNotFoundError: 저장소 파일이 아직 없을 때(flay-web 이 한 번도 만들지 않음).
+        FileNotFoundError: 저장소 파일이 아직 없을 때.
     """
     path = crawl_db_path()
     if not path.exists():

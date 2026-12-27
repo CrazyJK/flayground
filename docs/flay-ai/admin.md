@@ -4,7 +4,7 @@ flayAI 시스템 상태를 한눈에 확인하고 인덱서 배치 작업을 시
 
 ## 접근 방법
 
-- URL: `https://flay.kamoru.jk:8443/ai/admin`
+- URL: `https://flay.kamoru.jk/ai/admin`
 - 모든 페이지 우측 상단 네비게이션 **관리자** 링크
 
 ## 화면 구성

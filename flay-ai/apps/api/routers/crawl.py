@@ -1,7 +1,7 @@
 """크롤링 API — 수집된 포스트를 조회하고 본 기록을 남긴다.
 
-수집은 flay-web 백엔드의 수집 잡이 하고(화면이 flay-web API 를 직접 호출한다),
-이 라우터는 그 결과와 본 기록을 flay-web 과 공유하는 SQLite(packages/crawl/store.py)에서 직접 읽고 쓴다.
+수집은 Flay 서버(apps/flay)의 수집 잡이 하고,
+이 라우터는 그 결과와 본 기록을 그 서버와 공유하는 SQLite(packages/crawl/store.py)에서 직접 읽고 쓴다.
 
 엔드포인트(prefix=/api/crawl):
   GET  /posts         수집된 포스트 목록(본 기록·보유 여부 포함)
@@ -46,4 +46,4 @@ def seen(opus: str, request: Request) -> dict[str, Any]:
     try:
         return store.mark_seen(opus)
     except FileNotFoundError as e:
-        raise HTTPException(503, "크롤링 저장소가 아직 없습니다(flay-web 에서 한 번 실행 필요)") from e
+        raise HTTPException(503, "크롤링 저장소가 없습니다(config.yaml 의 crawl.db_path 확인)") from e

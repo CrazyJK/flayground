@@ -29,6 +29,7 @@ $script:FlayAi = Join-Path $Root 'flay-ai'
 #  Label   : shown in the status column
 #  Cmd     : command run through  cmd /c  in Dir (relative paths resolve from Dir)
 #  Kind    : 'docker' -> qdrant container, controlled by docker compose
+#  web and mcp are not in the default set; web shares port 443 with flay, so only one of them can run.
 #  Build   : steps run (in order, output -> <log dir>\build.log) before starting;
 #            skipped with -SkipBuild, which requires Dir\<BuildOut> (default 'dist') to exist.
 #            A successful build touches <log dir>\build.stamp; -AutoBuild compares the sources
@@ -63,7 +64,7 @@ $script:Components = [ordered]@{
                 Dir = $FlayAi
                 Log = (Join-Path $FlayAi 'logs\api.log')
                 Health = 'https://ai.kamoru.jk:8000/healthz'; Url = 'https://ai.kamoru.jk:8000/docs' }
-    flay   = @{ Label = 'flay';   Port = 8443;  Timeout = 90
+    flay   = @{ Label = 'flay';   Port = 443;   Timeout = 90
                 Cmd = '.venv\Scripts\python.exe -m apps.flay.main'
                 Dir = $FlayAi
                 Log = (Join-Path $FlayAi 'logs\flay.log')
@@ -72,7 +73,7 @@ $script:Components = [ordered]@{
                     @{ Dir = (Join-Path $FlayAi 'apps\web'); Cmd = 'yarn install' },
                     @{ Dir = (Join-Path $FlayAi 'apps\web'); Cmd = 'yarn build' })
                 BuildOut = 'apps\web\out'
-                Health = 'https://flay.kamoru.jk:8443/'; Url = 'https://flay.kamoru.jk:8443' }
+                Health = 'https://flay.kamoru.jk/'; Url = 'https://flay.kamoru.jk' }
 }
 
 # ---- primitives ----------------------------------------------------------

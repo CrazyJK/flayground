@@ -1,6 +1,6 @@
 # packages/flay · apps/flay — 지침
 
-작품(Flay)을 다루는 로직(`packages/flay`)과 일상용 서버(`apps/flay`, `https://flay.kamoru.jk:8443`). 작품 조회·재생·정리, 정보 파일, 기록을 맡는다. GPU 를 쓰는 기능은 `apps/api`(:8000)에 있다.
+작품(Flay)을 다루는 로직(`packages/flay`)과 일상용 서버(`apps/flay`, `https://flay.kamoru.jk`). 작품 조회·재생·정리, 정보 파일, 기록을 맡는다. GPU 를 쓰는 기능은 `apps/api`(:8000)에 있다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m apps.flay.main --reload   # 저장하면 다시 뜬다
@@ -10,8 +10,8 @@
 ## 규칙
 
 - **torch·numpy 등 무거운 모듈을 (간접으로도) import 하지 않는다.** `packages/indexer`·`packages/rag`·`packages/photo`, `apps/api` 를 import 하지 않는다. `tests/flay/test_app.py` 가 확인한다.
-- **원본을 바꾸는 함수는 첫 줄에서 `ensure_writable()` 를 부른다.** 작품 파일의 이동·이름 변경·삭제, 정보 파일·기록·첨부·메모 쓰기, 외부 프로그램 실행이 모두 해당한다. `flay.writable` 이 `false` 면 바꾸는 요청은 라우트에 닿기 전에 503 이 된다(`apps/flay/http.py` 의 `ReadOnlyGuard`). flay-web 백엔드와 동시에 떠 있을 때는 반드시 `false` 다.
-- **주소와 응답은 `flay-web/backend` 의 `/api/v1` 과 같다**(경로·키 이름·상태 코드). `flay-web/frontend` 가 그대로 쓴다.
+- **원본을 바꾸는 함수는 첫 줄에서 `ensure_writable()` 를 부른다.** 작품 파일의 이동·이름 변경·삭제, 정보 파일·기록·첨부·메모 쓰기, 외부 프로그램 실행이 모두 해당한다. `flay.writable` 이 `false` 면 바꾸는 요청은 라우트에 닿기 전에 503 이 된다(`apps/flay/http.py` 의 `ReadOnlyGuard`). 같은 파일을 쓰는 flay-web 백엔드와는 함께 띄우지 않는다.
+- **주소와 응답은 `flay-web/backend` 의 `/api/v1` 과 같다**(경로·키 이름·상태 코드). `flay-web/frontend` 도 이 서버를 쓸 수 있다.
 - 데이터는 클래스로 바꾸지 않고 읽은 dict 그대로 다룬다(`models.py` 의 TypedDict). 모르는 키도 보존된다.
 - 라우트는 `async def` 로 쓴다 — 메모리의 목록을 한 스레드에서만 바꾸기 위해서다. 파일 복사·네트워크처럼 오래 걸리는 부분만 `asyncio.to_thread` 로 넘기고, 그 안에서는 목록을 바꾸지 않는다.
 - 작품 목록은 기동한 뒤 뒤에서 읽는다. 첫 적재가 끝날 때까지 요청은 `flay_source.wait_loaded` 에서 기다린다(`events` 를 뺀 모든 라우터에 `main.py` 가 건다) — 다 읽지 않은 목록을 보고 화면이 바구니·재생 기록을 지우지 않게 하기 위해서다.

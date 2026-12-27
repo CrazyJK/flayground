@@ -78,7 +78,7 @@ Start-Process -FilePath .\.venv\Scripts\python.exe `
 
 ```powershell
 # 터미널 2 — Flay 서버 (화면이 쓰는 작품 API)
-.\.venv\Scripts\python.exe -m apps.flay.main --reload   # https://flay.kamoru.jk:8443
+.\.venv\Scripts\python.exe -m apps.flay.main --reload   # https://flay.kamoru.jk
 ```
 
 ```powershell

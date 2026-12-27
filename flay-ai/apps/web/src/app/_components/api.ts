@@ -2,10 +2,7 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "https://ai.kamoru.jk:8000";
 
 /** Flay 서버 주소. 화면을 그 서버가 직접 내줄 때는 빈 문자열로 둔다 */
-export const FLAY_API = process.env.NEXT_PUBLIC_FLAY_API ?? "https://flay.kamoru.jk:8443";
-
-/** 영상 등록·포스트 수집을 받는 주소. 8443 이 읽기 전용이라 개발 화면에서는 443 으로 보낸다 */
-export const FLAY_WRITE_API = process.env.NEXT_PUBLIC_FLAY_API ?? "https://flay.kamoru.jk";
+export const FLAY_API = process.env.NEXT_PUBLIC_FLAY_API ?? "https://flay.kamoru.jk";
 
 /** 형식을 따로 정하지 않은 SSE 이벤트 — `type` 으로 구분한다 */
 export type SseEvent = { type?: string; [k: string]: unknown };

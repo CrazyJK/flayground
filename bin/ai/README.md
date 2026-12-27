@@ -1,13 +1,13 @@
 # bin/ai — flay-ai 운영 프로세스 제어 스크립트
 
-flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/common.ps1`(컴포넌트 표·빌드·기동·중지·상태) 에 있고 각 스크립트는 이를 dot-source 한다. 어디서 실행해도 저장소 루트 기준으로 동작. 전체 일괄 기동은 `bin\flay.ps1`(web·mcp 포함). 개발 모드(uvicorn `--reload`, `next dev`)는 `.vscode/launch.json` 또는 클로드 인앱 절차로 띄우며 여기엔 없다.
+flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/common.ps1`(컴포넌트 표·빌드·기동·중지·상태) 에 있고 각 스크립트는 이를 dot-source 한다. 어디서 실행해도 저장소 루트 기준으로 동작. 전체 일괄 기동은 `bin\flay.ps1`. 개발 모드(uvicorn `--reload`, `next dev`)는 `.vscode/launch.json` 또는 클로드 인앱 절차로 띄우며 여기엔 없다.
 
 ## 구성
 
 | 파일       | 대상                       | 포트   | 진입점                                         |
 |------------|----------------------------|--------|------------------------------------------------|
 | api.ps1    | FastAPI / uvicorn (no-reload) | 8000 | `apps.api.main:app` (Python, .venv)            |
-| flay.ps1   | 일상용 서버 (Flay API + 모든 화면) | 8443 | `apps/web`: `yarn install` → `yarn build`(→ `out/`) → `apps.flay.main` |
+| flay.ps1   | 일상용 서버 (Flay API + 모든 화면) | 443 | `apps/web`: `yarn install` → `yarn build`(→ `out/`) → `apps.flay.main` |
 | qdrant.ps1 | Qdrant 벡터 DB (Docker)    | 6333   | `docker compose up -d qdrant` (flayai-qdrant)  |
 | ollama.ps1 | 로컬 LLM 서버              | 11434  | `ollama serve`                                 |
 | reindex.ps1| 인덱싱 파이프라인 (CLI 묶음)| -      | `packages.indexer.cli` 의 load/scan/.../ocr-posters |
@@ -75,7 +75,7 @@ bin\ai\reindex.ps1 clean apply  # 고아 실제 삭제
 - **stop**: 포트 LISTEN PID → `taskkill /F /T`. `qdrant` 만 `docker compose stop` (데이터 보존).
 - **restart**: stop → 3초 대기 → start(빌드 포함).
 - **status**: 컴포넌트별 `[ UP ] pid health` / `[DOWN]`, qdrant 는 docker 상태 병기.
-- 전체 일괄(qdrant → ollama → api → flay 순, 종료 역순)은 `bin\flay.ps1` 이 web·mcp 와 함께 처리한다.
+- 전체 일괄(qdrant → ollama → api → flay 순, 종료 역순)은 `bin\flay.ps1` 이 처리한다.
 
 ## 주의
 

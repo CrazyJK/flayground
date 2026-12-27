@@ -1,7 +1,7 @@
 <#
 ============================================================
  flayAI - Flay server, production (FastAPI, no torch): Flay API + every web page
-   Port     : https://flay.kamoru.jk:8443   (host/port/writable: flay-ai\config.yaml 'flay')
+   Port     : https://flay.kamoru.jk (443)   (host/port/writable: flay-ai\config.yaml 'flay')
    Entrypoint: apps.flay.main   (cwd flay-ai, cert ../.cert)
    start    : yarn install + yarn build in flay-ai/apps/web (-> out), then the server
    Depends  : api(8000) for the /ai pages

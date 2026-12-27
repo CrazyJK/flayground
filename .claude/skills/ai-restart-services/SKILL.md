@@ -18,7 +18,7 @@ AI API(`apps/api`)는 `--reload` 를 쓰지 않으므로(torch 무거운 import�
 | `flay-ai/apps/web/**` (개발 모드) | dev 서버는 핫리로드 — 보통 불필요. `next.config`/의존성 변경 시 `yarn dev` 재기동 |
 | `flay-ai/apps/web/**` (운영 빌드) | `bin\ai\flay.ps1 restart` (next build 포함) |
 | `flay-ai/docker-compose.yml` (Qdrant) | `bin\ai\qdrant.ps1 restart` |
-| 전체 | `bin\flay.ps1 restart` (web·mcp 포함, `-SkipBuild` 로 빌드 생략) |
+| 전체 | `bin\flay.ps1 restart` (`-SkipBuild` 로 빌드 생략) |
 
 ## 절차
 

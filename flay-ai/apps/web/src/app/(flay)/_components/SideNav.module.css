@@ -38,11 +38,10 @@
   ul {
     flex: 1 1 auto;
     padding: 0 1rem;
-    overflow: auto;
+    overflow: hidden auto;
   }
   li {
     display: flex;
-    gap: 0.25rem;
     line-height: 2rem;
     white-space: nowrap;
 

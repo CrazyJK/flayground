@@ -7,7 +7,7 @@
 
     작업명               스크립트            주기
     flayAI Backup Tier1  backup-tier1.ps1    매일 03:30       (SQLite·일기 자산·private 오버라이드)
-    flayAI Backup Tier2  backup-tier2.ps1    일요일 04:00     (Qdrant 스냅샷)
+    flayAI Backup Tier2  backup-tier2.ps1    일요일 04:00     (사진 결과물, Qdrant 스냅샷)
     Flay-Weekly-Backup   flay-backup.ps1     일요일 05:00     (인스턴스/아카이브 zip → iCloud)
 
   - 현재 로그인 사용자 권한으로 실행 (K:, J: 드라이브 접근 필요)
@@ -29,7 +29,7 @@ $ErrorActionPreference = 'Stop'
 # 작업 정의: 이름 / 스크립트 / 트리거 / 제한시간 / 설명
 $jobs = @(
   @{ Name = 'flayAI Backup Tier1'; Script = 'backup-tier1.ps1'; Trigger = (New-ScheduledTaskTrigger -Daily -At '03:30'); Hours = 2; Desc = 'flay-ai Tier1 일일 백업 (SQLite, 일기 자산, private 오버라이드)' },
-  @{ Name = 'flayAI Backup Tier2'; Script = 'backup-tier2.ps1'; Trigger = (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '04:00'); Hours = 6; Desc = 'flay-ai Tier2 주간 백업 (Qdrant 스냅샷)' },
+  @{ Name = 'flayAI Backup Tier2'; Script = 'backup-tier2.ps1'; Trigger = (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '04:00'); Hours = 6; Desc = 'flay-ai Tier2 주간 백업 (사진 결과물, Qdrant 스냅샷)' },
   @{ Name = 'Flay-Weekly-Backup';   Script = 'flay-backup.ps1';   Trigger = (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '05:00'); Hours = 6; Desc = 'Flay 인스턴스/아카이브 주간 백업 (iCloud)' }
 )
 

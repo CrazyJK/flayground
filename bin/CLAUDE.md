@@ -24,7 +24,7 @@ bin/
 │                            # dev(flay 서버의 --reload, api 는 스크립트 밖이면 dev) · ext(ollama 트레이 등) · docker. dev 에 Stop/Restart 는 확인 창
 ├── ai/                      # api/flay/qdrant/ollama.ps1, reindex.ps1,
 │                            # bootstrap.ps1(첫 셋업), nightly_index.ps1, nightly_subtitle.ps1, overnight.ps1, README.md
-└── backup/                  # flay-backup.ps1·flay_backup_zip.py(정보·작품 이미지·자막·아카이브 주간), backup-tier1.ps1(flay-ai 일일)·backup-tier2.ps1(flay-ai Qdrant 주간)·sqlite_backup.py,
+└── backup/                  # flay-backup.ps1·flay_backup_zip.py(정보·작품 이미지·자막·아카이브 주간), backup-tier1.ps1(flay-ai 일일)·backup-tier2.ps1·photo_backup_zip.py(flay-ai 사진·Qdrant 주간)·sqlite_backup.py,
                              # flayai-backup.ps1(SQLite VACUUM + Qdrant snapshot), register-schedule.ps1(작업 스케줄러 등록)
 ```
 

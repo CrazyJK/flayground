@@ -90,7 +90,7 @@ cd apps\web ; yarn build ; yarn lint                          # 프론트
 | --- | --- | --- |
 | Flay-Weekly-Backup | `bin\backup\flay-backup.ps1` (인스턴스·아카이브 zip → iCloud) | 주 1회 |
 | flayAI Backup Tier1 | `bin\backup\backup-tier1.ps1` (SQLite·일기 자산·private 오버라이드) | 매일 |
-| flayAI Backup Tier2 | `bin\backup\backup-tier2.ps1` (Qdrant 스냅샷) | 주 1회 |
+| flayAI Backup Tier2 | `bin\backup\backup-tier2.ps1` (사진 결과물 zip·Qdrant 스냅샷) | 주 1회 |
 
 등록: `bin\backup\register-schedule.ps1`.
 

@@ -1,8 +1,8 @@
 # ============================================================
-#  flayAI Tier2 backup - Qdrant vector storage (weekly)
-#    Primary : full storage snapshot via Qdrant API (safe while running)
-#    Fallback: raw directory copy when Qdrant is not running
-#  Output : J:\Backup\flayAI\tier2\  (keep 4 generations)
+#  flayAI Tier2 backup - photos and Qdrant vector storage (weekly)
+#    1) data/photo zip (edit results, sources, portraits) - runs first, needs no server
+#    2) full storage snapshot via Qdrant API (safe while running)
+#  Output : J:\Backup\flayAI\tier2\  (keep 4 generations of each)
 #  NOTE: ASCII only in this file (CP949 parsing safety).
 # ============================================================
 $ErrorActionPreference = "Stop"
@@ -24,6 +24,15 @@ New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 
 try {
     Write-Log "start"
+
+    # Photos: written as .part, renamed when complete, so a broken run never looks like a backup
+    $Zip  = Join-Path $Dest ("flayai-photo-" + $Stamp + ".zip")
+    $Part = $Zip + ".part"
+    $Py   = Join-Path $Root ".venv\Scripts\python.exe"
+    & $Py (Join-Path $PSScriptRoot "photo_backup_zip.py") $Part | ForEach-Object { Write-Log $_ }
+    if ($LASTEXITCODE -ne 0) { throw "photo backup failed (exit $LASTEXITCODE)" }
+    Move-Item $Part $Zip -Force
+    Write-Log ("photo zip done: " + $Zip + " (" + [math]::Round((Get-Item $Zip).Length / 1GB, 2) + " GB)")
 
     $alive = $false
     try {
@@ -67,12 +76,14 @@ try {
         throw "qdrant is not running; start it (bin\ai\qdrant.ps1 start) and rerun"
     }
 
-    # Rotation: newest N kept
-    Get-ChildItem $Dest |
-        Where-Object { $_.Name -match "^flayai-qdrant-\d{8}\.snapshot$" } |
-        Sort-Object Name -Descending |
-        Select-Object -Skip $Keep |
-        ForEach-Object { Write-Log ("rotate out: " + $_.Name); Remove-Item $_.FullName -Recurse -Force }
+    # Rotation: newest N of each kept
+    foreach ($Pattern in @("^flayai-qdrant-\d{8}\.snapshot$", "^flayai-photo-\d{8}\.zip$")) {
+        Get-ChildItem $Dest |
+            Where-Object { $_.Name -match $Pattern } |
+            Sort-Object Name -Descending |
+            Select-Object -Skip $Keep |
+            ForEach-Object { Write-Log ("rotate out: " + $_.Name); Remove-Item $_.FullName -Recurse -Force }
+    }
 
     Write-Log "done"
     exit 0

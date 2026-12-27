@@ -9,13 +9,19 @@ from packages.flay.flay_file import VIDEO_EXTS  # noqa: E402
 from packages.settings import load_config  # noqa: E402
 
 
-def write_zip(target: Path, roots: list[str], skip_exts: frozenset[str] = frozenset()) -> None:
+def write_zip(
+    target: Path,
+    roots: list[str],
+    skip_exts: frozenset[str] = frozenset(),
+    skip_dirs: frozenset[str] = frozenset(),
+) -> None:
     """폴더들을 `폴더명/…` 구조로 압축한다.
 
     Args:
         target: 만들 zip 경로.
         roots: 담을 폴더. 없는 폴더는 알리고 건너뛴다.
         skip_exts: 담지 않을 확장자(점 없는 소문자).
+        skip_dirs: 담지 않을 하위 폴더 이름(깊이와 무관).
 
     Raises:
         RuntimeError: 담은 파일이 하나도 없을 때(드라이브가 안 붙은 경우 등).
@@ -30,8 +36,13 @@ def write_zip(target: Path, roots: list[str], skip_exts: frozenset[str] = frozen
                 print(f"warning: folder not found, skipped - {root}")
                 continue
             for path in root.rglob("*"):
-                if path.is_file() and path.suffix[1:].lower() not in skip_exts:
-                    archive.write(path, path.relative_to(root.parent))
+                inner = path.relative_to(root)
+                if (
+                    path.is_file()
+                    and path.suffix[1:].lower() not in skip_exts
+                    and skip_dirs.isdisjoint(inner.parts[:-1])
+                ):
+                    archive.write(path, Path(root.name, inner))
                     count += 1
     if not count:
         raise RuntimeError(f"no files for {target.name}")

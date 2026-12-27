@@ -26,7 +26,10 @@
     transition: left 0.4s;
   }
   &[data-pinned] {
-    background-color: var(--muted);
+    background-color: color-mix(in srgb, var(--card), black 12%);
+    :global(.dark) & {
+      background-color: color-mix(in srgb, var(--card), black 60%);
+    }
   }
 
   header {

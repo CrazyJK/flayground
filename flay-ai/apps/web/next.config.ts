@@ -10,6 +10,9 @@ export default function config(phase: string): NextConfig {
     // 화면을 내준 서버가 Flay API 도 맡으므로 주소 없이 같은 곳으로 부른다
     return { output: "export", env: { NEXT_PUBLIC_FLAY_API: "" } };
   return {
+    // AI 도구용 안내 파일(AGENTS.md)을 만들지 않는다 — 지침은 CLAUDE.md 에 둔다
+    agentRules: false,
+    experimental: { agentUpgrade: false },
     // 다른 주소로 저장돼 있을 수 있는 화면 — 북마크·외부 링크를 지금 화면으로 넘긴다.
     // 정적 파일로 서빙할 때는 apps/flay/web.py 가 같은 일을 한다.
     async redirects() {

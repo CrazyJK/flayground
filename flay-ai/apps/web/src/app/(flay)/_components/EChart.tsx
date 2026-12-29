@@ -97,7 +97,11 @@ export default function EChart({
       }
     });
     observer.observe(element);
+    // 캔버스에 그린 글자는 글꼴이 늦게 도착해도 저절로 바뀌지 않아 다시 그린다
+    const redraw = () => created.resize();
+    document.fonts.addEventListener("loadingdone", redraw);
     return () => {
+      document.fonts.removeEventListener("loadingdone", redraw);
       observer.disconnect();
       created.dispose();
     };

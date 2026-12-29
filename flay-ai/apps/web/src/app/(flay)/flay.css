@@ -39,6 +39,8 @@
   position: relative;
   flex: 1 0 auto;
   min-height: 100%;
+  font-family: var(--font-poor-story), var(--font-hachi-maru-pop), cursive;
+  letter-spacing: normal;
 }
 
 @layer components {

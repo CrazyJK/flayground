@@ -9,6 +9,7 @@
   }
   > section {
     display: grid;
+    align-content: start;
     min-height: 0;
     overflow: hidden;
   }

@@ -3,6 +3,8 @@
   inset: 0;
   display: grid;
   grid-template-rows: minmax(4rem, auto) 1fr minmax(3rem, auto);
+  font-family: var(--font-poor-story), var(--font-hachi-maru-pop), cursive;
+  letter-spacing: normal;
 
   > header {
     overflow: auto;

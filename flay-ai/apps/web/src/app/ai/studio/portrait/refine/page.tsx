@@ -73,8 +73,8 @@ const runUrl = (id: string, file: string) => `${API}/refine/image?${query({ id, 
 
 /**
  * 얼굴 개선 — 고른 사진의 얼굴을 같은 인물의 다른 사진들을 참고해 외부 편집 모델로 다시 그린다.
- * 왼쪽: 보관한 사진과 소스의 사진(누르면 고칠 사진, 체크하면 참조). 오른쪽: ① 고칠 사진 ② 참조·모델·
- * 여백·결과 크기·지시문을 정해 실행 ③ 돌아온 결과(보낸 얼굴 · 다시 그린 얼굴 · 원본에 붙인 것)를 견주고
+ * 왼쪽: 보관한 사진과 소스의 사진(누르면 고칠 사진, 체크하면 참조). 가운데: ① 고칠 사진 ② 참조·모델·
+ * 여백·결과 크기·지시문을 정해 실행. 오른쪽: ③ 돌아온 결과(보낸 얼굴 · 다시 그린 얼굴 · 원본에 붙인 것)를 견주고
  * 고른 것만 보관한다. 실행을 누를 때만 얼굴 둘레를 잘라 OpenRouter 로 보낸다.
  */
 export default function RefinePage() {
@@ -256,7 +256,7 @@ export default function RefinePage() {
       <AppHeader active="refine" />
       {dragOver && <DropOverlay reject={dragReject} />}
 
-      <main className="flex-1 min-h-0 grid grid-cols-[45%_minmax(0,1fr)] gap-4 p-4 font-sans">
+      <main className="flex-1 min-h-0 grid grid-cols-[36%_minmax(0,1fr)_minmax(0,1.2fr)] gap-4 p-4 font-sans">
         {/* 왼쪽 — 고를 수 있는 사진 */}
         <aside className={`${CARD} min-h-0 overflow-y-auto`}>
           <div className="flex items-center gap-2">
@@ -317,7 +317,7 @@ export default function RefinePage() {
           ))}
         </aside>
 
-        {/* 오른쪽 — 고칠 사진 · 설정 · 결과 */}
+        {/* 가운데 — 고칠 사진 · 설정 */}
         <div className="min-h-0 overflow-y-auto flex flex-col gap-4">
           {error && <p className="text-xs text-destructive">{error}</p>}
           {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
@@ -471,6 +471,10 @@ export default function RefinePage() {
             </section>
           )}
 
+        </div>
+
+        {/* 오른쪽 — 결과 */}
+        <div className="min-h-0 overflow-y-auto">
           {target && (
             <section className={CARD}>
               <div className="flex items-center gap-3 flex-wrap">

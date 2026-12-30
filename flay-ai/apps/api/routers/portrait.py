@@ -43,6 +43,16 @@
   POST /results/enhance/keep  (json: {file, keys: [..]}) -> {saved: [파일 이름]} — 고른 조합을 enhanced_dir 에 저장
   GET  /results/{file}  -> 보관한 PNG
   DELETE /results/{file}  -> {deleted} — 그 사진으로 만든 조합도 지운다(enhanced_dir 에 저장한 것은 남는다)
+
+얼굴 개선(처리 본체는 packages.photo.refine — 얼굴 둘레와 참조 얼굴들을 OpenRouter 로 보내 다시 그린다):
+  GET  /refine  -> {images: [{kind: result | source, name}], runs: [결과], configured: 키가 있는지, model,
+                 zdr, max_refs, resolutions: [..], resolution, margin, prompt} — 뒤의 셋은 처음 값
+  POST /refine/run  (json: {target: {kind, name}, refs: [{kind, name}], margin, resolution, prompt})
+                 -> 결과 {id, created, target, refs, margin, resolution, prompt, model, provider, cost, side,
+                 width, height, sim_before, sim_after} — 모델이 그릴 때까지 기다린다
+  GET  /refine/image?id&file  -> 결과의 PNG(file: in = 보낸 얼굴 | face = 돌아온 얼굴 | whole = 원본에 붙인 것)
+  POST /refine/keep  (json: {id, files: [face | whole]}) -> {saved: [파일 이름]}
+  DELETE /refine/runs/{id}  -> {deleted}
 """
 
 from __future__ import annotations
@@ -61,6 +71,7 @@ from apps.api.deps import require_local
 from apps.api.routers._gpu import gpu_busy
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
 from packages.photo import portrait as P
+from packages.photo import refine as R
 from packages.photo.cutout import CutoutError
 from packages.photo.face import FaceRestoreError, face_models
 from packages.photo.portrait import PortraitError
@@ -200,6 +211,30 @@ class KeepEnhancedRequest(BaseModel):
 
     file: str = Field(min_length=1, max_length=300)
     keys: list[str] = Field(min_length=1, max_length=P.MAX_VARIANTS)
+
+
+class Photo(BaseModel):
+    """사진 하나 — kind 가 result 면 보관한 사진의 파일 이름, source 면 소스 이름."""
+
+    kind: str
+    name: str = Field(min_length=1, max_length=300)
+
+
+class RefineRequest(BaseModel):
+    """얼굴 개선 한 번 — 고칠 사진과 참조 사진들의 얼굴 둘레를 외부 모델에 보낸다."""
+
+    target: Photo
+    refs: list[Photo] = Field(max_length=16)
+    margin: float
+    resolution: str
+    prompt: str = Field(min_length=1, max_length=R.MAX_PROMPT)
+
+
+class RefineKeepRequest(BaseModel):
+    """보관할 얼굴 개선 결과의 그림들."""
+
+    id: str
+    files: list[str] = Field(min_length=1, max_length=len(R.KEEPABLE))
 
 
 @router.get("/sources")
@@ -481,3 +516,68 @@ def delete_result(request: Request, file: str) -> dict[str, str]:
     except PortraitError as e:
         raise HTTPException(404, str(e)) from e
     return {"deleted": file}
+
+
+@router.get("/refine")
+def refine_info() -> dict[str, Any]:
+    """얼굴 개선 화면이 쓸 값 — 고를 수 있는 사진, 지금까지 돌린 결과, 설정의 처음 값."""
+    cfg = R.refine_config()
+    return {
+        "images": R.list_images(),
+        "runs": R.list_runs(),
+        "configured": bool(R.api_key()),
+        "model": cfg["model"],
+        "zdr": bool(cfg["zdr"]),
+        "max_refs": int(cfg["max_refs"]),
+        "resolutions": list(R.RESOLUTIONS),
+        "resolution": cfg["resolution"],
+        "margin": float(cfg["margin"]),
+        "prompt": cfg["prompt"],
+    }
+
+
+@router.post("/refine/run")
+def refine_run(request: Request, body: RefineRequest) -> dict[str, Any]:
+    """고칠 사진과 참조 사진들의 얼굴 둘레를 외부 모델에 보내 얼굴을 다시 그린다(끝날 때까지 기다린다)."""
+    _localhost_only(request)
+    _gpu_free("faces")
+    try:
+        return R.run(
+            body.target.model_dump(),
+            [ref.model_dump() for ref in body.refs],
+            body.margin,
+            body.resolution,
+            body.prompt,
+        )
+    except PortraitError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/refine/image")
+def refine_image(id: str, file: str) -> FileResponse:
+    """얼굴 개선 결과의 그림. 없으면 404."""
+    try:
+        return FileResponse(R.run_file(id, file))
+    except PortraitError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.post("/refine/keep")
+def refine_keep(request: Request, body: RefineKeepRequest) -> dict[str, Any]:
+    """얼굴 개선 결과의 그림을 결과 폴더에 보관한다."""
+    _localhost_only(request)
+    try:
+        return {"saved": R.keep(body.id, body.files)}
+    except PortraitError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.delete("/refine/runs/{run_id}")
+def refine_delete(request: Request, run_id: str) -> dict[str, str]:
+    """얼굴 개선 결과 하나를 지운다(보관한 사진은 그대로). 없으면 404."""
+    _localhost_only(request)
+    try:
+        R.delete_run(run_id)
+    except PortraitError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"deleted": run_id}

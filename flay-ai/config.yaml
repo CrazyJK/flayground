@@ -232,6 +232,27 @@ photo:
     candidates:  40            # 영상 하나에서 고를 후보 수 상한
     min_gap_sec: 2.0           # 긴 영상에서 후보끼리 떨어져야 하는 시간(초) — 비슷한 장면이 겹치지 않게
     live_min_gap_sec: 0.3      # 짧은 영상(라이브 포토)에서의 같은 값
+    # 얼굴 개선 — 고른 사진의 얼굴 둘레와 같은 인물의 참조 사진들을 외부 편집 모델(OpenRouter)에 보내 얼굴을 다시 그린다.
+    # 사진이 인터넷으로 나가는 유일한 기능이다 — 화면에서 실행을 누를 때만, 얼굴 둘레만 잘라 보낸다.
+    refine:
+      api_url:   "https://openrouter.ai/api/v1/images"
+      model:     "bytedance-seed/seedream-5-5"   # 참조 사진을 여러 장 받는 편집 모델
+      key_env:   "OPENROUTER_API_KEY"   # API 키를 읽을 환경 변수
+      key_file:  ".env.openrouter"      # 환경 변수가 없으면 읽을 파일(gitignore — 키만 한 줄)
+      zdr:       true          # 보낸 사진을 보관하지 않는 제공사로만 보낸다(그런 제공사가 없으면 요청이 실패한다)
+      resolution: "2K"         # 결과 크기의 처음 값 — 1K · 1.5K · 2K (클수록 비싸다)
+      max_refs:  9             # 참조 사진 수 상한(모델은 고칠 사진까지 10장을 받는다)
+      margin:    2.0           # 자를 때 한 변 = 얼굴 크기 × 이 배수(처음 값)
+      timeout_sec: 300
+      # 처음 지시문 — 첫 사진이 고칠 얼굴, 나머지가 참조
+      prompt: >-
+        Enhance the first image. Keep its composition, pose, facial expression, gaze direction,
+        lighting, colors, hair, clothing and background exactly as they are. Only bring the face
+        into sharp focus and restore natural fine detail in the skin, eyes, eyelashes, eyebrows
+        and lips. The other images show the same person and are references for the true facial
+        details; do not copy their pose, expression, lighting or background. Do not change the
+        face shape, the proportions of the facial features, the age or the makeup. Photorealistic,
+        no retouching, no smoothing.
   # 지시형 편집 — 사진 + 지시문 -> 편집된 사진. 편집 모델은 ComfyUI 가 돌리고, 첫 편집 때 띄워 켜 둔다.
   edit:
     comfy_dir:   "C:/kamoru/Apps/ComfyUI_windows_portable"  # python_embeded/ 와 ComfyUI/ 가 있는 폴더

@@ -15,6 +15,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/ai/studio/merge` | `src/app/ai/studio/merge/page.tsx` | 사진 합성 — 배경 사진과 대상 사진을 한 장으로 (헤더의 "사진 합성") |
 | `/ai/studio/gallery` | `src/app/ai/studio/gallery/page.tsx` | 편집 결과 갤러리 창(팝업 전용 — 내용은 `studio/edit/Gallery.tsx`) |
 | `/ai/studio/portrait` | `src/app/ai/studio/portrait/page.tsx` | 인물 사진 뽑기 — 서버 소스 폴더의 사진·영상에서 (헤더의 "인물 뽑기") |
+| `/ai/studio/portrait/refine` | `src/app/ai/studio/portrait/refine/page.tsx` | 얼굴 개선 — 고른 사진의 얼굴을 같은 인물의 참조 사진을 근거로 외부 편집 모델(OpenRouter)이 다시 그린다. 사진이 인터넷으로 나가는 유일한 화면 (헤더의 "얼굴 개선") |
 | `/ai/studio/ico` | `src/app/ai/studio/ico/page.tsx` | 이미지 → 멀티해상도 ICO 생성 (헤더의 "ICO 만들기") |
 | `/ai/diary` | `src/app/ai/diary/page.tsx` | 일기형 대화 + 첨부 미디어(뷰 전환) |
 | `/ai/talk` | `src/app/ai/talk/page.tsx` | 일상 대화 챗봇 (SSE 스트리밍, 대화 목록·설정 패널) |

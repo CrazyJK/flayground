@@ -13,6 +13,7 @@ import pytest
 from packages.photo import cutout as C
 from packages.photo import face as F
 from packages.photo import portrait as P
+from packages.photo import refine as R
 
 
 def test_group_sources_pairs_photo_and_video_of_same_name() -> None:
@@ -418,3 +419,119 @@ def test_allowed_enhances_follows_upscale_limits():
     # 입력 한도를 넘으면 끔만
     side = int(C.MAX_UPSCALE_IN**0.5) + 10
     assert P.allowed_enhances(side, side) == [0]
+
+
+# --- 얼굴 개선(packages.photo.refine) — 얼굴 검출과 모델 호출은 바꿔 끼운다 ---
+
+REFINE_CFG = {
+    "api_url": "https://example.invalid/images",
+    "model": "m",
+    "key_env": "FLAY_TEST_NO_SUCH_KEY",
+    "key_file": "no-such-key-file",
+    "zdr": True,
+    "resolution": "2K",
+    "max_refs": 2,
+    "margin": 2.0,
+    "timeout_sec": 1,
+    "prompt": "p",
+}
+
+
+def test_paste_back_keeps_the_photo_when_the_drawn_face_is_the_same() -> None:
+    photo = np.random.default_rng(0).integers(0, 255, (300, 400, 3), np.uint8)
+    box = (100, 50, 300, 250)
+    drawn = photo[50:250, 100:300].repeat(2, 0).repeat(2, 1)  # 같은 그림을 2배로 돌려받은 셈
+    kps = np.array([[170, 120], [230, 120], [200, 150], [180, 180], [220, 180]], np.float32)
+    out = R.paste_back(photo, box, drawn, kps, None)
+    assert out.shape == photo.shape
+    assert np.abs(out.astype(int) - photo).max() <= 2
+    # 다섯 점이 제자리면 돌리거나 옮기지 않는다
+    drawn_kps = (kps - [100, 50]) * 2
+    out = R.paste_back(photo, box, drawn, kps, drawn_kps)
+    assert np.abs(out[100:200, 150:250].astype(int) - photo[100:200, 150:250]).mean() <= 8
+    # 범위 밖은 건드리지 않는다
+    white = np.full_like(drawn, 255)
+    out = R.paste_back(photo, box, white, kps, None)
+    assert (out[:50] == photo[:50]).all() and (out[150, 200] == 255).all()
+
+
+def test_build_request_sends_images_as_data_urls_and_denies_training(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(R, "refine_config", lambda: REFINE_CFG)
+    body = R.build_request("fix", "1K", [b"a", b"b"])
+    assert body["model"] == "m" and body["prompt"] == "fix" and body["resolution"] == "1K"
+    urls = [ref["image_url"]["url"] for ref in body["input_references"]]
+    assert urls == ["data:image/jpeg;base64,YQ==", "data:image/jpeg;base64,Yg=="]
+    assert body["provider"] == {"data_collection": "deny", "zdr": True}
+
+
+@pytest.fixture
+def refining(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """보관한 사진 두 장을 두고, 얼굴 검출과 모델 호출을 바꿔 끼운다. 모델에 보낸 본문들을 돌려준다."""
+    monkeypatch.setattr(R, "refine_config", lambda: REFINE_CFG)
+    monkeypatch.setattr(R, "api_key", lambda: "k")
+    photo = np.full((200, 300, 3), 90, np.uint8)
+    for name in ("one.png", "two.png"):
+        (P.result_dir() / name).write_bytes(P._encode(photo, ".png"))
+    face = {
+        "box": [100.0, 50.0, 180.0, 130.0],
+        "kps": np.array([[120, 80], [160, 80], [140, 100], [125, 115], [155, 115]], np.float32),
+        "score": 0.9,
+        "embedding": np.array([1, 0], np.float32),
+    }
+    monkeypatch.setattr(P, "detect_faces", lambda rgb, min_face=0.0: [face])
+    sent: list[dict[str, Any]] = []
+
+    def call(body: dict[str, Any]) -> tuple[np.ndarray, float, str]:
+        sent.append(body)
+        return np.full((512, 512, 3), 200, np.uint8), 0.03, "Seed"
+
+    monkeypatch.setattr(R, "_call_model", call)
+    return sent
+
+
+def test_refine_run_sends_face_crops_and_saves_three_pictures(
+    refining: list[dict[str, Any]],
+) -> None:
+    target = {"kind": "result", "name": "one.png"}
+    meta = R.run(target, [{"kind": "result", "name": "two.png"}], 2.0, "2K", " fix ")
+    assert len(refining) == 1 and len(refining[0]["input_references"]) == 2
+    assert refining[0]["prompt"] == "fix"
+    assert meta["side"] == 160 and (meta["width"], meta["height"]) == (512, 512)
+    assert meta["sim_before"] == pytest.approx(1.0) and meta["sim_after"] == pytest.approx(1.0)
+    assert meta["cost"] == 0.03 and meta["provider"] == "Seed"
+    # 보낸 얼굴은 1024 로 키우고, 붙인 사진은 원래 크기 그대로
+    assert P._read_rgb(R.run_file(meta["id"], "in")).shape == (1024, 1024, 3)
+    whole = P._read_rgb(R.run_file(meta["id"], "whole"))
+    assert whole.shape == (200, 300, 3)
+    assert (whole[90, 140] == 200).all() and (whole[0, 0] == 90).all()
+    assert R.list_runs() == [meta]
+
+    saved = R.keep(meta["id"], ["face", "whole"])
+    assert saved == [f"one-refine-{meta['id']}-face.png", f"one-refine-{meta['id']}-whole.png"]
+    assert {r["file"] for r in P.list_results()} >= set(saved)
+    with pytest.raises(P.PortraitError):
+        R.keep(meta["id"], ["in"])
+    R.delete_run(meta["id"])
+    assert R.list_runs() == []
+
+
+def test_refine_run_rejects_bad_values_before_sending(
+    refining: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = {"kind": "result", "name": "one.png"}
+    for args in (
+        (one, [], 9.0, "2K", "fix"),
+        (one, [], 2.0, "4K", "fix"),
+        (one, [], 2.0, "2K", "  "),
+        (one, [one, one, one], 2.0, "2K", "fix"),
+        ({"kind": "result", "name": "../x.png"}, [], 2.0, "2K", "fix"),
+        ({"kind": "else", "name": "one.png"}, [], 2.0, "2K", "fix"),
+    ):
+        with pytest.raises(P.PortraitError):
+            R.run(*args)
+    monkeypatch.setattr(R, "api_key", lambda: "")
+    with pytest.raises(P.PortraitError):
+        R.run(one, [], 2.0, "2K", "fix")
+    assert refining == []

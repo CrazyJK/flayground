@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 
 KINDS = ("result", "source")  # 사진이 있는 곳 — 보관한 사진 | 소스 폴더의 사진
 FILES = ("in", "face", "whole")  # 한 번 돌린 결과의 그림 — 보낸 얼굴 | 돌아온 얼굴 | 원본에 붙인 것
-KEEPABLE = ("face", "whole")  # 결과 폴더에 보관할 수 있는 그림
+KEEPABLE = ("face", "whole")  # 보관할 수 있는 그림
 MAX_PROMPT = 2000
 _SEND_MIN = 1024  # 고칠 얼굴은 한 변을 이 픽셀 이상으로 키워 보낸다
 _SEND_MAX = 2048  # 그리고 이 픽셀 이하로 줄여 보낸다
@@ -58,7 +58,7 @@ def refine_config() -> dict[str, Any]:
 
 
 def _find_model(model_id: str) -> dict[str, Any]:
-    """설정의 모델 하나 {id, label, zdr, max_refs, resolutions}. 없으면 PortraitError."""
+    """설정의 모델 하나 {id, label, short, zdr, max_refs, resolutions}. 없으면 PortraitError."""
     for model in refine_config()["models"]:
         if model["id"] == model_id:
             return model
@@ -73,6 +73,13 @@ def api_key() -> str:
     if not key and path.is_file():
         key = path.read_text(encoding="utf-8").strip()
     return key
+
+
+def result_dir() -> Path:
+    """고른 결과를 보관하는 폴더(없으면 만든다)."""
+    path = repo_path(refine_config()["result_dir"])
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _runs_dir() -> Path:
@@ -367,7 +374,7 @@ def run_file(run_id: str, file: str) -> Path:
 
 
 def keep(run_id: str, files: list[str]) -> list[str]:
-    """돌린 결과의 그림을 결과 폴더에 복사한다 — 파일 이름은 고칠사진이름-refine-id-그림.png.
+    """돌린 결과의 그림을 보관 폴더에 복사한다 — 파일 이름은 고칠사진이름-refine-id-그림-모델.png.
 
     Args:
         run_id: 결과 id.
@@ -380,9 +387,10 @@ def keep(run_id: str, files: list[str]) -> list[str]:
         raise PortraitError("보관할 수 있는 그림은 face·whole 입니다")
     meta = json.loads(run_file(run_id, "in").with_name("meta.json").read_text(encoding="utf-8"))
     stem = re.sub(r"[^\w.-]", "_", Path(meta["target"]["name"]).stem)
+    short = _find_model(meta["model"])["short"]
     saved = []
     for file in files:
-        target = P.result_dir() / f"{stem}-refine-{run_id}-{file}.png"
+        target = result_dir() / f"{stem}-refine-{run_id}-{file}-{short}.png"
         shutil.copyfile(run_file(run_id, file), target)
         saved.append(target.name)
     return saved

@@ -47,8 +47,8 @@ SSE 로 알리고, 연결이 끊기면 그만둔다. GPU 를 쓰므로 무거운
 
 얼굴 개선(처리 본체는 packages.photo.refine — 얼굴 둘레와 참조 얼굴들을 OpenRouter 로 보내 다시 그린다):
   GET  /refine  -> {images: [{kind: result | source, name}], runs: [결과], configured: 키가 있는지,
-                 models: [{id, label, zdr, max_refs, resolutions: [..]}] — 첫 번째가 처음 값,
-                 resolution, margin, prompt} — 뒤의 셋은 처음 값
+                 models: [{id, label, short, zdr, max_refs, resolutions: [..]}] — 첫 번째가 처음 값,
+                 result_dir: 보관하는 폴더, resolution, margin, prompt} — 뒤의 셋은 처음 값
   POST /refine/run  (json: {target: {kind, name}, refs: [{kind, name}], margin, resolution, prompt, model})
                  -> 결과 {id, created, target, refs, margin, resolution, prompt, model, provider, cost, side,
                  width, height, sim_before, sim_after} — 모델이 그릴 때까지 기다린다
@@ -540,6 +540,7 @@ def refine_info() -> dict[str, Any]:
         "runs": R.list_runs(),
         "configured": bool(R.api_key()),
         "models": cfg["models"],
+        "result_dir": str(R.result_dir()),
         "resolution": cfg["resolution"],
         "margin": float(cfg["margin"]),
         "prompt": cfg["prompt"],
@@ -575,7 +576,7 @@ def refine_image(id: str, file: str) -> FileResponse:
 
 @router.post("/refine/keep")
 def refine_keep(request: Request, body: RefineKeepRequest) -> dict[str, Any]:
-    """얼굴 개선 결과의 그림을 결과 폴더에 보관한다."""
+    """얼굴 개선 결과의 그림을 보관 폴더(`refine.result_dir`)에 저장한다."""
     _localhost_only(request)
     try:
         return {"saved": R.keep(body.id, body.files)}

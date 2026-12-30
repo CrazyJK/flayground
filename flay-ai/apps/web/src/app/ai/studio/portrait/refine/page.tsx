@@ -35,6 +35,7 @@ type Info = {
   runs: Run[];
   configured: boolean;
   models: Model[];
+  result_dir: string;
   resolution: string;
   margin: number;
   prompt: string;
@@ -193,7 +194,7 @@ export default function RefinePage() {
     }
   };
 
-  /** 고른 그림들을 결과 폴더에 보관한다(결과마다 한 번씩 요청). */
+  /** 고른 그림들을 보관 폴더에 저장한다(결과마다 한 번씩 요청). */
   const keep = async () => {
     const byRun = new Map<string, string[]>();
     for (const key of picked) {
@@ -207,7 +208,7 @@ export default function RefinePage() {
         count += got.saved.length;
       }
       setPicked([]);
-      setNotice(`${count}장을 보관했습니다.`);
+      setNotice(`${count}장을 ${info?.result_dir} 에 보관했습니다.`);
       await load();
     } catch (e) {
       fail(e);

@@ -450,8 +450,8 @@ def test_add_source_saves_photos_without_pairing_or_overwriting(workspace: Path)
 REFINE_CFG = {
     "api_url": "https://example.invalid/images",
     "models": [
-        {"id": "m", "label": "M", "zdr": True, "max_refs": 2, "resolutions": ["1K", "2K"]},
-        {"id": "keeps", "label": "K", "zdr": False, "max_refs": 1, "resolutions": ["1K"]},
+        {"id": "m", "label": "M", "short": "mm", "zdr": True, "max_refs": 2, "resolutions": ["1K", "2K"]},
+        {"id": "keeps", "label": "K", "short": "kk", "zdr": False, "max_refs": 1, "resolutions": ["1K"]},
     ],
     "key_env": "FLAY_TEST_NO_SUCH_KEY",
     "key_file": "no-such-key-file",
@@ -495,7 +495,8 @@ def test_build_request_sends_images_as_data_urls_and_denies_training() -> None:
 @pytest.fixture
 def refining(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """보관한 사진 두 장을 두고, 얼굴 검출과 모델 호출을 바꿔 끼운다. 모델에 보낸 본문들을 돌려준다."""
-    monkeypatch.setattr(R, "refine_config", lambda: REFINE_CFG)
+    cfg = {**REFINE_CFG, "result_dir": str(workspace / "refined")}
+    monkeypatch.setattr(R, "refine_config", lambda: cfg)
     monkeypatch.setattr(R, "api_key", lambda: "k")
     photo = np.full((200, 300, 3), 90, np.uint8)
     for name in ("one.png", "two.png"):
@@ -536,8 +537,11 @@ def test_refine_run_sends_face_crops_and_saves_three_pictures(
     assert R.list_runs() == [meta]
 
     saved = R.keep(meta["id"], ["face", "whole"])
-    assert saved == [f"one-refine-{meta['id']}-face.png", f"one-refine-{meta['id']}-whole.png"]
-    assert {r["file"] for r in P.list_results()} >= set(saved)
+    name = f"one-refine-{meta['id']}"
+    assert saved == [f"{name}-face-mm.png", f"{name}-whole-mm.png"]
+    # 인물 뽑기의 결과와 섞이지 않게 따로 둔다
+    assert sorted(p.name for p in R.result_dir().iterdir()) == saved
+    assert not {r["file"] for r in P.list_results()} & set(saved)
     with pytest.raises(P.PortraitError):
         R.keep(meta["id"], ["in"])
     R.delete_run(meta["id"])

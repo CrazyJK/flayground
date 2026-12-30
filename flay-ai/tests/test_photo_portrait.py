@@ -425,12 +425,13 @@ def test_allowed_enhances_follows_upscale_limits():
 
 REFINE_CFG = {
     "api_url": "https://example.invalid/images",
-    "model": "m",
+    "models": [
+        {"id": "m", "label": "M", "zdr": True, "max_refs": 2, "resolutions": ["1K", "2K"]},
+        {"id": "keeps", "label": "K", "zdr": False, "max_refs": 1, "resolutions": ["1K"]},
+    ],
     "key_env": "FLAY_TEST_NO_SUCH_KEY",
     "key_file": "no-such-key-file",
-    "zdr": True,
     "resolution": "2K",
-    "max_refs": 2,
     "margin": 2.0,
     "timeout_sec": 1,
     "prompt": "p",
@@ -455,15 +456,16 @@ def test_paste_back_keeps_the_photo_when_the_drawn_face_is_the_same() -> None:
     assert (out[:50] == photo[:50]).all() and (out[150, 200] == 255).all()
 
 
-def test_build_request_sends_images_as_data_urls_and_denies_training(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(R, "refine_config", lambda: REFINE_CFG)
-    body = R.build_request("fix", "1K", [b"a", b"b"])
+def test_build_request_sends_images_as_data_urls_and_denies_training() -> None:
+    models: Any = REFINE_CFG["models"]
+    body = R.build_request(models[0], "fix", "1K", [b"a", b"b"])
     assert body["model"] == "m" and body["prompt"] == "fix" and body["resolution"] == "1K"
     urls = [ref["image_url"]["url"] for ref in body["input_references"]]
     assert urls == ["data:image/jpeg;base64,YQ==", "data:image/jpeg;base64,Yg=="]
     assert body["provider"] == {"data_collection": "deny", "zdr": True}
+    body = R.build_request(models[1], "fix", "1K", [b"a"])
+    assert body["model"] == "keeps"
+    assert body["provider"] == {"data_collection": "deny", "zdr": False}
 
 
 @pytest.fixture
@@ -495,9 +497,10 @@ def test_refine_run_sends_face_crops_and_saves_three_pictures(
     refining: list[dict[str, Any]],
 ) -> None:
     target = {"kind": "result", "name": "one.png"}
-    meta = R.run(target, [{"kind": "result", "name": "two.png"}], 2.0, "2K", " fix ")
+    meta = R.run(target, [{"kind": "result", "name": "two.png"}], 2.0, "2K", " fix ", "m")
     assert len(refining) == 1 and len(refining[0]["input_references"]) == 2
     assert refining[0]["prompt"] == "fix"
+    assert refining[0]["model"] == meta["model"] == "m"
     assert meta["side"] == 160 and (meta["width"], meta["height"]) == (512, 512)
     assert meta["sim_before"] == pytest.approx(1.0) and meta["sim_after"] == pytest.approx(1.0)
     assert meta["cost"] == 0.03 and meta["provider"] == "Seed"
@@ -522,16 +525,19 @@ def test_refine_run_rejects_bad_values_before_sending(
 ) -> None:
     one = {"kind": "result", "name": "one.png"}
     for args in (
-        (one, [], 9.0, "2K", "fix"),
-        (one, [], 2.0, "4K", "fix"),
-        (one, [], 2.0, "2K", "  "),
-        (one, [one, one, one], 2.0, "2K", "fix"),
-        ({"kind": "result", "name": "../x.png"}, [], 2.0, "2K", "fix"),
-        ({"kind": "else", "name": "one.png"}, [], 2.0, "2K", "fix"),
+        (one, [], 9.0, "2K", "fix", "m"),
+        (one, [], 2.0, "4K", "fix", "m"),
+        (one, [], 2.0, "2K", "fix", "keeps"),  # 그 모델에 없는 크기
+        (one, [one, one], 2.0, "1K", "fix", "keeps"),  # 그 모델의 참조 상한을 넘음
+        (one, [], 2.0, "2K", "fix", "unknown"),
+        (one, [], 2.0, "2K", "  ", "m"),
+        (one, [one, one, one], 2.0, "2K", "fix", "m"),
+        ({"kind": "result", "name": "../x.png"}, [], 2.0, "2K", "fix", "m"),
+        ({"kind": "else", "name": "one.png"}, [], 2.0, "2K", "fix", "m"),
     ):
         with pytest.raises(P.PortraitError):
             R.run(*args)
     monkeypatch.setattr(R, "api_key", lambda: "")
     with pytest.raises(P.PortraitError):
-        R.run(one, [], 2.0, "2K", "fix")
+        R.run(one, [], 2.0, "2K", "fix", "m")
     assert refining == []

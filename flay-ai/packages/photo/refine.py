@@ -15,8 +15,8 @@
      남긴다 — 다시 그린 얼굴이 본인에게서 멀어졌는지 숫자로 본다.
 
 주의: 이 저장소에서 사진이 인터넷으로 나가는 유일한 기능이다. `run` 을 부를 때만 보내고, 보낸 그림은
-모델을 돌리는 제공사의 보관 정책을 따른다(`photo.portrait.refine.zdr` 을 켜면 보관하지 않는 제공사로만
-보낸다). API 키는 환경 변수나 gitignore 된 파일에서 읽는다. 설정은 `config.yaml` 의
+모델을 돌리는 제공사의 보관 정책을 따른다(`photo.portrait.refine.models` 의 `zdr` 을 켠 모델은 보관하지
+않는 제공사로만 보낸다). API 키는 환경 변수나 gitignore 된 파일에서 읽는다. 설정은 `config.yaml` 의
 `photo.portrait.refine`.
 """
 
@@ -43,7 +43,6 @@ log = logging.getLogger(__name__)
 KINDS = ("result", "source")  # 사진이 있는 곳 — 보관한 사진 | 소스 폴더의 사진
 FILES = ("in", "face", "whole")  # 한 번 돌린 결과의 그림 — 보낸 얼굴 | 돌아온 얼굴 | 원본에 붙인 것
 KEEPABLE = ("face", "whole")  # 결과 폴더에 보관할 수 있는 그림
-RESOLUTIONS = ("1K", "1.5K", "2K")  # 모델에 청할 결과 크기
 MAX_PROMPT = 2000
 _SEND_MIN = 1024  # 고칠 얼굴은 한 변을 이 픽셀 이상으로 키워 보낸다
 _SEND_MAX = 2048  # 그리고 이 픽셀 이하로 줄여 보낸다
@@ -56,6 +55,14 @@ _REF_MAX = 1024  # 참조 얼굴은 한 변을 이 픽셀 이하로 줄여 보�
 def refine_config() -> dict[str, Any]:
     """`photo.portrait.refine` 설정."""
     return P.portrait_config()["refine"]
+
+
+def _find_model(model_id: str) -> dict[str, Any]:
+    """설정의 모델 하나 {id, label, zdr, max_refs, resolutions}. 없으면 PortraitError."""
+    for model in refine_config()["models"]:
+        if model["id"] == model_id:
+            return model
+    raise PortraitError(f"설정에 없는 모델입니다: {model_id}")
 
 
 def api_key() -> str:
@@ -165,17 +172,19 @@ def paste_back(
 # --- 모델 호출 ----------------------------------------------------
 
 
-def build_request(prompt: str, resolution: str, images: list[bytes]) -> dict[str, Any]:
+def build_request(
+    model: dict[str, Any], prompt: str, resolution: str, images: list[bytes]
+) -> dict[str, Any]:
     """OpenRouter 이미지 API(POST /api/v1/images)에 보낼 본문.
 
     Args:
+        model: 설정의 모델 하나.
         prompt: 지시문.
-        resolution: 결과 크기(`RESOLUTIONS`).
+        resolution: 결과 크기(그 모델의 `resolutions` 중 하나).
         images: 보낼 JPEG 들 — 첫 장이 고칠 얼굴, 나머지가 참조.
     """
-    cfg = refine_config()
     return {
-        "model": cfg["model"],
+        "model": model["id"],
         "prompt": prompt,
         "n": 1,
         "response_format": "b64_json",
@@ -190,7 +199,7 @@ def build_request(prompt: str, resolution: str, images: list[bytes]) -> dict[str
             for jpeg in images
         ],
         # 보낸 사진을 학습에 쓰는 제공사는 늘 빼고, zdr 을 켜면 보관하지 않는 제공사로만 보낸다
-        "provider": {"data_collection": "deny", "zdr": bool(cfg["zdr"])},
+        "provider": {"data_collection": "deny", "zdr": bool(model["zdr"])},
     }
 
 
@@ -217,8 +226,8 @@ def _call_model(body: dict[str, Any]) -> tuple[np.ndarray, float | None, str | N
             except (ValueError, KeyError, TypeError):
                 message = r.text[:200]
             hint = ""
-            if r.status_code == 404 and cfg["zdr"]:
-                hint = " — 보관하지 않는 제공사가 없을 수 있습니다(photo.portrait.refine.zdr)"
+            if r.status_code == 404 and body["provider"]["zdr"]:
+                hint = " — 보관하지 않는 제공사가 없을 수 있습니다(photo.portrait.refine.models 의 zdr)"
             raise PortraitError(f"OpenRouter 오류 {r.status_code}: {message}{hint}")
         got = r.json()
         item = got["data"][0]
@@ -244,6 +253,7 @@ def run(
     margin: float,
     resolution: str,
     prompt: str,
+    model_id: str,
 ) -> dict[str, Any]:
     """고칠 사진의 얼굴 둘레와 참조 얼굴들을 모델에 보내 다시 그리고, 결과를 작업 폴더에 남긴다.
 
@@ -251,8 +261,9 @@ def run(
         target: 고칠 사진 {kind, name}.
         refs: 참조 사진들 [{kind, name}] — 같은 인물이 또렷하게 찍힌 것. 비워도 된다.
         margin: 자를 때 한 변 = 얼굴 크기 × 이 배수.
-        resolution: 결과 크기(`RESOLUTIONS`).
+        resolution: 결과 크기(그 모델의 `resolutions` 중 하나).
         prompt: 지시문.
+        model_id: 쓸 모델(설정 `models` 의 id).
 
     Returns:
         {id, created, target, refs, margin, resolution, prompt, model, provider, cost: 달러 | None,
@@ -265,15 +276,16 @@ def run(
         PortraitError: 값이 틀림, 키 없음, 얼굴 없음, 모델 호출 실패.
     """
     cfg = refine_config()
+    model = _find_model(model_id)
     prompt = prompt.strip()
     if not P.MARGIN_RANGE[0] <= margin <= P.MARGIN_RANGE[1]:
         raise PortraitError(f"여백은 {P.MARGIN_RANGE[0]}~{P.MARGIN_RANGE[1]} 이어야 합니다")
-    if resolution not in RESOLUTIONS:
-        raise PortraitError("결과 크기는 1K·1.5K·2K 중 하나여야 합니다")
+    if resolution not in model["resolutions"]:
+        raise PortraitError(f"결과 크기는 {'·'.join(model['resolutions'])} 중 하나여야 합니다")
     if not prompt or len(prompt) > MAX_PROMPT:
         raise PortraitError(f"지시문은 1~{MAX_PROMPT}자여야 합니다")
-    if len(refs) > int(cfg["max_refs"]):
-        raise PortraitError(f"참조 사진은 {cfg['max_refs']}장까지입니다")
+    if len(refs) > int(model["max_refs"]):
+        raise PortraitError(f"참조 사진은 {model['max_refs']}장까지입니다")
     if not api_key():
         raise PortraitError(
             f"OpenRouter API 키가 없습니다 — 환경 변수 {cfg['key_env']} 나 {cfg['key_file']} 파일에 넣어 주세요"
@@ -299,7 +311,7 @@ def run(
         images.append(P._encode(_fit(rgb[ry1:ry2, rx1:rx2], 1, _REF_MAX), ".jpg"))
         ref_embeddings.append(found["embedding"])
 
-    drawn, cost, provider = _call_model(build_request(prompt, resolution, images))
+    drawn, cost, provider = _call_model(build_request(model, prompt, resolution, images))
 
     # 다시 그린 얼굴 — 참조와 닮은 정도를 재고, 원래 사진에 붙인다
     drawn_faces = P.detect_faces(drawn)
@@ -323,7 +335,7 @@ def run(
         "margin": margin,
         "resolution": resolution,
         "prompt": prompt,
-        "model": cfg["model"],
+        "model": model_id,
         "provider": provider,
         "cost": cost,
         "side": box[2] - box[0],

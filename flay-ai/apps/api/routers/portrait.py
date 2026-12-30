@@ -45,9 +45,10 @@
   DELETE /results/{file}  -> {deleted} — 그 사진으로 만든 조합도 지운다(enhanced_dir 에 저장한 것은 남는다)
 
 얼굴 개선(처리 본체는 packages.photo.refine — 얼굴 둘레와 참조 얼굴들을 OpenRouter 로 보내 다시 그린다):
-  GET  /refine  -> {images: [{kind: result | source, name}], runs: [결과], configured: 키가 있는지, model,
-                 zdr, max_refs, resolutions: [..], resolution, margin, prompt} — 뒤의 셋은 처음 값
-  POST /refine/run  (json: {target: {kind, name}, refs: [{kind, name}], margin, resolution, prompt})
+  GET  /refine  -> {images: [{kind: result | source, name}], runs: [결과], configured: 키가 있는지,
+                 models: [{id, label, zdr, max_refs, resolutions: [..]}] — 첫 번째가 처음 값,
+                 resolution, margin, prompt} — 뒤의 셋은 처음 값
+  POST /refine/run  (json: {target: {kind, name}, refs: [{kind, name}], margin, resolution, prompt, model})
                  -> 결과 {id, created, target, refs, margin, resolution, prompt, model, provider, cost, side,
                  width, height, sim_before, sim_after} — 모델이 그릴 때까지 기다린다
   GET  /refine/image?id&file  -> 결과의 PNG(file: in = 보낸 얼굴 | face = 돌아온 얼굴 | whole = 원본에 붙인 것)
@@ -228,6 +229,7 @@ class RefineRequest(BaseModel):
     margin: float
     resolution: str
     prompt: str = Field(min_length=1, max_length=R.MAX_PROMPT)
+    model: str
 
 
 class RefineKeepRequest(BaseModel):
@@ -526,10 +528,7 @@ def refine_info() -> dict[str, Any]:
         "images": R.list_images(),
         "runs": R.list_runs(),
         "configured": bool(R.api_key()),
-        "model": cfg["model"],
-        "zdr": bool(cfg["zdr"]),
-        "max_refs": int(cfg["max_refs"]),
-        "resolutions": list(R.RESOLUTIONS),
+        "models": cfg["models"],
         "resolution": cfg["resolution"],
         "margin": float(cfg["margin"]),
         "prompt": cfg["prompt"],
@@ -548,6 +547,7 @@ def refine_run(request: Request, body: RefineRequest) -> dict[str, Any]:
             body.margin,
             body.resolution,
             body.prompt,
+            body.model,
         )
     except PortraitError as e:
         raise HTTPException(400, str(e)) from e

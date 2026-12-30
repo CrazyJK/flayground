@@ -236,12 +236,17 @@ photo:
     # 사진이 인터넷으로 나가는 유일한 기능이다 — 화면에서 실행을 누를 때만, 얼굴 둘레만 잘라 보낸다.
     refine:
       api_url:   "https://openrouter.ai/api/v1/images"
-      model:     "bytedance-seed/seedream-5-5"   # 참조 사진을 여러 장 받는 편집 모델
       key_env:   "OPENROUTER_API_KEY"   # API 키를 읽을 환경 변수
       key_file:  ".env.openrouter"      # 환경 변수가 없으면 읽을 파일(gitignore — 키만 한 줄)
-      zdr:       true          # 보낸 사진을 보관하지 않는 제공사로만 보낸다(그런 제공사가 없으면 요청이 실패한다)
-      resolution: "2K"         # 결과 크기의 처음 값 — 1K · 1.5K · 2K (클수록 비싸다)
-      max_refs:  9             # 참조 사진 수 상한(모델은 고칠 사진까지 10장을 받는다)
+      # 화면에서 고를 수 있는 편집 모델(참조 사진을 여러 장 받는 것) — 첫 번째가 처음 값
+      #   zdr: true 면 보낸 사진을 보관하지 않는 제공사로만 보낸다(그런 제공사가 없으면 요청이 실패한다)
+      #   max_refs: 참조 사진 수 상한(고칠 사진은 빼고) · resolutions: 고를 수 있는 결과 크기(클수록 비싸다)
+      models:
+        - {id: "google/gemini-nano-banana-3", label: "Gemini Nano Banana 3", zdr: true, max_refs: 9, resolutions: ["1K", "2K"]}
+        - {id: "krea/k3-edit", label: "Krea K3 Edit", zdr: true, max_refs: 7, resolutions: ["1K", "2K"]}
+        # 이 모델의 제공사는 보낸 사진을 보관한다(학습에는 쓰지 않는다)
+        - {id: "bytedance-seed/seedream-5-5", label: "Seedream 5.5", zdr: false, max_refs: 9, resolutions: ["1K", "1.5K", "2K"]}
+      resolution: "2K"         # 결과 크기의 처음 값 — 모든 모델의 resolutions 에 있어야 한다
       margin:    2.0           # 자를 때 한 변 = 얼굴 크기 × 이 배수(처음 값)
       timeout_sec: 300
       # 처음 지시문 — 첫 사진이 고칠 얼굴, 나머지가 참조

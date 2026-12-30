@@ -26,14 +26,13 @@ type Run = {
   sim_before: number | null;
   sim_after: number | null;
 };
+/** 고를 수 있는 편집 모델 — zdr 이 false 면 제공사가 보낸 사진을 보관할 수 있다 */
+type Model = { id: string; label: string; zdr: boolean; max_refs: number; resolutions: string[] };
 type Info = {
   images: Photo[];
   runs: Run[];
   configured: boolean;
-  model: string;
-  zdr: boolean;
-  max_refs: number;
-  resolutions: string[];
+  models: Model[];
   resolution: string;
   margin: number;
   prompt: string;
@@ -49,6 +48,14 @@ const PICTURES: [string, string, boolean][] = [
 ];
 const MARGIN_RANGE = [1.2, 4] as const; // 여백 슬라이더 범위(서버가 받는 범위 안)
 
+/** 모델·결과 크기를 고르는 단추의 모양. */
+const choiceClass = (on: boolean) =>
+  `rounded-lg border px-3 py-1 text-xs cursor-pointer active:scale-95 transition-transform ${
+    on
+      ? "border-primary bg-primary text-primary-foreground"
+      : "border-border text-muted-foreground hover:text-foreground"
+  }`;
+
 /** 두 사진이 같은 것인지. */
 const same = (a: Photo, b: Photo) => a.kind === b.kind && a.name === b.name;
 
@@ -63,14 +70,15 @@ const runUrl = (id: string, file: string) => `${API}/refine/image?${query({ id, 
 
 /**
  * 얼굴 개선 — 고른 사진의 얼굴을 같은 인물의 다른 사진들을 참고해 외부 편집 모델로 다시 그린다.
- * 왼쪽: 보관한 사진과 소스의 사진(누르면 고칠 사진, 체크하면 참조). 오른쪽: ① 고칠 사진 ② 참조·여백·
- * 결과 크기·지시문을 정해 실행 ③ 돌아온 결과(보낸 얼굴 · 다시 그린 얼굴 · 원본에 붙인 것)를 견주고
+ * 왼쪽: 보관한 사진과 소스의 사진(누르면 고칠 사진, 체크하면 참조). 오른쪽: ① 고칠 사진 ② 참조·모델·
+ * 여백·결과 크기·지시문을 정해 실행 ③ 돌아온 결과(보낸 얼굴 · 다시 그린 얼굴 · 원본에 붙인 것)를 견주고
  * 고른 것만 보관한다. 실행을 누를 때만 얼굴 둘레를 잘라 OpenRouter 로 보낸다.
  */
 export default function RefinePage() {
   const [info, setInfo] = useState<Info | null>(null);
   const [target, setTarget] = useState<Photo | null>(null);
   const [refs, setRefs] = useState<Photo[]>([]);
+  const [modelId, setModelId] = useState("");
   const [margin, setMargin] = useState(2);
   const [resolution, setResolution] = useState("2K");
   const [prompt, setPrompt] = useState("");
@@ -79,6 +87,8 @@ export default function RefinePage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [zoom, setZoom] = useState<{ items: ZoomItem[]; index: number } | null>(null);
+
+  const model = info?.models.find((m) => m.id === modelId);
 
   /** 실패한 일을 화면에 알린다. */
   const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
@@ -99,6 +109,7 @@ export default function RefinePage() {
   useEffect(() => {
     load().then((got) => {
       if (!got) return;
+      setModelId(got.models[0].id);
       setMargin(got.margin);
       setResolution(got.resolution);
       setPrompt(got.prompt);
@@ -124,8 +135,17 @@ export default function RefinePage() {
   const toggleRef = (photo: Photo) =>
     setRefs((prev) => {
       if (prev.some((r) => same(r, photo))) return prev.filter((r) => !same(r, photo));
-      return prev.length < (info?.max_refs ?? 0) ? [...prev, photo] : prev;
+      return prev.length < (model?.max_refs ?? 0) ? [...prev, photo] : prev;
     });
+
+  /**
+   * 모델을 고른다 — 고른 결과 크기를 그 모델이 받지 않으면 처음 값으로 되돌린다.
+   * @param next 고른 모델
+   */
+  const pickModel = (next: Model) => {
+    setModelId(next.id);
+    if (info && !next.resolutions.includes(resolution)) setResolution(info.resolution);
+  };
 
   /** 고칠 사진과 참조의 얼굴 둘레를 모델에 보내 얼굴을 다시 그린다. */
   const run = async () => {
@@ -134,7 +154,7 @@ export default function RefinePage() {
     setNotice("");
     setRunning(true);
     try {
-      await call<Run>("/refine/run", "POST", { target, refs, margin, resolution, prompt });
+      await call<Run>("/refine/run", "POST", { target, refs, margin, resolution, prompt, model: modelId });
       await load();
     } catch (e) {
       fail(e);
@@ -291,13 +311,17 @@ export default function RefinePage() {
             </section>
           )}
 
-          {target && info && (
+          {target && info && model && (
             <section className={CARD}>
               <h2 className={HEADING}>② 설정</h2>
               <div className="mt-3 flex flex-col gap-3">
                 <div className="flex items-start gap-2">
-                  <span className="w-20 pt-1 text-xs text-muted-foreground">
-                    참조 {refs.length}/{info.max_refs}
+                  <span
+                    className={`w-20 pt-1 text-xs ${
+                      refs.length > model.max_refs ? "text-destructive" : "text-muted-foreground"
+                    }`}
+                  >
+                    참조 {refs.length}/{model.max_refs}
                   </span>
                   <div className="flex flex-wrap gap-2">
                     {refs.length === 0 && (
@@ -327,6 +351,23 @@ export default function RefinePage() {
                     ))}
                   </div>
                 </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="w-20 text-xs text-muted-foreground">모델</span>
+                  {info.models.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      aria-pressed={m.id === modelId}
+                      onClick={() => pickModel(m)}
+                      className={choiceClass(m.id === modelId)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                  {!model.zdr && (
+                    <span className="text-xs text-destructive">제공사가 보낸 사진을 보관할 수 있습니다</span>
+                  )}
+                </div>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="w-20">여백</span>
                   <input
@@ -341,17 +382,13 @@ export default function RefinePage() {
                 </label>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="w-20 text-xs text-muted-foreground">결과 크기</span>
-                  {info.resolutions.map((value) => (
+                  {model.resolutions.map((value) => (
                     <button
                       key={value}
                       type="button"
                       aria-pressed={resolution === value}
                       onClick={() => setResolution(value)}
-                      className={`rounded-lg border px-3 py-1 text-xs cursor-pointer active:scale-95 transition-transform ${
-                        resolution === value
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border text-muted-foreground hover:text-foreground"
-                      }`}
+                      className={choiceClass(resolution === value)}
                     >
                       {value}
                     </button>
@@ -383,14 +420,16 @@ export default function RefinePage() {
                 <button
                   type="button"
                   className={PRIMARY_BUTTON}
-                  disabled={running || !info.configured || !prompt.trim()}
+                  disabled={
+                    running || !info.configured || !prompt.trim() || refs.length > model.max_refs
+                  }
                   onClick={run}
                 >
                   {running ? "그리는 중…" : "얼굴 다시 그리기"}
                 </button>
                 <span className="text-xs text-muted-foreground">
-                  누르면 고칠 사진과 참조 {refs.length}장의 얼굴 둘레만 잘라 OpenRouter({info.model})로
-                  보냅니다. {info.zdr ? "보관하지 않는 제공사로만 보냅니다." : "제공사가 보관할 수 있습니다."}
+                  누르면 고칠 사진과 참조 {refs.length}장의 얼굴 둘레만 잘라 OpenRouter({model.id})로
+                  보냅니다. {model.zdr ? "보관하지 않는 제공사로만 보냅니다." : "제공사가 보관할 수 있습니다."}
                 </span>
               </div>
             </section>
@@ -417,7 +456,10 @@ export default function RefinePage() {
                   <div key={r.id} className="rounded-lg border border-border p-3">
                     <div className="flex items-center gap-2">
                       <p className="text-xs tabular-nums">
-                        참조 {r.refs.length}장 · {r.resolution} · 여백 {r.margin.toFixed(1)}배 · 닮음{" "}
+                        <span className="font-semibold">
+                          {info?.models.find((m) => m.id === r.model)?.label ?? r.model}
+                        </span>{" "}
+                        · 참조 {r.refs.length}장 · {r.resolution} · 여백 {r.margin.toFixed(1)}배 · 닮음{" "}
                         {r.sim_before === null ? "–" : r.sim_before.toFixed(2)} →{" "}
                         <span className="font-semibold">
                           {r.sim_after === null ? "얼굴 못 찾음" : r.sim_after.toFixed(2)}

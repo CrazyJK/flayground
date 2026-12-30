@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import AppHeader from "../../../../_components/AppHeader";
+import { failure } from "../../../../_components/api";
+import { DropOverlay, useImageDropPaste } from "../../../../_components/useImageDropPaste";
 import { SMALL_BUTTON } from "../../ui";
 import { API, call, query } from "../api";
 import { CARD, HEADING, PRIMARY_BUTTON } from "../shared";
@@ -78,6 +80,7 @@ export default function RefinePage() {
   const [info, setInfo] = useState<Info | null>(null);
   const [target, setTarget] = useState<Photo | null>(null);
   const [refs, setRefs] = useState<Photo[]>([]);
+  const [added, setAdded] = useState<string[]>([]); // 이 화면에서 끌어다 놓은 소스의 이름들(최근 것부터)
   const [modelId, setModelId] = useState("");
   const [margin, setMargin] = useState(2);
   const [resolution, setResolution] = useState("2K");
@@ -115,6 +118,33 @@ export default function RefinePage() {
       setPrompt(got.prompt);
     });
   }, [load]);
+
+  /**
+   * 사진들을 소스 폴더에 올리고 목록 맨 위에 보인다 — 받지 못한 사진이 있으면 그 까닭을 알린다.
+   * @param files 올릴 사진들
+   */
+  const addPhotos = async (files: File[]) => {
+    setError("");
+    setNotice(`사진 ${files.length}장을 올리는 중…`);
+    const names: string[] = [];
+    const failed: string[] = [];
+    for (const file of files) {
+      const body = new FormData();
+      body.append("file", file);
+      try {
+        const r = await fetch(`${API}/sources`, { method: "POST", body });
+        if (!r.ok) throw await failure(r);
+        names.unshift(((await r.json()) as { name: string }).name);
+      } catch (e) {
+        failed.push(e instanceof Error ? e.message : String(e));
+      }
+    }
+    setAdded((prev) => [...new Set([...names, ...prev])]);
+    setNotice(names.length > 0 ? `사진 ${names.length}장을 추가했습니다.` : "");
+    if (failed.length > 0) setError(failed.join(" / "));
+    await load();
+  };
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((_, files) => void addPhotos(files));
 
   /**
    * 고칠 사진을 고른다 — 참조에 들어 있었으면 뺀다.
@@ -212,14 +242,18 @@ export default function RefinePage() {
   }, [zoom]);
 
   const runs = info && target ? info.runs.filter((r) => same(r.target, target)) : [];
+  const sources = info?.images.filter((p) => p.kind === "source") ?? [];
+  const fresh = added.flatMap((name) => sources.filter((p) => p.name === name));
   const groups: [string, Photo[]][] = [
+    ...(fresh.length > 0 ? [["추가한 사진", fresh] as [string, Photo[]]] : []),
     ["보관한 사진", info?.images.filter((p) => p.kind === "result") ?? []],
-    ["소스의 사진", info?.images.filter((p) => p.kind === "source") ?? []],
+    ["소스의 사진", sources.filter((p) => !added.includes(p.name))],
   ];
 
   return (
-    <div className="relative flex-1 flex flex-col min-h-0">
+    <div className="relative flex-1 flex flex-col min-h-0" {...dropProps}>
       <AppHeader active="refine" />
+      {dragOver && <DropOverlay reject={dragReject} />}
 
       <main className="flex-1 min-h-0 grid grid-cols-[45%_minmax(0,1fr)] gap-4 p-4 font-sans">
         {/* 왼쪽 — 고를 수 있는 사진 */}
@@ -232,6 +266,7 @@ export default function RefinePage() {
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             사진을 누르면 고칠 사진이 되고, 참조에 체크하면 같은 인물의 참고 사진으로 함께 보냅니다.
+            탐색기에서 사진을 이 화면에 끌어다 놓으면 소스 폴더에 추가됩니다.
           </p>
           {groups.map(([title, photos]) => (
             <div key={title} className="mt-4">

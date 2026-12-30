@@ -311,6 +311,48 @@ def _source(name: str) -> dict[str, Any]:
     raise PortraitError(f"소스를 찾을 수 없습니다: {name}")
 
 
+def add_source(filename: str, data: bytes) -> str:
+    """사진 하나를 소스 폴더에 받은 그대로 저장한다.
+
+    같은 이름의 같은 파일이 이미 있으면 새로 저장하지 않는다. 확장자를 뺀 이름이 같은 다른 파일이 있으면
+    그것과 라이브 포토로 묶이지 않게 뒤에 번호를 붙인다.
+
+    Args:
+        filename: 올린 파일의 이름(경로가 섞여 있으면 마지막 이름만 쓴다).
+        data: 파일 내용.
+
+    Returns:
+        그 사진의 소스 이름(`group_sources` 의 name — 이미 있던 라이브 포토의 사진이면 확장자를 뺀 이름).
+
+    Raises:
+        PortraitError: 받지 않는 종류, 너무 큰 파일, 읽지 못하는 사진.
+    """
+    from packages.photo.cutout import MAX_BYTES, CutoutError, _load_image
+
+    base = re.split(r"[\\/]", filename)[-1]
+    ext = Path(base).suffix.lower()
+    if ext not in IMAGE_EXT:
+        raise PortraitError(f"사진은 {'·'.join(e[1:] for e in IMAGE_EXT)} 만 올릴 수 있습니다: {base}")
+    if len(data) > MAX_BYTES:
+        raise PortraitError(f"파일이 너무 큽니다(최대 {MAX_BYTES // (1024 * 1024)}MB): {base}")
+    try:
+        _load_image(data)
+    except CutoutError as e:
+        raise PortraitError(f"{base}: {e}") from e
+
+    stem = re.sub(r'[<>:"|?*\x00-\x1f]', "_", Path(base).stem)
+    same = source_dir() / f"{stem}{ext}"
+    if same.is_file() and same.read_bytes() == data:
+        file = same.name.lower()
+        return next(s["name"] for s in _all_sources() if (s["image"] or "").lower() == file)
+    taken = {p.stem.lower() for p in source_dir().iterdir()}
+    name, number = stem, 2
+    while name.lower() in taken:
+        name, number = f"{stem}-{number}", number + 1
+    (source_dir() / f"{name}{ext}").write_bytes(data)
+    return f"{name}{ext}"
+
+
 def delete_source(name: str) -> None:
     """소스 하나를 소스 폴더에서 지운다(되돌릴 수 없다).
 

@@ -421,6 +421,30 @@ def test_allowed_enhances_follows_upscale_limits():
     assert P.allowed_enhances(side, side) == [0]
 
 
+def test_add_source_saves_photos_without_pairing_or_overwriting(workspace: Path) -> None:
+    one = P._encode(np.full((20, 30, 3), 10, np.uint8), ".png")
+    two = P._encode(np.full((20, 30, 3), 200, np.uint8), ".png")
+    (P.source_dir() / "clip.mov").write_bytes(b"v")
+    assert P.add_source("new.PNG", one) == "new.png"
+    assert (P.source_dir() / "new.png").read_bytes() == one
+    # 같은 파일은 다시 저장하지 않고, 이름만 같은 다른 사진은 덮어쓰지 않는다
+    assert P.add_source("new.png", one) == "new.png"
+    assert P.add_source("new.png", two) == "new-2.png"
+    # 이름이 같은 영상과 라이브 포토로 묶이지 않는다
+    assert P.add_source("CLIP.png", one) == "CLIP-2.png"
+    # 라이브 포토의 사진을 다시 올리면 그 소스의 이름을 준다
+    (P.source_dir() / "live.png").write_bytes(one)
+    (P.source_dir() / "live.mov").write_bytes(b"v")
+    assert P.add_source("live.png", one) == "live"
+    # 폴더 밖으로 나가지 않는다
+    assert P.add_source("..\\..\\out.png", one) == "out.png"
+    before = sorted(p.name for p in P.source_dir().iterdir())
+    for name, data in (("a.txt", one), ("bad.png", b"x"), ("", one)):
+        with pytest.raises(P.PortraitError):
+            P.add_source(name, data)
+    assert sorted(p.name for p in P.source_dir().iterdir()) == before
+
+
 # --- 얼굴 개선(packages.photo.refine) — 얼굴 검출과 모델 호출은 바꿔 끼운다 ---
 
 REFINE_CFG = {

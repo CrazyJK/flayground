@@ -1,12 +1,13 @@
 """인물 사진 뽑기 라우터 — 소스 폴더의 사진·영상에서 기준 인물의 얼굴이 잘 나온 사진을 골라 보관한다.
 
-처리 본체는 packages.photo.portrait. 소스는 서버의 소스 폴더(photo.portrait.source_dir)에 직접 넣고
-(올리기 기능은 없다), 화면은 소스 이름으로만 가리킨다. 훑기와 조합 만들기는 오래 걸려 진행을 SSE 로
-알리고, 연결이 끊기면 그만둔다. GPU 를 쓰므로 무거운 잡이 도는 동안에는 거절한다.
+처리 본체는 packages.photo.portrait. 소스는 서버의 소스 폴더(photo.portrait.source_dir)에 직접 넣거나
+POST /sources 로 올리고(사진만), 화면은 소스 이름으로만 가리킨다. 훑기와 조합 만들기는 오래 걸려 진행을
+SSE 로 알리고, 연결이 끊기면 그만둔다. GPU 를 쓰므로 무거운 잡이 도는 동안에는 거절한다.
 
 엔드포인트(prefix=/api/portrait):
   GET  /sources  -> {sources: [{name, kind, image, video, duration, candidates}], source_dir, result_dir,
                  enhanced_dir, face_models: [이름], margin: [최소, 최대], max_variants}
+  POST /sources  (multipart: file) -> {name} — 사진 하나를 소스 폴더에 저장(이름이 겹치면 번호를 붙인다)
   DELETE /sources?name  -> {deleted} — 소스 파일(라이브 포토는 사진 + 영상)과 그 후보·조합을 지운다
   GET  /frame?name&t?  -> 장면 JPEG(t 를 비우면 사진, 주면 영상의 그 시각(초))
   POST /extract  (json: {name, t?, x, y}) -> SSE {type: progress, value, found}
@@ -64,7 +65,7 @@ import threading
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -251,6 +252,16 @@ def sources() -> dict[str, Any]:
         "margin": list(P.MARGIN_RANGE),
         "max_variants": P.MAX_VARIANTS,
     }
+
+
+@router.post("/sources")
+def add_source(request: Request, file: UploadFile = File(...)) -> dict[str, str]:
+    """사진 하나를 소스 폴더에 저장한다."""
+    _localhost_only(request)
+    try:
+        return {"name": P.add_source(file.filename or "", file.file.read())}
+    except PortraitError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.delete("/sources")

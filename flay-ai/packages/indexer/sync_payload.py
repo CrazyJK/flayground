@@ -1,13 +1,13 @@
 """Qdrant payload 동기화 — kind / playable 변경 자동 반영.
 
 SQLite 가 진실 소스 (`videos.kind` + `posters.video_path`).
-4개 Qdrant 컬렉션 모두 같은 키(`opus`, `kind`, `playable`) payload 사용.
+5개 Qdrant 컬렉션 모두 같은 키(`opus`, `kind`, `playable`) payload 사용.
 
 전략:
 1. SQLite 에서 (opus → kind, playable) 맵 구성 = truth.
 2. 각 컬렉션을 scroll 로 훑으며 (opus, current_payload) 수집.
 3. 다른 것만 골라 `set_payload` 호출 (벡터는 건드리지 않음).
-   - videos / poster_ocr : opus 당 1 point → point id 로 갱신.
+   - videos / poster_ocr / poster_caption : opus 당 1 point → point id 로 갱신.
    - posters_clip (7타일) / faces : opus 당 다수 point → opus 필터로 일괄 갱신.
 
 이미지/얼굴/OCR 풀 재처리 대비 수십~수백배 빠름.
@@ -31,6 +31,7 @@ COLLECTIONS = [
     ("videos", False),
     ("posters_clip", True),
     ("poster_ocr", False),
+    ("poster_caption", False),
     ("faces", True),
 ]
 

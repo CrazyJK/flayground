@@ -90,11 +90,11 @@ def test_history_is_replaced(conn: Any) -> None:
     assert _rows(conn, "SELECT opus, action, payload FROM history") == [("A-1", "PLAY", "a, b")]
 
 
-def test_missing_videos_ignores_case(conn: Any) -> None:
+def test_missing_videos_match_case(conn: Any) -> None:
     with conn:
         conn.executemany("INSERT INTO videos(opus) VALUES (?)", [("a-1",), ("A-1",), ("B-1",)])
     _source([{"opus": "A-1"}])
-    assert cleanup._missing_videos(conn) == ["B-1"]
+    assert sorted(cleanup._missing_videos(conn)) == ["B-1", "a-1"]
 
 
 @pytest.mark.parametrize("empty", [False, True])

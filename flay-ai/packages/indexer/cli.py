@@ -286,7 +286,7 @@ def warm_llm(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 
 @app.command(name="sync-payload")
 def sync_payload(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
-    """SQLite videos.kind / playable 변경분을 Qdrant 4 컬렉션 payload 에 반영.
+    """SQLite videos.kind / playable 변경분을 Qdrant 5 컬렉션 payload 에 반영.
 
     벡터 재계산 없이 set_payload 만 호출 (수십~수백배 빠름).
     """
@@ -300,7 +300,7 @@ def cleanup(
     apply: bool = typer.Option(False, "--apply", help="실제 삭제 적용 (기본은 dry-run)"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """고아 row/point 정리 (SQLite + Qdrant 4 컬렉션).
+    """고아 row/point 정리 (SQLite + Qdrant 5 컬렉션).
 
     탐지 대상:
       1) posters.path 의 파일이 실제 없음

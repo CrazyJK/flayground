@@ -4,7 +4,7 @@
 1. posters.path 가 실제 파일 없음 → posters row 삭제 + 관련 Qdrant 포인트 삭제
 2. 원본(정보 DB)에 opus 가 없음 → videos row 삭제
    + 의존 row(video_actresses, video_tags, posters, poster_faces, history, likes)
-   + Qdrant 4 컬렉션 포인트 삭제
+   + Qdrant 5 컬렉션 포인트 삭제
 3. Qdrant 에는 있는데 SQLite videos 에 없는 opus → Qdrant 포인트 삭제
 
 기본은 dry-run. --apply 로 실제 삭제.
@@ -38,15 +38,10 @@ def _missing_poster_files(conn) -> list[str]:
 def _missing_videos(conn) -> list[str]:
     """원본(정보 DB)에서 사라진 videos.opus 목록. 원본이 없거나 비어 있으면 전부 지우게 되므로 오류로 멈춘다."""
     with info_db.snapshot(info_db.db_path()) as info:
-        src_opus = {opus.upper() for (opus,) in info.execute('SELECT "opus" FROM video')}
+        src_opus = {opus for (opus,) in info.execute('SELECT "opus" FROM video')}
     if not src_opus:
         raise RuntimeError(f"정보 DB 에 영상이 없습니다: {info_db.db_path()}")
-    out = []
-    for r in conn.execute("SELECT opus FROM videos"):
-        opus = r["opus"]
-        if opus and opus.upper() not in src_opus:
-            out.append(opus)
-    return out
+    return [r["opus"] for r in conn.execute("SELECT opus FROM videos") if r["opus"] not in src_opus]
 
 
 def _qdrant_opus_set(qc, collection: str) -> set[str]:

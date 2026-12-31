@@ -50,7 +50,7 @@ bin\ai\reindex.ps1 clean apply  # 고아 실제 삭제
 각 단계는 incremental 이라 이미 처리한 건 자동 skip. 단계별 소요 시간을 출력하고 첫 실패에서 중단한다.
 
 - **sync-payload**: SQLite 의 `kind`(instance/archive) / `playable` 가 바뀌면
-  벡터 재계산 없이 Qdrant 4 컬렉션 payload 만 갱신 (변경분만).
+  벡터 재계산 없이 Qdrant 5 컬렉션 payload 만 갱신 (변경분만).
 - **clean**: ① 파일이 사라진 포스터, ② 원본(정보 DB `flay-info.db`)에서 사라진 videos,
   ③ Qdrant 만 단독으로 남은 opus 를 탐지. 기본은 dry-run 으로 개수만 보고,
   `bin\ai\reindex.ps1 clean apply` 로 실제 삭제 (SQLite + Qdrant 모두).

@@ -5,7 +5,7 @@ import { showAlert } from "../_lib/notify";
 import { getFlayList, getOpusList } from "../_lib/query";
 import { readStored, writeStored } from "../_lib/storage";
 import { SORTS, type FlaySort, type SearchCondition } from "../_lib/types";
-import { FavoriteIcon, NoFavoriteIcon, RankIcon, SubtitlesIcon } from "./icons";
+import { FavoriteIcon, LikeIcon, NoFavoriteIcon, RankIcon, SubtitlesIcon } from "./icons";
 import styles from "./Condition.module.css";
 
 const STORAGE_KEY = "FlayCondition.condition";
@@ -13,7 +13,7 @@ const RANKS = [0, 1, 2, 3, 4, 5];
 
 type Condition = Pick<
   SearchCondition,
-  "search" | "withSubtitles" | "withFavorite" | "withNoFavorite" | "rank" | "sort"
+  "search" | "withSubtitles" | "withFavorite" | "withNoFavorite" | "withLikes" | "rank" | "sort"
 >;
 
 const DEFAULT: Condition = {
@@ -21,6 +21,7 @@ const DEFAULT: Condition = {
   withSubtitles: false,
   withFavorite: false,
   withNoFavorite: false,
+  withLikes: false,
   rank: [0],
   sort: "RELEASE",
 };
@@ -77,7 +78,7 @@ export default function Condition({ onFetch }: { onFetch: (opusList: string[]) =
     return () => input.removeEventListener("change", apply);
   }, []);
   const flag = (
-    key: "withSubtitles" | "withFavorite" | "withNoFavorite",
+    key: "withSubtitles" | "withFavorite" | "withNoFavorite" | "withLikes",
     label: string,
     icon: React.ReactNode
   ) => (
@@ -114,6 +115,7 @@ export default function Condition({ onFetch }: { onFetch: (opusList: string[]) =
         {flag("withFavorite", "즐겨찾는 배우의 작품", <FavoriteIcon />)}
         {flag("withNoFavorite", "즐겨찾지 않는 배우의 작품", <NoFavoriteIcon />)}
       </div>
+      <div>{flag("withLikes", "좋아요 있는 작품만", <LikeIcon />)}</div>
       <div>
         {RANKS.map((rank) => {
           const on = condition.rank.includes(rank);

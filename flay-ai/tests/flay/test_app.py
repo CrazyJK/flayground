@@ -83,6 +83,9 @@ async def test_search(client: TestClient, config: dict[str, Any]) -> None:
     await flay_source.reload_instance()
     result = client.post(f"{API}/flays/search?groupBy=title", json={"sort": "TITLE"}).json()
     assert result == ["가", "나"]
+    flay_source.instance.get("ABC-1")["video"]["likes"] = [1]
+    liked = client.post(f"{API}/flays/search?groupBy=opus", json={"withLikes": True}).json()
+    assert liked == ["ABC-1"]
     assert [f["opus"] for f in client.get(f"{API}/flays?actress=B").json()] == ["ABC-2"]
     assert client.get(f"{API}/flays?actress=B&count=true").json() == 1
     assert [f["opus"] for f in client.get(f"{API}/flays?search=abc").json()] == ["ABC-2", "ABC-1"]

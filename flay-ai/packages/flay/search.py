@@ -135,6 +135,7 @@ def find_by_condition(flays: list[Flay], c: Mapping[str, Any]) -> list[Flay]:
             and (c.get("release") or "") in flay["release"]
             and (not c.get("rank") or flay["video"]["rank"] in c["rank"])
             and (not c.get("withSubtitles") or bool(flay["files"]["subtitles"]))
+            and (not c.get("withLikes") or like_count(flay) > 0)
             and favorite(flay)
         )
 

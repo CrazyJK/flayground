@@ -120,6 +120,7 @@ export interface SearchCondition {
   withSubtitles: boolean;
   withFavorite: boolean;
   withNoFavorite: boolean;
+  withLikes: boolean;
 }
 
 /** 빠진 항목을 채울 때 쓰는 빈 작품 */

@@ -1,48 +1,31 @@
-"""K:\\Crazy\\Info\\*.json → SQLite ETL.
+"""정보 DB(flay-info.db, 원본) → 검색용 SQLite ETL.
 
 AI_PLAN.md §6.1 [1] 단계.
-- studio.json   → studios
-- tagGroup.json → tag_groups
-- tag.json      → tags          (group_id 추론: tagGroup 매칭 안되면 NULL)
-- actress.json  → actresses + actress_aliases (build_actress_master 적용)
-- video.json    → videos        (title→title_jp, desc→desc_jp, tags inline → tags + video_tags)
-                + likes 시계열
-주의:
-- video.json 안의 tags 는 nested full record (id/name/group/description) 이므로
-  여기서 tags 테이블에 upsert 한다 (tag.json 만으로 누락된 태그 보강).
-- studio/release_date/actresses 는 video.json 에 없음 → 포스터 스캔 단계에서 채움.
+- studio    → studios
+- tag_group → tag_groups
+- tag       → tags
+- actress   → actresses + actress_aliases (build_actress_master 적용)
+- video     → videos (title→title_jp, desc→desc_jp) + video_tags + likes 시계열
+주의: studio/release_date/actresses 는 원본의 video 에 없음 → 포스터 스캔 단계에서 채움.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
+from packages.flay import info_db
 from packages.indexer.actress_merge import build_actress_master
 from packages.indexer.db import connect, init_schema
 from packages.indexer.state import update_stage
-from packages.settings import load_config
 
 log = logging.getLogger(__name__)
-
-
-def _read_json(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _info_path(name: str) -> Path:
-    cfg = load_config()
-    return Path(cfg["data"]["info_dir"]) / name
 
 
 # --- 개별 로더 ---------------------------------------------------------
 
 
-def load_studios(conn) -> int:
-    rows = _read_json(_info_path("studio.json"))
+def load_studios(conn, rows: list[Any]) -> int:
     conn.execute("DELETE FROM studios")
     conn.executemany(
         "INSERT OR REPLACE INTO studios(name, company, homepage) VALUES (?, ?, ?)",
@@ -51,8 +34,7 @@ def load_studios(conn) -> int:
     return len(rows)
 
 
-def load_tag_groups(conn) -> int:
-    rows = _read_json(_info_path("tagGroup.json"))
+def load_tag_groups(conn, rows: list[Any]) -> int:
     conn.execute("DELETE FROM tag_groups")
     conn.executemany(
         "INSERT OR REPLACE INTO tag_groups(id, name, desc) VALUES (?, ?, ?)",
@@ -61,8 +43,7 @@ def load_tag_groups(conn) -> int:
     return len(rows)
 
 
-def load_tags(conn) -> int:
-    rows = _read_json(_info_path("tag.json"))
+def load_tags(conn, rows: list[Any]) -> int:
     conn.execute("DELETE FROM tags")
     # group 이 string id 거나 None
     conn.executemany(
@@ -75,9 +56,8 @@ def load_tags(conn) -> int:
     return len(rows)
 
 
-def load_actresses(conn) -> tuple[int, int]:
+def load_actresses(conn, rows: list[Any]) -> tuple[int, int]:
     """actresses + aliases. 반환 = (canonical 수, alias 수)."""
-    rows = _read_json(_info_path("actress.json"))
     actresses, aliases = build_actress_master(rows)
 
     conn.execute("DELETE FROM actress_aliases")
@@ -111,19 +91,17 @@ def load_actresses(conn) -> tuple[int, int]:
     return len(actresses), len(aliases)
 
 
-def load_videos(conn, rebuild: bool = False) -> tuple[int, int, int]:
-    """videos + tags(보강) + video_tags + likes. 반환 = (videos, video_tags, likes).
+def load_videos(conn, rows: list[Any], rebuild: bool = False) -> tuple[int, int, int]:
+    """videos + video_tags + likes. 반환 = (videos, video_tags, likes).
 
     rebuild=False (기본, 증분): videos 를 opus UPSERT 로 갱신. load 소유 컬럼
       (title_jp/desc_jp/comment/play/rank/last_*/like_count)만 덮어쓰고, 번역 결과
       (title_ko/desc_ko)와 scan 소유 컬럼(studio/release_*/has_poster/kind)은 보존한다.
-      JSON 에서 사라진 opus 는 남겨두며 cleanup 이 정리한다.
+      원본에서 사라진 opus 는 남겨두며 cleanup 이 정리한다.
     rebuild=True (전체 재구축): videos 를 비우고 처음부터 재적재 — title_ko/desc_ko 등
       파생 데이터가 모두 초기화되므로 번역/임베딩을 다시 돌려야 한다.
     """
-    rows = _read_json(_info_path("video.json"))
-
-    # likes / video_tags 는 JSON 에서 완전 파생되므로 항상 비우고 재적재(손실 없음).
+    # likes / video_tags 는 원본에서 완전 파생되므로 항상 비우고 재적재(손실 없음).
     conn.execute("DELETE FROM likes")
     conn.execute("DELETE FROM video_tags")
     if rebuild:
@@ -132,7 +110,6 @@ def load_videos(conn, rebuild: bool = False) -> tuple[int, int, int]:
         conn.execute("DELETE FROM videos")
 
     video_rows: list[tuple] = []
-    tag_upsert: dict[int, tuple] = {}
     vt_rows: list[tuple] = []
     like_rows: list[tuple] = []
 
@@ -154,16 +131,7 @@ def load_videos(conn, rebuild: bool = False) -> tuple[int, int, int]:
             )
         )
         for tg in r.get("tags") or []:
-            tid = tg.get("id")
-            if tid is None:
-                continue
-            tag_upsert[tid] = (
-                tid,
-                tg.get("name"),
-                tg.get("group") or None,
-                tg.get("description") or None,
-            )
-            vt_rows.append((opus, tid))
+            vt_rows.append((opus, tg["id"]))
         for ts in likes:
             like_rows.append((opus, int(ts)))
 
@@ -194,11 +162,6 @@ def load_videos(conn, rebuild: bool = False) -> tuple[int, int, int]:
                 like_count=excluded.like_count""",
             video_rows,
         )
-    if tag_upsert:
-        conn.executemany(
-            "INSERT OR REPLACE INTO tags(id, name, group_id, description) VALUES (?, ?, ?, ?)",
-            list(tag_upsert.values()),
-        )
     if vt_rows:
         conn.executemany(
             "INSERT OR IGNORE INTO video_tags(opus, tag_id) VALUES (?, ?)",
@@ -217,16 +180,22 @@ def load_videos(conn, rebuild: bool = False) -> tuple[int, int, int]:
 
 def run(rebuild: bool = False) -> dict[str, int]:
     """전체 ETL. rebuild=True 면 videos 를 처음부터 재적재(번역 등 파생 데이터 초기화). 반환 = 통계 dict."""
+    with info_db.snapshot(info_db.db_path()) as info:
+        source = {table: info_db.read_items(info, table) for table in info_db.COLUMNS}
+    if not source["video"]:
+        # 그대로 이어 가면 rebuild 가 videos 를 비운 채 끝난다
+        raise RuntimeError(f"정보 DB 에 영상이 없습니다: {info_db.db_path()}")
+
     conn = connect()
     try:
         init_schema(conn)
 
         with conn:
-            n_studios = load_studios(conn)
-            n_groups = load_tag_groups(conn)
-            n_tags = load_tags(conn)
-            n_actr, n_alias = load_actresses(conn)
-            n_vid, n_vt, n_likes = load_videos(conn, rebuild=rebuild)
+            n_studios = load_studios(conn, source["studio"])
+            n_groups = load_tag_groups(conn, source["tag_group"])
+            n_tags = load_tags(conn, source["tag"])
+            n_actr, n_alias = load_actresses(conn, source["actress"])
+            n_vid, n_vt, n_likes = load_videos(conn, source["video"], rebuild=rebuild)
 
         stats = {
             "studios": n_studios,

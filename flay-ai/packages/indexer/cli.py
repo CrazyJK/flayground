@@ -1,9 +1,9 @@
 """flay-index CLI (typer).
 
 서브커맨드:
-  load          -- K:/Crazy/Info/*.json → SQLite (기본 증분 UPSERT; --rebuild 면 전체 재적재)
+  load          -- 정보 DB(flay-info.db) → SQLite (기본 증분 UPSERT; --rebuild 면 전체 재적재)
   scan          -- 포스터 디렉토리 스캔 + classify (instance/archive)
-  history       -- history.csv → SQLite
+  history       -- 정보 DB 의 기록 → SQLite
   fts           -- videos_fts 재구축
   all           -- load → scan → history → fts 순차 실행
   refresh       -- 증분 갱신: load → scan → history → fts → sync-payload (파생 데이터 보존)
@@ -70,7 +70,7 @@ def load(
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """JSON ETL. 기본은 증분(UPSERT)으로 title_ko/desc_ko 보존. --rebuild 면 전체 재적재."""
+    """정보 DB ETL. 기본은 증분(UPSERT)으로 title_ko/desc_ko 보존. --rebuild 면 전체 재적재."""
     _setup_log(verbose)
     t = time.time()
     stats = load_mod.run(rebuild=rebuild)
@@ -92,12 +92,12 @@ def scan(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 
 @app.command()
 def history(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
-    """history.csv ingest."""
+    """재생·수정 기록 적재."""
     _setup_log(verbose)
     t = time.time()
     stats = history_mod.run()
     out = {**stats.__dict__, "elapsed_sec": round(time.time() - t, 2)}
-    _print("history_csv", out)
+    _print("history", out)
 
 
 @app.command()
@@ -127,7 +127,7 @@ def all(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
 def refresh(verbose: bool = typer.Option(False, "--verbose", "-v")) -> None:
     """증분 갱신: load(증분) → scan → history → fts → sync-payload.
 
-    신규 영상 추가 · instance↔archive 이동 · JSON/CSV 수정을 한 번에 반영한다.
+    신규 영상 추가 · instance↔archive 이동 · 정보·기록 변경을 한 번에 반영한다.
     번역(title_ko/desc_ko) 등 파생 데이터는 보존된다.
     """
     _setup_log(verbose)
@@ -304,7 +304,7 @@ def cleanup(
 
     탐지 대상:
       1) posters.path 의 파일이 실제 없음
-      2) videos 의 JSON({info_dir}/{opus}.json) 이 실제 없음
+      2) videos 의 opus 가 원본(정보 DB)에 없음
       3) Qdrant 에는 있는데 SQLite videos 에 없는 opus
     """
     _setup_log(verbose)

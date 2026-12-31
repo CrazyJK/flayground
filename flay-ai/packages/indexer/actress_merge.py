@@ -7,7 +7,7 @@ AI_PLAN.md §5.4 구현.
 - favorite 은 OR (한 번이라도 즐겨찾기였으면 True)
 - debut 은 group 내 최솟값(가장 빠른 데뷔)
 
-입력: actress.json record 리스트
+입력: 원본(정보 DB) actress 리스트
 출력: (canonical Actress dataclass 리스트, alias_norm → canonical_name 매핑)
 """
 
@@ -113,7 +113,7 @@ def _key_to_raw(rec: dict[str, Any]) -> dict[str, str]:
 def build_actress_master(
     records: list[dict[str, Any]],
 ) -> tuple[list[Actress], list[Alias]]:
-    """actress.json 입력 → canonical Actress 리스트 + alias 리스트."""
+    """원본 배우 목록 → canonical Actress 리스트 + alias 리스트."""
     uf = _UF()
     # record_id → keys (record index 로 식별)
     rec_keys: list[list[str]] = []

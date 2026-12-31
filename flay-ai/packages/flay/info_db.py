@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -88,18 +88,33 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def open_shared() -> None:
-    """서버가 쓸 연결을 (다시) 연다.
+def _require(path: Path) -> Path:
+    """DB 가 없으면 FileNotFoundError.
 
-    Raises:
-        FileNotFoundError: DB 가 없을 때. 빈 DB 를 만들어 시작하면 모든 정보가 없는 것처럼 보이고 새로 쌓이므로 멈춘다.
+    빈 DB 를 만들어 이어 가면 모든 정보가 없는 것처럼 보이고, 그대로 새로 쌓이거나 검색 인덱스에서 지워진다.
     """
-    global _shared
-    path = db_path()
     if not path.exists():
         raise FileNotFoundError(
             f"정보 DB 가 없습니다: {path} — python -m packages.flay.info_convert import 로 만드세요"
         )
+    return path
+
+
+@contextmanager
+def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+    """읽기 전용 연결. 서버가 그사이 값을 바꿔도 처음 읽은 때의 내용만 보인다. DB 가 없으면 FileNotFoundError."""
+    # mode=ro 로 열면 닫을 때 -wal 파일을 정리하지 못해 옆에 남는다
+    uri = f"{_require(path).as_uri()}?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("BEGIN")
+        yield conn
+
+
+def open_shared() -> None:
+    """서버가 쓸 연결을 (다시) 연다. DB 가 없으면 FileNotFoundError."""
+    global _shared
+    path = _require(db_path())
     if _shared is not None:
         _shared.close()
     _shared = connect(path)

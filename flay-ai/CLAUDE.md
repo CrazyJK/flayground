@@ -22,7 +22,7 @@
 원본 데이터 → **인덱서 파이프라인**이 검색 인덱스(데이터 저장소들)를 구축 → **RAG/API** 가 그 위에서 검색을 서빙 → **웹**이 표시. 두 서브시스템은 데이터 저장소를 통해서만 연결된다.
 
 ```
-K:\Crazy\Info\*.json,*.csv  +  K:\Crazy\{Storage,Archive}\**.jpg
+data/flay/flay-info.db  +  K:\Crazy\{Storage,Archive}\**.jpg
         │  packages/indexer  (CLI: python -m packages.indexer.cli <stage>)
         ▼
 ┌─────────────── 데이터 저장소 ───────────────┐

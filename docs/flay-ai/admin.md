@@ -111,9 +111,9 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 
 | 작업            | CLI             | 설명                                         |
 | --------------- | --------------- | -------------------------------------------- |
-| JSON 로드       | `load`          | K:/Crazy/Info/\*.json → SQLite 증분 ETL      |
+| 정보 적재       | `load`          | 정보 DB(flay-info.db) → SQLite 증분 ETL      |
 | 포스터 스캔     | `scan`          | 포스터 디렉토리 탐색 + instance/archive 분류 |
-| 히스토리 CSV    | `history`       | 재생 히스토리 CSV → SQLite                   |
+| 기록 적재       | `history`       | 정보 DB 의 재생·수정 기록 → SQLite           |
 | FTS 재구축      | `fts`           | videos_fts5 전문 검색 인덱스 재생성          |
 | 얼굴 클러스터링 | `cluster-faces` | mutual-kNN + Union-Find 로 얼굴 벡터 배우 단위 그룹화       |
 | 페이로드 동기화 | `sync-payload`  | Qdrant payload를 SQLite 최신 데이터로 갱신   |

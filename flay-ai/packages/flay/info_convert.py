@@ -114,9 +114,7 @@ def export_files(db: Path, folder: Path) -> None:
 
 def read_db(db: Path) -> tuple[dict[str, list[Any]], list[History]]:
     """DB 전체를 `read_files` 와 같은 형식으로 읽는다. DB 가 없으면 FileNotFoundError."""
-    if not db.exists():
-        raise FileNotFoundError(f"DB 가 없습니다: {db}")
-    with closing(info_db.connect(db)) as conn:
+    with info_db.snapshot(db) as conn:
         items = {table: info_db.read_items(conn, table) for table in FILES}
         return items, info_db.read_histories(conn)
 

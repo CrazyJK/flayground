@@ -2,7 +2,7 @@
 
 탐지 대상:
 1. posters.path 가 실제 파일 없음 → posters row 삭제 + 관련 Qdrant 포인트 삭제
-2. video.json 원본에 opus 가 없음 → videos row 삭제
+2. 원본(정보 DB)에 opus 가 없음 → videos row 삭제
    + 의존 row(video_actresses, video_tags, posters, poster_faces, history, likes)
    + Qdrant 4 컬렉션 포인트 삭제
 3. Qdrant 에는 있는데 SQLite videos 에 없는 opus → Qdrant 포인트 삭제
@@ -12,17 +12,16 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from pathlib import Path
 
 from qdrant_client.http import models as qm
 
+from packages.flay import info_db
 from packages.indexer.db import connect, init_schema
 from packages.indexer.embed_text import _qdrant
 from packages.indexer.sync_payload import COLLECTIONS, _scroll_all
-from packages.settings import load_config
 
 log = logging.getLogger(__name__)
 
@@ -36,15 +35,12 @@ def _missing_poster_files(conn) -> list[str]:
     return out
 
 
-def _missing_video_jsons(conn, info_dir: Path) -> list[str]:
-    """video.json 원본에서 사라진 videos.opus 목록."""
-    vj = info_dir / "video.json"
-    if not vj.exists():
-        log.warning("video.json 없음: %s — skip", vj)
-        return []
-    with vj.open("r", encoding="utf-8") as f:
-        rows = json.load(f)
-    src_opus = {(r.get("opus") or "").upper() for r in rows if r.get("opus")}
+def _missing_videos(conn) -> list[str]:
+    """원본(정보 DB)에서 사라진 videos.opus 목록. 원본이 없거나 비어 있으면 전부 지우게 되므로 오류로 멈춘다."""
+    with info_db.snapshot(info_db.db_path()) as info:
+        src_opus = {opus.upper() for (opus,) in info.execute('SELECT "opus" FROM video')}
+    if not src_opus:
+        raise RuntimeError(f"정보 DB 에 영상이 없습니다: {info_db.db_path()}")
     out = []
     for r in conn.execute("SELECT opus FROM videos"):
         opus = r["opus"]
@@ -86,8 +82,6 @@ def _delete_qdrant_opus(qc, collection: str, opuses: list[str]) -> int:
 
 
 def run(apply: bool = False) -> dict:
-    cfg = load_config()
-    info_dir = Path(cfg["data"]["info_dir"])
     conn = connect()
     init_schema(conn)
     qc = _qdrant()
@@ -97,9 +91,9 @@ def run(apply: bool = False) -> dict:
     missing_posters = _missing_poster_files(conn)
     log.info("missing poster files: %d", len(missing_posters))
 
-    # 2) JSON 사라진 영상
-    missing_videos = _missing_video_jsons(conn, info_dir)
-    log.info("missing video JSONs: %d", len(missing_videos))
+    # 2) 원본에서 사라진 영상
+    missing_videos = _missing_videos(conn)
+    log.info("missing videos: %d", len(missing_videos))
 
     # 3) Qdrant 만 있는 opus (SQLite videos 에 없음)
     sqlite_opus = {r["opus"] for r in conn.execute("SELECT opus FROM videos")}
@@ -112,7 +106,7 @@ def run(apply: bool = False) -> dict:
 
     summary = {
         "missing_poster_files": len(missing_posters),
-        "missing_video_jsons": len(missing_videos),
+        "missing_videos": len(missing_videos),
         "qdrant_orphans": {k: len(v) for k, v in qdrant_orphans.items()},
         "applied": apply,
     }

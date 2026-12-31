@@ -1,11 +1,11 @@
 ---
 name: ai-reindex
-description: 'flay-ai 재인덱싱. Use when: 원본 데이터(K:\Crazy\* — video.json·포스터)가 바뀌어 SQLite + Qdrant 인덱스를 갱신해야 할 때, 재인덱싱 모드(quick/sync/full/clean) 선택이 필요할 때, 인덱서 단계를 직접 실행할 때'
+description: 'flay-ai 재인덱싱. Use when: 원본 데이터(정보 DB flay-info.db · K:\Crazy\* 포스터)가 바뀌어 SQLite + Qdrant 인덱스를 갱신해야 할 때, 재인덱싱 모드(quick/sync/full/clean) 선택이 필요할 때, 인덱서 단계를 직접 실행할 때'
 ---
 
 # flay-ai 재인덱싱
 
-원본 `K:\Crazy\*` 가 바뀌었을 때 SQLite + Qdrant 인덱스를 갱신한다. 모든 명령은 저장소 루트 기준(`bin\ai\...`) 또는 `flay-ai/` 를 cwd 로.
+원본(정보 DB, `K:\Crazy\*` 포스터)이 바뀌었을 때 SQLite + Qdrant 인덱스를 갱신한다. 모든 명령은 저장소 루트 기준(`bin\ai\...`) 또는 `flay-ai/` 를 cwd 로.
 
 ## 모드 선택
 

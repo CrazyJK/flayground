@@ -3,9 +3,6 @@
 data_root: "C:/kamoru/Flay/data"
 
 data:
-  # K: 드라이브 JSON 메타데이터 디렉토리
-  info_dir: "K:/Crazy/Info"
-
   # 포스터 스캔 루트 목록 (재귀 탐색)
   poster_roots:
     - "K:/Crazy/Storage"
@@ -35,9 +32,6 @@ data:
     - m4v
     - ts
     - webm
-
-  # 히스토리 CSV
-  history_csv: "K:/Crazy/Info/history.csv"
 
   # 개인 문서 RAG 루트 (Phase 5)
   personal_docs_roots: ["C:\\Users\\namjk\\OneDrive"]

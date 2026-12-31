@@ -1,7 +1,7 @@
 <#
 ============================================================
  flayAI - apply source changes (reindex)
-   Call when JSON/posters/videos under K:\Crazy\* change.
+   Call when flay-info.db or posters/videos under K:\Crazy\* change.
    Each stage is incremental (already-processed rows auto-skip).
    Runs  flay-ai\.venv\Scripts\python.exe -m packages.indexer.cli <stage>
    in the foreground, one stage after another; stops at the first failure.
@@ -9,9 +9,9 @@
  Usage:  bin\ai\reindex.ps1 <quick|sync|full|clean> [apply]
 
    quick : metadata only (light/fast, no AI)
-           load    : K:\Crazy\Info\*.json -> SQLite videos
+           load    : flay-info.db -> SQLite videos
            scan    : poster scan + kind reclassify (instance/archive)
-           history : history.csv -> SQLite usage_log
+           history : flay-info.db history -> SQLite history
            fts     : rebuild videos_fts
            sync-payload : push kind/playable changes to Qdrant collections
    sync  : quick + text AI (daily sync)
@@ -19,7 +19,7 @@
            embed     : bge-m3 -> Qdrant videos (1024d)
    full  : sync + all visual/face/OCR AI (nightly/weekend)
            embed-clip / extract-faces / cluster-faces / ocr-posters
-   clean : orphan cleanup (poster file gone / video gone from JSON / Qdrant-only opus)
+   clean : orphan cleanup (poster file gone / video gone from flay-info.db / Qdrant-only opus)
            reindex.ps1 clean        -> dry-run (counts only)
            reindex.ps1 clean apply  -> actual delete
 ============================================================

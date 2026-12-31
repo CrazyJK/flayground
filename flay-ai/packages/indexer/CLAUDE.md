@@ -1,6 +1,6 @@
 # flay-ai/packages/indexer — 지침
 
-인덱서 파이프라인(ETL · 번역 · 캡션 · 임베딩 · 얼굴 · OCR). CLI 진입점 `python -m packages.indexer.cli <cmd>` (typer). 원본 `K:\Crazy\*` → SQLite + Qdrant 컬렉션.
+인덱서 파이프라인(ETL · 번역 · 캡션 · 임베딩 · 얼굴 · OCR). CLI 진입점 `python -m packages.indexer.cli <cmd>` (typer). 원본(정보 DB `flay-info.db` + `K:\Crazy\*` 포스터) → SQLite + Qdrant 컬렉션.
 
 ## 파이프라인 단계
 
@@ -26,6 +26,8 @@ AI: `translate → caption-posters → embed`(텍스트) · `embed-clip`(이미�
 
 ## 규칙
 
+- 정보 DB 는 `info_db.snapshot()` 으로 읽기만 한다. 원본이 없거나 비어 있으면 검색용 DB 를 지우기 전에 멈춘다.
+- DB 에 쓰는 테스트는 `config["data"]["db_path"]` 를 임시 폴더로 바꾸고, 쓰기 전에 `db.db_path()` 가 임시 폴더인지 `assert` 로 확인한다(`tests/test_indexer_info.py` 의 `paths`).
 - **임베딩 모델/Qdrant 클라이언트는 `embed_text.py` 의 `_embedder()` / `_qdrant()` 를 재사용**한다(모듈 전역 lazy singleton). 모듈마다 새로 로드하면 VRAM 낭비.
 - 포인트 ID 는 `embed_text.opus_to_id(opus)` (opus SHA1 앞 8바이트). `videos`·`poster_ocr`·`poster_caption`·`posters_clip`(전체 그림)이 같은 값을 써서 cross-reference 가능 — 직접 ID 를 만들지 말 것.
 - 진행률은 `packages/indexer/state.py` 의 `update_stage(...)` 로 `data/state.json` 에 기록(50건마다 등). 로그는 `logs/<job>.log`.

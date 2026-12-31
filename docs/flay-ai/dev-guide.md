@@ -7,7 +7,7 @@
 - [Ollama for Windows](https://ollama.com/download/windows)
 - Python 3.11 + [uv](https://docs.astral.sh/uv/) — `pip install uv`
 - Node.js 22+ + yarn (Next.js 16)
-- 데이터: `K:\Crazy\` 가 마운트되어 있고 `K:\Crazy\Info\video.json` 등이 있어야 함
+- 데이터: `K:\Crazy\` 가 마운트되어 있고 정보 DB `C:\kamoru\Flay\data\flay\flay-info.db` 가 있어야 함
 
 ## 첫 셋업 (한 번만)
 

@@ -214,7 +214,7 @@ def run() -> ScanStats:
             )
             stats.actress_links = len(va_rows)
 
-        # videos 갱신: video.json 에 없는 opus 는 INSERT 로 stub 생성.
+        # videos 갱신: 원본에 없는 opus 는 INSERT 로 stub 생성.
         # 포스터가 영상의 primary 원천이고 파일명에 한글 제목이 항상 있으므로,
         # title_ko 는 파일명 제목을 우선 적용한다(포스터 rename 시 자동 반영).
         # 파일명 제목이 비어 있을 때만 기존값 유지: COALESCE(NULLIF(파일명,''), 기존).

@@ -20,9 +20,9 @@ export type PipeStage = {
 export const PIPELINE: PipeStage[] = [
   {
     job: "load",
-    label: "JSON 로드",
+    label: "정보 적재",
     group: "메타",
-    desc: "[증분] 영상 메타데이터를 JSON에서 읽어 DB에 적재",
+    desc: "[증분] 영상 메타데이터를 정보 DB에서 읽어 검색용 DB에 적재",
     metaCount: "videos",
     estText: "~수초",
   },

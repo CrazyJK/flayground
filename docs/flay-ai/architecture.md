@@ -101,7 +101,7 @@ flayAI/
 ├── packages/
 │   ├── indexer/                 ← ETL & 임베딩 CLI
 │   │   ├── cli.py               ← typer 진입점
-│   │   ├── load_jsons.py        ← K:\ 의 JSON → SQLite
+│   │   ├── load_jsons.py        ← 정보 DB → SQLite
 │   │   ├── poster_scanner.py    ← 포스터 파일 스캔 → posters 테이블
 │   │   ├── translate.py         ← JP → KO 번역 (Ollama LLM, NLLB 폴백)
 │   │   ├── embed_text.py        ← BGE-M3 → Qdrant videos

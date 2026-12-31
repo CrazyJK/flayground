@@ -6,8 +6,8 @@
 ## 전체 흐름
 
 ```
-                K:\Crazy\Info\video.json          K:\Crazy\Storage\**.jpg
-                K:\Crazy\Info\history.csv         K:\Crazy\Archive\**.jpg
+                정보 DB(flay-info.db)            K:\Crazy\Storage\**.jpg
+                (영상·배우·태그·기록)            K:\Crazy\Archive\**.jpg
                          │                                   │
                   flay-index load                    flay-index scan
                          ▼                                   ▼
@@ -35,10 +35,10 @@
 
 ## 단계별 상세
 
-### 1. `load` — JSON 로드 (M1)
+### 1. `load` — 정보 적재 (M1)
 
-- 입력: `K:\Crazy\Info\video.json`, `K:\Crazy\Info\history.csv`
-- 출력 테이블: `videos`, `actresses`, `actress_aliases`, `video_actresses`, `studios`, `tags`, `video_tags`, `likes`, `history`
+- 입력: 정보 DB `data/flay/flay-info.db`(Flay 서버가 쓰는 원본, 읽기만 한다). DB 가 없거나 영상이 하나도 없으면 검색용 DB 를 건드리지 않고 멈춘다.
+- 출력 테이블: `videos`, `actresses`, `actress_aliases`, `video_actresses`, `studios`, `tags`, `video_tags`, `likes`
 - 핵심 로직: **배우 별칭 병합**.
   `Alice`, `Alice S.`, `앨리스` 같은 표기를 하나의 `canonical_name` 으로 합치고 별칭 테이블에 풀어둘
   (`packages/indexer/actress_merge.py`).
@@ -54,7 +54,7 @@
 
 ### 3. `history` — 시청 기록 (M1)
 
-- `history.csv` → `history` 테이블. last_play 갱신.
+- 정보 DB 의 재생·수정 기록 → `history` 테이블(매번 전부 다시 넣는다).
 
 ### 4. `fts` — FTS5 인덱스 (M1)
 

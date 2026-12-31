@@ -23,6 +23,7 @@ def paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config["data"]["db_path"] = str(tmp_path / "flay.db")
     config["data"]["state_path"] = str(tmp_path / "state.json")
     config["flay"]["data_dir"] = str(tmp_path / "flay")
+    monkeypatch.setattr(cleanup, "_qdrant", object)  # 실제 Qdrant 에 닿지 않게 한다
     for module in (db, state, flay_settings):
         monkeypatch.setattr(module, "load_config", lambda: config)
     # 설정 키가 틀리면 실제 DB 를 지우게 되므로, 임시 폴더가 아니면 시작하지 않는다
@@ -95,6 +96,21 @@ def test_missing_videos_match_case(conn: Any) -> None:
         conn.executemany("INSERT INTO videos(opus) VALUES (?)", [("a-1",), ("A-1",), ("B-1",)])
     _source([{"opus": "A-1"}])
     assert sorted(cleanup._missing_videos(conn)) == ["B-1", "a-1"]
+
+
+def test_cleanup_forgets_embedding_of_removed_points(conn: Any) -> None:
+    """임베딩 표시가 남으면 같은 작품이 다시 들어와도 embed 단계가 건너뛴다."""
+    opuses = [("KEEP-1",), ("NOFILE-1",), ("GONE-1",)]
+    with conn:
+        conn.executemany("INSERT INTO videos(opus) VALUES (?)", opuses)
+        conn.execute("INSERT INTO posters(opus, path) VALUES ('NOFILE-1', 'Z:/none.jpg')")
+        conn.executemany("INSERT INTO embed_state VALUES ('videos', ?, 's')", opuses)
+    _source([{"opus": "KEEP-1"}, {"opus": "NOFILE-1"}])
+    cleanup.run(apply=False)
+    assert len(_rows(conn, "SELECT opus FROM embed_state")) == 3
+    cleanup.run(apply=True)
+    assert _rows(conn, "SELECT opus FROM embed_state") == [("KEEP-1",)]
+    assert _rows(conn, "SELECT opus FROM videos ORDER BY 1") == [("KEEP-1",), ("NOFILE-1",)]
 
 
 @pytest.mark.parametrize("empty", [False, True])

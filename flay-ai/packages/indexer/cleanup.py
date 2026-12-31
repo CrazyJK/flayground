@@ -120,6 +120,8 @@ def run(apply: bool = False) -> dict:
         ph = ",".join("?" * len(missing_posters))
         conn.execute(f"DELETE FROM posters       WHERE opus IN ({ph})", missing_posters)
         conn.execute(f"DELETE FROM poster_faces  WHERE poster_opus IN ({ph})", missing_posters)
+        # 포인트를 지우므로 임베딩 표시도 지운다. 남겨 두면 embed 단계가 처리한 것으로 보고 건너뛴다
+        conn.execute(f"DELETE FROM embed_state   WHERE opus IN ({ph})", missing_posters)
         deleted_rows += len(missing_posters)
         for name, _ in COLLECTIONS:
             _delete_qdrant_opus(qc, name, missing_posters)
@@ -140,6 +142,8 @@ def run(apply: bool = False) -> dict:
         deleted_rows += len(missing_videos)
         for name, _ in COLLECTIONS:
             _delete_qdrant_opus(qc, name, missing_videos)
+
+    conn.execute("DELETE FROM embed_state WHERE opus NOT IN (SELECT opus FROM videos)")
 
     # Qdrant 단독 고아
     for name, opuses in qdrant_orphans.items():

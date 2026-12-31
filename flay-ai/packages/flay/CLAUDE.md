@@ -31,6 +31,8 @@
 | `settings.py` | `flay_config()`·`info_path()`·`data_dir()`·`ensure_writable()` |
 | `info_source.py` | 정보 파일 저장소 `InfoSource`(`videos`·`actresses`·`tags`·`studios`·`tag_groups`) — `find`·`get`(404)·`get_or_new`·`create`(409)·`update`·`delete`·`save` |
 | `history.py` | 재생·수정 기록(`history.csv`) |
+| `info_db.py` | 정보 DB(`data_dir/flay-info.db`)의 표와 읽기·쓰기. 서버는 아직 쓰지 않는다 |
+| `info_convert.py` | 정보 폴더의 JSON·CSV ↔ 정보 DB 변환과 비교(`python -m packages.flay.info_convert import\|export\|compare`) |
 | `flay_file.py` | 파일 이름 해석·정리(`resolve`), 종류 판별, `is_same_file` |
 | `flay_source.py` | 적재, `instance`·`archive` 목록, `get_flay`, `move_archive_to_instance`, `compute_meta` |
 | `search.py`·`score.py` | 검색·정렬·묶기, 점수 |

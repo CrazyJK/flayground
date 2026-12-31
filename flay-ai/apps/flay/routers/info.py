@@ -1,4 +1,4 @@
-"""정보 파일 — 영상·배우·스튜디오·태그·태그 그룹·기록·메모·첨부."""
+"""정보 — 영상·배우·스튜디오·태그·태그 그룹·기록·메모·첨부."""
 
 from __future__ import annotations
 
@@ -375,12 +375,12 @@ async def list_histories(request: Request) -> Response:
     if query := q.get("search"):
         result = history.search(query)
     elif action := q.get("action"):
-        result = [h for h in history.all_histories() if h["action"] == action]
+        since: str | None = ""
         if days := q.get("days"):
             # 기록 날짜가 로컬 시각이므로 기준일도 로컬 날짜로 만든다
             n = parse_int(days)
             since = None if n is None else (date.today() - timedelta(days=n)).isoformat()
-            result = [h for h in result if since and h["date"] >= since]
+        result = [] if since is None else history.find_by_action(action, since)
     else:
         return Json(history.all_histories())
     return Json(sorted(result, key=lambda h: h["date"], reverse=True))

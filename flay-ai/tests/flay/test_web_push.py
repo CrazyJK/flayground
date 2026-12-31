@@ -60,7 +60,7 @@ def test_read_only(client: TestClient, config: dict[str, Any]) -> None:
     assert client.get(url).json() is None
     assert client.post(url, json=SUBSCRIPTION).status_code == 503
     assert client.request("DELETE", url, json=SUBSCRIPTION).status_code == 503
-    assert not Path(config["data_dir"]).exists()
+    assert not (Path(config["data_dir"]) / "push-subscriptions.db").exists()
 
 
 def test_broadcast(config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

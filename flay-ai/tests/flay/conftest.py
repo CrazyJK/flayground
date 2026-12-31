@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from packages.flay import flay_source, history, info_source, settings
+from packages.flay import flay_source, info_db, info_source, settings
 from packages.settings import load_config
 
 _FOLDERS = {
@@ -24,8 +24,8 @@ def _clear() -> None:
     for store in (flay_source.instance, flay_source.archive):
         store.flays = {}
         store.loaded = True
+    info_db.connect(info_db.db_path()).close()  # 없으면 빈 DB 를 만든다
     info_source.load_all()
-    history.load()
 
 
 @pytest.fixture(autouse=True)
@@ -53,3 +53,4 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str
     _clear()
     yield config
     _clear()
+    info_db.shared().close()

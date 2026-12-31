@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -12,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from apps.flay.main import create_app
 from apps.flay.routers import info
-from packages.flay import events, flay_source, history, info_service, info_source
+from packages.flay import events, flay_source, history, info_db, info_service, info_source
 
 API = "/api/v1/info"
 
@@ -35,10 +34,6 @@ async def _load(config: dict[str, Any], *names: str) -> None:
     for name in names:
         (Path(config["options"]["storagePath"]) / f"{name}.mp4").write_bytes(b"x")
     await flay_source.reload_instance()
-
-
-def _saved(config: dict[str, Any], filename: str) -> list[dict[str, Any]]:
-    return json.loads((Path(config["options"]["infoPath"]) / filename).read_text(encoding="utf-8"))
 
 
 def _tag(client: TestClient, name: str, group: str = "g") -> int:
@@ -78,9 +73,8 @@ async def test_video_changes(client: TestClient, config: dict[str, Any], sent: l
     assert (video["rank"], video["comment"], len(video["likes"])) == (4, "좋음, 다시", 1)
     assert video["lastAccess"] > 0
     assert flay_source.instance.get("ABC-1")["video"] is video
-    assert _saved(config, "video.json") == [video]
+    assert info_db.read_items(info_db.shared(), "video") == [video]
     assert sent == [video] * 3
-    history.load()
     assert [(h["opus"], h["action"]) for h in history.all_histories()] == [("ABC-1", "UPDATE")] * 3
 
 
@@ -125,12 +119,18 @@ async def test_delete_tag_saves_videos_once(
         video["lastAccess"] = 100
         if opus != "A-3":
             video["tags"] = [dict(info_source.tags.get(removed)), dict(info_source.tags.get(kept))]
-    saves: list[int] = []
-    monkeypatch.setattr(info_source.videos, "save", lambda: saves.append(1))
+    saves: list[list[str]] = []
+    save = info_source.videos.save
+
+    def spy(items: list[Any]) -> None:
+        saves.append([v["opus"] for v in items])
+        save(items)
+
+    monkeypatch.setattr(info_source.videos, "save", spy)
     sent.clear()
 
     assert client.request("DELETE", f"{API}/tags", json={"id": removed}).status_code == 204
-    assert len(saves) == 1
+    assert saves == [["A-1", "A-2"]]
     videos = info_source.videos.all()
     assert [(v["lastAccess"], [t["id"] for t in v["tags"]]) for v in videos] == [
         (100, [kept]),
@@ -284,3 +284,36 @@ def test_read_only_keeps_memory(client: TestClient, config: dict[str, Any]) -> N
     config["writable"] = False
     assert client.put(f"{API}/videos/A-1/rank", json={"rank": 3}).status_code == 503
     assert info_source.videos.get("A-1")["rank"] == 0
+
+
+async def test_video_and_history_are_saved_together(
+    client: TestClient, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _load(config, "[S][ABC-1][T][A][2020.01.02]")
+
+    def fail(items: list[Any]) -> None:
+        raise OSError("boom")
+
+    monkeypatch.setattr(info_source.videos, "save", fail)
+    assert client.put(f"{API}/videos/ABC-1/rank", json={"rank": 3}).status_code == 500
+    assert history.all_histories() == []  # 영상을 저장하지 못하면 기록도 남지 않는다
+
+
+def test_history_lookup(client: TestClient) -> None:
+    for time, opus, action, desc in (
+        ("2026-01-01 00:00:02", "A-1", "PLAY", "[S][A-1][Tt]"),
+        ("2026-01-01 00:00:01", "A-1", "PLAY", "x"),
+        ("2026-01-01 00:00:03", "A-1", "UPDATE", '{"comment":"a, b"}'),
+        ("2026-01-01 00:00:03", "a-1", "PLAY", "y"),
+    ):
+        history.save({"date": time, "opus": opus, "action": action, "desc": desc})
+    last = history.find_last_play("A-1")
+    assert last and last["date"][-1] == "1"  # 날짜가 아니라 쌓인 순서로 마지막
+    assert history.find_last_play("B-1") is None
+
+    def found(query: str) -> list[str]:
+        return [h["desc"] for h in client.get(f"{API}/histories?search={query}").json()]
+
+    assert found("a, b") == ['{"comment":"a, b"}']
+    assert (found("Tt"), found("tt")) == (["[S][A-1][Tt]"], [])
+    assert found("a-1") == ["y"]

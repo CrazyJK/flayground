@@ -25,7 +25,7 @@ from apps.flay.http import API_PREFIX, Json, ReadOnlyGuard, install_error_handle
 from apps.flay.routers import actions, crawling, flays, info, media
 from apps.flay.routers import events as events_router
 from apps.flay.web import install_web
-from packages.flay import events, flay_source, history, image_source, info_source, web_push
+from packages.flay import events, flay_source, image_source, info_source, web_push
 from packages.flay.settings import is_writable, server_config
 from packages.settings import load_config, repo_path
 
@@ -52,7 +52,6 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     events.bind_loop()
     info_source.load_all()
-    history.load()
     web_push.init()
     tasks = [flay_source.start(), asyncio.create_task(image_source.start())]
     log.info("[Flay] %s", "쓰기 가능" if is_writable() else "읽기 전용")

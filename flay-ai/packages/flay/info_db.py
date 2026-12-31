@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +68,10 @@ COLUMNS = {
 }  # fmt: skip
 
 
+# 서버가 쓰는 연결 하나. 목록처럼 한 번에 한 요청만 쓴다(라우트가 모두 이벤트 루프에서 돈다)
+_shared: sqlite3.Connection | None = None
+
+
 def db_path() -> Path:
     """정보 DB 의 경로."""
     return data_dir() / "flay-info.db"
@@ -74,11 +80,48 @@ def db_path() -> Path:
 def connect(path: Path) -> sqlite3.Connection:
     """DB 를 연다. 파일이나 표가 없으면 만든다. 쓰기는 `with conn:` 으로 묶는다."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=5.0)
+    # 테스트 클라이언트가 요청마다 다른 스레드를 쓰므로 스레드 검사를 끈다
+    conn = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(_SCHEMA)
     return conn
+
+
+def open_shared() -> None:
+    """서버가 쓸 연결을 (다시) 연다.
+
+    Raises:
+        FileNotFoundError: DB 가 없을 때. 빈 DB 를 만들어 시작하면 모든 정보가 없는 것처럼 보이고 새로 쌓이므로 멈춘다.
+    """
+    global _shared
+    path = db_path()
+    if not path.exists():
+        raise FileNotFoundError(
+            f"정보 DB 가 없습니다: {path} — python -m packages.flay.info_convert import 로 만드세요"
+        )
+    if _shared is not None:
+        _shared.close()
+    _shared = connect(path)
+
+
+def shared() -> sqlite3.Connection:
+    """서버가 쓰는 연결. `open_shared` 를 먼저 불러야 한다."""
+    if _shared is None:
+        raise RuntimeError("정보 DB 를 열지 않았습니다")
+    return _shared
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """안에서 쓴 것을 한꺼번에 저장한다. 오류가 나면 모두 되돌린다. 겹쳐 부르면 바깥 묶음에 합쳐진다."""
+    conn = shared()
+    if conn.in_transaction:
+        yield conn
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
 
 
 def _names(columns: tuple[str, ...]) -> str:
@@ -146,9 +189,17 @@ def save_item(conn: sqlite3.Connection, table: str, item: Any) -> None:
         )
 
 
-def read_histories(conn: sqlite3.Connection) -> list[History]:
-    """기록 전체를 쌓인 순서로 읽는다."""
-    rows = conn.execute('SELECT "date", "opus", "action", "desc" FROM history ORDER BY "seq"')
+def delete_item(conn: sqlite3.Connection, table: str, key: Any) -> None:
+    """키가 같은 항목을 지운다. 영상이나 태그를 지우면 둘 사이의 연결도 지워진다."""
+    conn.execute(f'DELETE FROM {table} WHERE "{COLUMNS[table][0]}" = ?', (key,))
+
+
+def read_histories(
+    conn: sqlite3.Connection, where: str = "", params: tuple[Any, ...] = ()
+) -> list[History]:
+    """기록을 쌓인 순서로 읽는다. `where` 는 고를 조건(`WHERE …`)이고 없으면 전체."""
+    sql = f'SELECT "date", "opus", "action", "desc" FROM history {where} ORDER BY "seq"'
+    rows = conn.execute(sql, params)
     return [{"date": d, "opus": o, "action": a, "desc": s} for d, o, a, s in rows]
 
 

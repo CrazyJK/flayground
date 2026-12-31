@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any
 
-from packages.flay import action, events, flay_source, history, info_source
+from packages.flay import action, events, flay_source, history, info_db, info_source
 from packages.flay.errors import HttpError
 from packages.flay.file_handler import (
     full_name,
@@ -28,8 +28,9 @@ def play(opus: str, seek_time: float) -> None:
     video = flay["video"]
     video["play"] += 1
     video["lastPlay"] = now_ms()
-    info_source.videos.update(video)
-    history.save(create_history(opus, "PLAY", full_name(flay)))
+    with info_db.transaction():
+        info_source.videos.update(video)
+        history.save(create_history(opus, "PLAY", full_name(flay)))
 
 
 def rename(opus: str, values: Any) -> None:

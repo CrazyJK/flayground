@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.flay.main import create_app
-from packages.flay import flay_source, info_source
+from packages.flay import flay_source, info_db, info_source
 from packages.flay.text import locale_key
 
 API = "/api/v1"
@@ -51,7 +51,7 @@ async def test_read_only_load_touches_nothing(config: dict[str, Any]) -> None:
     assert flay["files"]["movie"] == [str(path)]
     assert path.exists()
     assert info_source.studios.find("S")  # 메모리에는 등록된다
-    assert list(Path(config["options"]["infoPath"]).iterdir()) == []
+    assert info_db.read_items(info_db.shared(), "studio") == []
 
 
 async def test_load_normalizes_and_registers(config: dict[str, Any]) -> None:
@@ -64,7 +64,7 @@ async def test_load_normalizes_and_registers(config: dict[str, Any]) -> None:
     assert Path(flay["files"]["movie"][0]).name == "[S][ABC-1][T][A  B,C][2020.01.02].mp4"
     assert flay["actressList"] == ["A B", "C"]
     assert flay["length"] == 15
-    assert (Path(config["options"]["infoPath"]) / "studio.json").exists()
+    assert [s["name"] for s in info_db.read_items(info_db.shared(), "studio")] == ["S"]
 
 
 async def test_normalize_does_not_overwrite(config: dict[str, Any]) -> None:

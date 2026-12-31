@@ -1,4 +1,4 @@
-"""정보 파일을 바꾸는 동작 중 저장 외의 처리(기록·작품 반영·알림)가 따르는 것과 배우 이름 비교."""
+"""정보를 바꾸는 동작 중 저장 외의 처리(기록·작품 반영·알림)가 따르는 것과 배우 이름 비교."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import logging
 from typing import Any
 
-from packages.flay import events, flay_source, history, info_source, models, search
+from packages.flay import events, flay_source, history, info_db, info_source, models, search
 from packages.flay.errors import HttpError
 from packages.flay.file_handler import rename_flay_actress
 from packages.flay.settings import ensure_writable
@@ -57,12 +57,12 @@ def update_video(changes: dict[str, Any]) -> Any:
     video["lastAccess"] = models.now_ms()
 
     flay = flay_source.instance.flays.get(video["opus"])
-    if flay:
-        flay["video"] = video
-        desc = json.dumps(video, ensure_ascii=False, separators=(",", ":"))
-        history.save(models.create_history(video["opus"], "UPDATE", desc))
-
-    info_source.videos.update(video)
+    with info_db.transaction():
+        if flay:
+            flay["video"] = video
+            desc = json.dumps(video, ensure_ascii=False, separators=(",", ":"))
+            history.save(models.create_history(video["opus"], "UPDATE", desc))
+        info_source.videos.update(video)
     events.send(video)
     return video
 
@@ -86,7 +86,7 @@ def remove_tag(tag_id: int) -> None:
     for video in tagged:
         video["tags"] = [t for t in video["tags"] if t["id"] != tag_id]
         video["lastModified"] = now
-    info_source.videos.save()
+    info_source.videos.save(tagged)
 
 
 def rename_actress(actress: dict[str, Any], old_name: str) -> None:

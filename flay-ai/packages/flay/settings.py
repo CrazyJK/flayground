@@ -30,7 +30,7 @@ def data_dir() -> Path:
 
 
 def is_writable() -> bool:
-    """원본(작품 파일·정보 파일·기록)을 바꿔도 되는지."""
+    """원본(작품 파일·정보 DB·메모·첨부)을 바꿔도 되는지."""
     return bool(server_config()["writable"])
 
 

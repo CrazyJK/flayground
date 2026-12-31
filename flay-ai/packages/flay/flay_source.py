@@ -112,7 +112,7 @@ def _add_file(flay: Flay, path: str) -> bool:
 
 
 def _create_flay(name: FlayFileName, is_archive: bool) -> Flay:
-    """파일 이름으로 작품을 만든다. 정보 파일에 없는 스튜디오·배우·영상은 등록한다."""
+    """파일 이름으로 작품을 만든다. 정보 DB 에 없는 스튜디오·배우·영상은 등록한다."""
     studio = info_source.studios.get_or_new(name.studio)
     actress_names = [" ".join(a.split()) for a in name.actress.split(",")]
     actress_list = [info_source.actresses.get_or_new(a)["name"] for a in actress_names if a]

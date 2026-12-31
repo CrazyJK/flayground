@@ -145,7 +145,7 @@ def test_accept_candidates(client: TestClient, tmp_path: Path) -> None:
     ]
     assert flay["files"]["candidate"] == []
     info_source.videos.load()
-    assert info_source.videos.get("ABC-10")["rank"] == 0  # 파일에도 저장된다
+    assert info_source.videos.get("ABC-10")["rank"] == 0  # DB 에도 저장된다
 
 
 @pytest.mark.parametrize("place", ["stage", "candidate/CD2"])

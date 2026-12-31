@@ -1,67 +1,37 @@
-"""재생·수정 기록(history.csv)."""
+"""재생·수정 기록 — 정보 DB 의 `history` 표. 쌓인 순서로 돌려준다."""
 
 from __future__ import annotations
 
-import logging
-from pathlib import Path
-
+from packages.flay import info_db
 from packages.flay.models import History
-from packages.flay.settings import ensure_writable, info_path
-
-log = logging.getLogger(__name__)
-
-_list: list[History] = []
-# 품번 → 마지막 PLAY 기록
-_last_play: dict[str, History] = {}
-
-
-def _path() -> Path:
-    return info_path("history.csv")
-
-
-def load() -> None:
-    """CSV 를 읽는다. 한 줄은 `날짜, 품번, 동작, 설명`(설명에는 쉼표가 들어갈 수 있다)."""
-    _list.clear()
-    _last_play.clear()
-    if not _path().exists():
-        log.warning("[History] 파일 없음: %s", _path())
-        return
-    # \x1c 같은 문자를 줄바꿈으로 보지 않도록 splitlines 대신 \n 으로만 나눈다
-    for line in _path().read_text(encoding="utf-8-sig").split("\n"):
-        if not line.strip():
-            continue
-        parts = [p.strip() for p in line.strip().split(",")] + ["", "", ""]
-        desc = ",".join(parts[3:-3]).strip()
-        _add({"date": parts[0], "opus": parts[1], "action": parts[2], "desc": desc})
-    log.info("[History] %5d 건", len(_list))
-
-
-def _add(history: History) -> None:
-    _list.append(history)
-    if history["action"] == "PLAY":
-        _last_play[history["opus"]] = history
+from packages.flay.settings import ensure_writable
 
 
 def all_histories() -> list[History]:
-    return _list
+    return info_db.read_histories(info_db.shared())
 
 
 def save(history: History) -> None:
-    """메모리와 파일 끝에 한 줄을 더한다."""
+    """한 건을 더한다."""
     ensure_writable()
-    _add(history)
-    line = f"{history['date']}, {history['opus']}, {history['action']}, {history['desc']}\r\n"
-    with _path().open("a", encoding="utf-8", newline="") as f:
-        f.write(line)
+    with info_db.transaction() as conn:
+        info_db.add_history(conn, history)
 
 
 def find_last_play(opus: str) -> History | None:
-    return _last_play.get(opus)
+    """마지막에 쌓인 재생 기록."""
+    where = """WHERE "seq" = (
+        SELECT max("seq") FROM history WHERE "opus" = ? AND "action" = 'PLAY')"""
+    return next(iter(info_db.read_histories(info_db.shared(), where, (opus,))), None)
+
+
+def find_by_action(action: str, since: str = "") -> list[History]:
+    """동작이 같고 날짜가 `since`(`yyyy-MM-dd`) 부터인 기록."""
+    where = 'WHERE "action" = ? AND "date" >= ?'
+    return info_db.read_histories(info_db.shared(), where, (action, since))
 
 
 def search(query: str) -> list[History]:
-    """날짜·설명은 부분 일치, 품번·동작은 완전 일치."""
-    return [
-        h for h in _list
-        if query in h["date"] or h["opus"] == query or h["action"] == query or query in h["desc"]
-    ]  # fmt: skip
+    """날짜·설명은 부분 일치(대소문자 구분), 품번·동작은 완전 일치."""
+    where = 'WHERE instr("date", ?) OR "opus" = ? OR "action" = ? OR instr("desc", ?)'
+    return info_db.read_histories(info_db.shared(), where, (query,) * 4)

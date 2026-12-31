@@ -50,14 +50,19 @@ def _write(folder: Path, files: dict[str, list[dict[str, Any]]]) -> None:
 
 
 @pytest.fixture
+def db(tmp_path: Path) -> Path:
+    """아직 없는 DB 의 경로."""
+    return tmp_path / "new" / "flay-info.db"
+
+
+@pytest.fixture
 def folder(config: dict[str, Any]) -> Path:
     path = Path(config["options"]["infoPath"])
     _write(path, _files())
     return path
 
 
-def test_import_and_export_round_trip(folder: Path, tmp_path: Path) -> None:
-    db = info_db.db_path()
+def test_import_and_export_round_trip(folder: Path, db: Path, tmp_path: Path) -> None:
     counts = info_convert.import_files(folder, db)
     assert counts == {
         "studio": 2, "tag_group": 1, "tag": 2, "actress": 2, "video": 2, "history": 3,
@@ -74,18 +79,17 @@ def test_import_and_export_round_trip(folder: Path, tmp_path: Path) -> None:
     assert {name: json.loads((out / name).read_text(encoding="utf-8")) for name in want} == want
 
 
-def test_missing_keys_get_defaults(folder: Path) -> None:
+def test_missing_keys_get_defaults(folder: Path, db: Path) -> None:
     files = _files()
     del files["actress.json"][0]["otherNames"], files["actress.json"][0]["coverSize"]
     _write(folder, files)
-    info_convert.import_files(folder, info_db.db_path())
-    with closing(info_db.connect(info_db.db_path())) as conn:
+    info_convert.import_files(folder, db)
+    with closing(info_db.connect(db)) as conn:
         actress = info_db.read_items(conn, "actress")[0]
     assert (actress["otherNames"], actress["coverSize"]) == ([], 0)
 
 
-def test_import_stops_instead_of_losing_data(folder: Path) -> None:
-    db = info_db.db_path()
+def test_import_stops_instead_of_losing_data(folder: Path, db: Path) -> None:
     files = _files()
     files["studio.json"][0]["memo"] = "x"
     _write(folder, files)
@@ -107,8 +111,7 @@ def test_import_stops_instead_of_losing_data(folder: Path) -> None:
     assert not db.exists()
 
 
-def test_existing_files_are_not_overwritten(folder: Path) -> None:
-    db = info_db.db_path()
+def test_existing_files_are_not_overwritten(folder: Path, db: Path) -> None:
     info_convert.import_files(folder, db)
     with pytest.raises(FileExistsError):
         info_convert.import_files(folder, db)
@@ -116,8 +119,7 @@ def test_existing_files_are_not_overwritten(folder: Path) -> None:
         info_convert.export_files(db, folder)
 
 
-def test_save_item_replaces_in_place(folder: Path) -> None:
-    db = info_db.db_path()
+def test_save_item_replaces_in_place(folder: Path, db: Path) -> None:
     info_convert.import_files(folder, db)
     with closing(info_db.connect(db)) as conn:
         video = info_db.read_items(conn, "video")[0]

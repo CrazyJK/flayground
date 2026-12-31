@@ -1,6 +1,6 @@
 # ============================================================
 #  flayAI Tier1 backup - irreplaceable data (daily)
-#    - SQLite flay.db, crawling.db (online backup via VACUUM INTO, safe while servers run)
+#    - SQLite flay.db, flay-info.db, crawling.db (online backup via VACUUM INTO, safe while servers run)
 #    - data/diary_assets, data/talk_assets, data/state.json
 #    - gitignored private overrides (.cert, prompts yaml, .env, favicon)
 #  Output : J:\Backup\flayAI\tier1\flayai-tier1-YYYYMMDD.zip (keep 14)
@@ -36,7 +36,7 @@ try {
     $Data = & $Py -c "from packages.settings import repo_path; print(repo_path('data'))"
     Pop-Location
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Data)) { throw "data folder not found: $Data" }
-    foreach ($Db in @("sqlite\flay.db", "flay\crawling.db")) {
+    foreach ($Db in @("sqlite\flay.db", "flay\flay-info.db", "flay\crawling.db")) {
         $Dst = Join-Path $Staging (Split-Path $Db -Leaf)
         & $Py (Join-Path $PSScriptRoot "sqlite_backup.py") (Join-Path $Data $Db) $Dst
         if ($LASTEXITCODE -ne 0) { throw "sqlite backup failed: $Db (exit $LASTEXITCODE)" }

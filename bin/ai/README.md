@@ -61,14 +61,14 @@ bin\ai\reindex.ps1 clean apply  # 고아 실제 삭제
 
 | 작업 | 일정 | 대상 | 보관 |
 |------|------|------|------|
-| flayAI Backup Tier1 | 매일 03:30 | `flay.db`·`crawling.db`(VACUUM INTO 온라인 백업) + `data/diary_assets` + `data/talk_assets` + `state.json` + gitignore 개인 파일(.cert, diary_prompts.yaml, talk_prompts.yaml, favicon 등) → zip | 최근 14개 |
+| flayAI Backup Tier1 | 매일 03:30 | `flay.db`·`flay-info.db`·`crawling.db`(VACUUM INTO 온라인 백업) + `data/diary_assets` + `data/talk_assets` + `state.json` + gitignore 개인 파일(.cert, diary_prompts.yaml, talk_prompts.yaml, favicon 등) → zip | 최근 14개 |
 | flayAI Backup Tier2 | 일요일 04:00 | `data/photo` zip(모델·중간 결과 제외) + Qdrant 풀 스냅샷 — POST `/snapshots` 후 다운로드 API 로 수신(도커 네임드 볼륨이라 파일 직접 접근 불가), 서버측 스냅샷은 삭제 | 각각 최근 4개 |
 
 - `data/` 는 `flay-ai/config.yaml` 의 `data_root` 폴더
 - 로그: `J:\Backup\flayAI\backup.log`
 - 수동 실행: `powershell -NoProfile -File bin\backup\backup-tier1.ps1` (tier2 동일)
 - Tier2 의 스냅샷은 Qdrant(도커)가 떠 있어야 한다 — 내려가 있으면 사진만 백업하고 실패로 기록되고 다음 주기에 재시도.
-- 복원: Tier1 은 zip 을 풀어 원위치, Qdrant 는 `--storage-snapshot <파일>` 로 기동하거나 스냅샷 업로드 API 사용.
+- 복원: Tier1 은 서버를 멈추고 zip 을 풀어 원위치(DB 는 옆에 남은 `-wal`·`-shm` 파일을 먼저 치운다), Qdrant 는 `--storage-snapshot <파일>` 로 기동하거나 스냅샷 업로드 API 사용.
 
 ## 동작 규칙
 

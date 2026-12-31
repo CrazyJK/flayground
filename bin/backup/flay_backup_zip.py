@@ -1,10 +1,13 @@
-# Flay 주간 백업의 zip 두 개를 만든다(flay-backup.ps1 이 부른다). 경로는 flay-ai/config.yaml 의 flay.options.
+# Flay 주간 백업의 zip 두 개를 만든다(flay-backup.ps1 이 부른다). 경로는 flay-ai/config.yaml 의 flay.
 # 사용: python bin/backup/flay_backup_zip.py <출력 폴더>
 import sys
 import zipfile
 from pathlib import Path
 
+from sqlite_backup import backup
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "flay-ai"))
+from packages.flay import info_db  # noqa: E402
 from packages.flay.flay_file import VIDEO_EXTS  # noqa: E402
 from packages.settings import load_config  # noqa: E402
 
@@ -55,11 +58,18 @@ def main() -> None:
         sys.exit(2)
     out = Path(sys.argv[1])
     options = load_config()["flay"]["options"]
+    instance = out / "flay-instance.zip"
+    # 서버가 쓰는 중인 DB 파일을 그대로 담으면 깨질 수 있어 사본을 떠서 담는다
+    info_copy = out / info_db.db_path().name
+    backup(info_db.db_path(), info_copy)
     write_zip(
-        out / "flay-instance.zip",
+        instance,
         [options["infoPath"], options["storagePath"], *options["stagePaths"], options["coverPath"]],
         VIDEO_EXTS,
     )
+    with zipfile.ZipFile(instance, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(info_copy, info_copy.name)
+    info_copy.unlink()
     write_zip(out / "flay-archive.zip", [options["archivePath"]])
 
 

@@ -131,7 +131,8 @@ flayAI/
 
 | 데이터 | 위치 | 백업 대상? |
 |--------|------|------------|
-| 원본 영상 JSON, 포스터 | `K:\Crazy\*` | (원본이므로 별도) |
+| 포스터·영상 원본 | `K:\Crazy\*` | ✓ 이미지·자막만 `bin/backup/flay-backup.ps1`(매주) |
+| 정보 DB(영상·배우·태그·기록의 원본) | `data/flay/flay-info.db` | ✓ `bin/backup/backup-tier1.ps1`(매일), `flay-backup.ps1`(매주) |
 | SQLite | `data/sqlite/flay.db` | ✓ `bin/backup/flayai-backup.ps1` |
 | Qdrant | 도커 볼륨 `flayai_qdrant_storage` | ✓ snapshot API |
 | 모델 캐시 | `~/.cache/huggingface` | ✗ 재다운로드 가능 |

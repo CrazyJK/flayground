@@ -6,7 +6,7 @@
   flay-ai/config.yaml 의 flay.options 에서 백업 대상 경로를 읽어
   zip 으로 압축한 뒤(flay_backup_zip.py) iCloud 공유 폴더에 저장한다.
 
-  - flay-instance.zip : Info 폴더 + Storage/Stage/Cover의 이미지·자막 파일 (동영상 제외)
+  - flay-instance.zip : 정보 DB(flay-info.db) + Info 폴더 + Storage/Stage/Cover의 이미지·자막 파일 (동영상 제외)
   - flay-archive.zip  : Archive 폴더 전체
 
   zip은 임시 폴더에 먼저 생성한 뒤 목적지로 이동한다.

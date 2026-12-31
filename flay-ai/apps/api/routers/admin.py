@@ -4,6 +4,7 @@
   GET  /api/admin/dashboard          전체 시스템 현황 한 번에 조회
   GET  /api/admin/jobs               실행 중·완료 작업 목록
   POST /api/admin/jobs/{job}         인덱서 작업 시작
+  POST /api/admin/gpu/release        GPU 에 올라간 모델 모두 내리기
 """
 
 from __future__ import annotations
@@ -94,6 +95,24 @@ async def services(request: Request) -> dict[str, Any]:
         "indexer": indexer_data,
         "jobs": dict(running_jobs),
     }
+
+
+@router.post("/gpu/release")
+async def release_gpu(request: Request) -> dict[str, bool]:
+    """GPU 에 올라간 모델을 모두 내린다 — Ollama LLM, 이 서버가 올려 둔 모델, 쉬고 있는 사진 편집 엔진.
+
+    GPU 잡(영상 잡·사진 편집·인덱서)이 도는 중이면 아무것도 내리지 않고 409 로 사유를 준다.
+    내린 모델은 다음에 그 기능을 쓸 때 다시 올라간다. 결과는 바로 `services` 이벤트로 나간다.
+    """
+    _localhost_only(request)
+    # 도는 잡이 없으면 gpu_busy 가 모델을 전부 내린다(남길 모델을 주지 않았으므로)
+    if busy := await asyncio.to_thread(gpu_busy):
+        raise HTTPException(409, busy)
+    # 순환 import 방지: admin_events 가 이 모듈을 import 하므로 지연 import
+    from apps.api.routers.admin_events import kick_services
+
+    kick_services()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

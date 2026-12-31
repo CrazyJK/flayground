@@ -6,9 +6,11 @@ import logging
 import time
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from apps.api import indexer_jobs
-from apps.api.routers import _gpu
+from apps.api.routers import _gpu, admin
 from packages.enhancer import job as EJ
 from packages.photo import edit
 from packages.showcase import job as CJ
@@ -69,8 +71,6 @@ def test_loaded_models_are_the_in_process_ones():
 
 
 def test_gpu_stats_shape():
-    from apps.api.routers import admin
-
     out = admin._gpu_stats()
     assert out["engine"] == {"on": False, "running": False, "model": None, "vram": None}
     assert [m["name"] for m in out["api"]["models"]] == list(_gpu.loaded_models())
@@ -107,6 +107,25 @@ def test_gpu_busy_releases_only_when_free(monkeypatch, idle):
     monkeypatch.setattr(edit, "running", lambda: True)
     assert _gpu.gpu_busy() == "사진 지시 편집 실행 중 — 완료 후 시도하세요."
     assert idle == []
+
+
+def test_release_route_releases_all_or_refuses(monkeypatch, idle):
+    # apps.api.main 의 앱은 쓰지 않는다 — 라우터만 얹은 앱으로 본다
+    app = FastAPI()
+    app.include_router(admin.router)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    assert client.post("/api/admin/gpu/release").status_code == 200
+    assert idle == list(_gpu.MODELS)
+    idle.clear()
+    # 잡이 도는 중이면 하나도 내리지 않고 사유를 준다
+    _video_job(monkeypatch, EJ, "running")
+    r = client.post("/api/admin/gpu/release")
+    assert (r.status_code, r.json()["detail"]) == (
+        409, "화질 개선 잡 j1 실행 중 — 완료 후 시도하세요."
+    )
+    assert idle == []
+    remote = TestClient(app, base_url="http://localhost", client=("192.168.0.9", 50000))
+    assert remote.post("/api/admin/gpu/release").status_code == 403
 
 
 @pytest.mark.parametrize(

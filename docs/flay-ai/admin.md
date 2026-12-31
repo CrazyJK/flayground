@@ -64,6 +64,8 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 
 > **원리**: 로드 여부는 서버가 스스로 아는 상태(`apps/api/routers/_gpu.py` 의 `loaded_models`, `packages/photo/edit.py` 의 `engine_info`)이고, 프로세스별 VRAM 은 Windows 성능 카운터 `GPU Process Memory`(작업 관리자의 "전용 GPU 메모리"와 같은 값)에서 읽습니다. 모델 하나하나의 사용량은 알 수 없어 프로세스 합계만 표시합니다.
 
+**VRAM 비우기** 버튼(모니터링 제목 오른쪽)은 GPU 에 올라간 것을 한 번에 내립니다: Ollama 모델 전부, API 서버가 올려 둔 모델 전부, 쉬고 있는 사진 편집 엔진. 영상 잡·사진 편집·GPU 인덱서 작업이 도는 중이면 아무것도 내리지 않고 버튼 옆에 사유를 보여 줍니다. 내린 모델은 다음에 그 기능을 쓸 때 다시 올라가므로 첫 요청만 늦습니다. Windows 와 다른 프로그램이 쓰는 VRAM, API 서버의 CUDA 기본 사용분은 남습니다.
+
 ---
 
 ### 4. SQLite DB
@@ -128,6 +130,7 @@ GPU 메모리를 무엇이 쥐고 있는지 보여 줍니다(Ollama 모델은 Ol
 | `GET`  | `/api/admin/dashboard`         | 전체 시스템 현황 (Qdrant·SQLite·Ollama·GPU 모델·인덱서) — 화면에 들어올 때 1회 |
 | `GET`  | `/api/admin/monitor`           | 시스템 지표만 (SSE 의 monitor 와 동일 — curl 디버깅·폴백용) |
 | `GET`  | `/api/admin/services`          | Qdrant·Ollama·GPU 모델·인덱서·작업 (SSE 의 services 와 동일 — 폴백용) |
+| `POST` | `/api/admin/gpu/release`       | GPU 에 올라간 모델을 모두 내린다. GPU 잡이 도는 중이면 409(`detail` 에 사유) |
 | `GET`  | `/api/admin/jobs`              | 실행 중·완료 작업 목록                              |
 | `POST` | `/api/admin/jobs/{job}`        | 인덱서 CLI 작업 시작 (`packages.indexer.cli {job}`) |
 | `POST` | `/api/admin/jobs/{job}/pause`  | 파이프라인 일시정지 (현재 단계 terminate)           |

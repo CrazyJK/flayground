@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { API_BASE } from "../../_components/api";
+import { api, API_BASE } from "../../_components/api";
 import AppHeader from "../../_components/AppHeader";
 import { useEventStream } from "../../_components/useEventStream";
 import GpuSection from "./GpuSection";
@@ -60,6 +60,9 @@ export default function AdminPage() {
   const [history, setHistory] = useState<MetricHistory>({ cpu: [], ram: [], gpu: [], vram: [] });
   const [error, setError] = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  // VRAM 비우기 — 요청 중인지와 거절·실패 사유
+  const [releasing, setReleasing] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -108,6 +111,19 @@ export default function AdminPage() {
   const pauseJob = useCallback((job: string) => postJob(job, "/pause"), []);
   const resumeJob = useCallback((job: string) => postJob(job, "/resume"), []);
 
+  /** GPU 에 올라간 모델을 모두 내린다. 결과는 서버가 바로 보내는 services 이벤트로 화면에 반영된다 */
+  const releaseGpu = async () => {
+    setReleasing(true);
+    setReleaseError(null);
+    try {
+      await api("/api/admin/gpu/release", "POST");
+    } catch (e) {
+      setReleaseError((e as Error).message);
+    } finally {
+      setReleasing(false);
+    }
+  };
+
   // 인덱서·작업 상태 — SSE(services)가 최신, 없으면 dashboard(진입 시 로드) 값으로 표시.
   // SSE 가 dashboard 선행 로드에 의존하지 않도록 독립 state(svc)를 우선한다.
   const indexerData = svc.indexer ?? data?.indexer;
@@ -127,10 +143,27 @@ export default function AdminPage() {
 
         {/* 모니터링 — 실시간(SSE push) */}
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">
-            모니터링{" "}
-            <span className="text-xs font-normal text-muted-foreground">· 실시간 (SSE)</span>
-          </h2>
+          <div className="flex items-center gap-3">
+            <h2 className="text-lg font-semibold">
+              모니터링{" "}
+              <span className="text-xs font-normal text-muted-foreground">· 실시간 (SSE)</span>
+            </h2>
+            {releaseError && (
+              <span className="ml-auto text-sm text-destructive">{releaseError}</span>
+            )}
+            <button
+              type="button"
+              disabled={releasing}
+              onClick={releaseGpu}
+              className={
+                "shrink-0 px-3 py-1.5 text-sm rounded border border-border bg-muted text-foreground hover:bg-accent transition-colors disabled:opacity-50 disabled:cursor-wait " +
+                (releaseError ? "" : "ml-auto")
+              }
+              title="Ollama 모델, API 서버가 올려 둔 모델, 사진 편집 엔진을 모두 내립니다. 다음에 쓸 때 다시 올라갑니다."
+            >
+              {releasing ? "내리는 중…" : "VRAM 비우기"}
+            </button>
+          </div>
           {/* 시스템·Qdrant·Ollama: 세로 모니터(portrait)는 폭과 무관하게 세로로 쌓고(1열, 24·32" 동일),
               가로 모니터(landscape, xl↑)에서만 3열로 가로 배치. 등높이 카드 */}
           <div className="grid grid-cols-1 landscape:xl:grid-cols-3 gap-3 items-stretch">

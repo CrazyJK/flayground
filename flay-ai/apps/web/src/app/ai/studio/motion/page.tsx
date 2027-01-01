@@ -403,8 +403,8 @@ export default function MotionPage() {
                     className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:opacity-60"
                   />
                   <p className="text-xs text-muted-foreground">
-                    한글로 적으면 영문으로 옮겨 씁니다. 실제 사람이 찍힌 사진은 쓸 수 없고, 카메라
-                    방향은 지시와 다르게 나올 수 있습니다.
+                    한글로 적으면 영문으로 옮겨 씁니다. 카메라 방향은 지시와 다르게 나올 수
+                    있습니다.
                   </p>
                 </div>
               )}
@@ -431,7 +431,9 @@ export default function MotionPage() {
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   onClick={() => void run()}
-                  disabled={!file || !move || !chosenModel?.ready || (free && !prompt.trim()) || running}
+                  disabled={
+                    !file || !move || !chosenModel?.ready || (free && !prompt.trim()) || running
+                  }
                   className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
                 >
                   만들기
@@ -442,9 +444,7 @@ export default function MotionPage() {
                   </button>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">
-                한 개를 만드는 데 약 1~2분 걸립니다.
-              </p>
+              <p className="text-xs text-muted-foreground">한 개를 만드는 데 약 1~2분 걸립니다.</p>
               {chosenModel && !chosenModel.ready && (
                 <p className="text-xs text-destructive">
                   {chosenModel.label} 모델 파일이 서버에 없어 만들 수 없습니다.
@@ -490,7 +490,6 @@ export default function MotionPage() {
                   key={shown.file}
                   src={resultUrl(shown.file)}
                   controls
-                  loop
                   muted
                   autoPlay
                   playsInline

@@ -19,6 +19,7 @@ from apps.api.routers import _gpu
 from apps.api.routers import motion as R
 from packages.photo import edit as E
 from packages.photo import motion as M
+from packages.photo import motion_check as C
 from packages.photo.edit import EditError
 from packages.photo.parallax import Move, Scene
 from tests.test_photo_edit import _collect, _png, fake_engine  # noqa: F401 — 가짜 엔진 fixture
@@ -77,7 +78,7 @@ def _check_links(graph: dict, stages: dict) -> None:
     """모든 연결이 있는 노드를 가리키고, 노드마다 진행 단계가 있다."""
     assert set(stages) == set(graph)
     links = [v for n in graph.values() for v in n["inputs"].values() if isinstance(v, list)]
-    assert all(node_id in graph and out in (0, 1) for node_id, out in links)
+    assert all(node_id in graph and out in (0, 1, 2) for node_id, out in links)
 
 
 def test_depth_graph_is_wired() -> None:
@@ -90,10 +91,10 @@ def test_depth_graph_is_wired() -> None:
     assert graph[_one(graph, "SaveImage")["images"][0]]["class_type"] == "DA3Render"
 
 
-def test_paint_graph_is_wired() -> None:
+def test_repaint_graph_is_wired() -> None:
     """영상·지시문·시드·크기가 제자리에 들어가고, 마지막 단계만 돌리며, 소리는 붙이지 않는다."""
-    graph, stages = M.paint_graph("moved.mp4", 7, 960, 544, 97)
-    cfg = M.motion_config()
+    cfg = M.find_model("ltx23")
+    graph, stages = M.video_graph(cfg, "still", 7, 960, 544, 97, video="moved.mp4")
     _check_links(graph, stages)
 
     def source(link: list) -> dict:
@@ -104,8 +105,8 @@ def test_paint_graph_is_wired() -> None:
     clip = {"clip_name1": cfg["clip"], "clip_name2": cfg["connectors"], "type": "ltxv"}
     assert _one(graph, "DualCLIPLoader") == clip
     text = _one(graph, "LTXVConditioning")
-    assert source(text["positive"])["inputs"]["text"] == cfg["prompt"]
-    assert source(text["negative"])["inputs"]["text"] == cfg["negative_prompt"]
+    assert source(text["positive"])["inputs"]["text"] == "still"
+    assert source(text["negative"])["inputs"]["text"] == M.motion_config()["negative_prompt"]
     guider = _one(graph, "CFGGuider")
     assert source(guider["positive"])["class_type"] == "LTXVConditioning"
     assert guider["negative"] == [guider["positive"][0], 1] and guider["positive"][1] == 0
@@ -128,9 +129,47 @@ def test_paint_graph_is_wired() -> None:
     video = _one(graph, "CreateVideo")
     assert set(video) == {"images", "fps"} and video["fps"] == 24.0
     # 같은 요청을 되풀이해도 저장 이름이 달라 결과가 새로 나온다
-    again, _ = M.paint_graph("moved.mp4", 7, 960, 544, 97)
+    again, _ = M.video_graph(cfg, "still", 7, 960, 544, 97, video="moved.mp4")
     names = {_one(g, "SaveVideo")["filename_prefix"] for g in (graph, again)}
     assert len(names) == 2
+
+
+def test_free_graph_starts_and_ends_with_the_photos() -> None:
+    """첫 사진에서 시작해 모든 단계를 돌리고, 끝 사진이 있으면 마지막 장면을 맞춘 뒤 덧붙은 것을 떼어 낸다."""
+    cfg = M.find_model("ltx25")
+    graph, stages = M.video_graph(cfg, "go", 7, 960, 544, 97, first="first.png")
+    _check_links(graph, stages)
+    # 2.5 는 지시문 모델이 파일 하나다
+    assert _one(graph, "CLIPLoader")["clip_name"] == cfg["clip"]
+    start = _one(graph, "LTXVImgToVideoInplace")
+    assert graph[start["image"][0]]["inputs"] == {"image": "first.png"}
+    assert graph[start["latent"][0]]["inputs"]["length"] == 97
+    assert _one(graph, "ManualSigmas")["sigmas"].startswith("1.0, ")
+    kinds = {n["class_type"] for n in graph.values()}
+    assert not kinds & {"LoadVideo", "LTXVAddGuide", "LTXVCropGuides"}
+
+    graph, stages = M.video_graph(cfg, "go", 7, 960, 544, 97, first="first.png", last="last.png")
+    _check_links(graph, stages)
+    guide = _one(graph, "LTXVAddGuide")
+    assert graph[guide["image"][0]]["inputs"] == {"image": "last.png"} and guide["frame_idx"] == -1
+    assert graph[guide["latent"][0]]["class_type"] == "LTXVImgToVideoInplace"
+    guider, joined = _one(graph, "CFGGuider"), _one(graph, "LTXVConcatAVLatent")
+    links = [guider["positive"], guider["negative"], joined["video_latent"]]
+    assert [graph[i]["class_type"] for i, _ in links] == ["LTXVAddGuide"] * 3
+    assert [out for _, out in links] == [0, 1, 2]
+    samples = _one(graph, "VAEDecodeTiled")["samples"]
+    assert graph[samples[0]]["class_type"] == "LTXVCropGuides" and samples[1] == 2
+
+
+def test_person_check_and_translation(monkeypatch) -> None:
+    """분명한 "no" 만 사람이 없는 것으로 본다. 한글이 없는 지시문은 모델을 부르지 않는다."""
+    photo = Image.new("RGB", (64, 64))
+    for answer, person in (("No.", False), ("no", False), ("Yes", True), ("not sure", True), ("?", True)):
+        monkeypatch.setattr(C, "_ask", lambda *_, a=answer: a)
+        assert C.has_real_person(photo) is person, answer
+    monkeypatch.setattr(C, "_ask", lambda *_: "The cat turns.")
+    assert C.to_english("고양이가 돈다") == "The cat turns."
+    assert C.to_english("A dog runs.") == "A dog runs."
 
 
 def _stripes_scene() -> tuple[np.ndarray, np.ndarray]:
@@ -257,15 +296,47 @@ def test_make_runs_on_the_edit_engine(save_folder, fake_engine, monkeypatch) -> 
     assert events[-1] == {"type": "progress", "value": 49, "max": 49}
     assert done.pop("type") == "done" and M.list_results() == [done]
     assert set(done) == {
-        "file", "created", "bytes", "move", "label", "seconds", "seed", "width", "height",
+        "file", "created", "bytes", "move", "label", "model", "seconds", "seed", "width", "height",
         "source_name", "elapsed",
     }  # fmt: skip
     assert (done["file"], done["move"], done["label"]) == ("a_in_s7.mp4", "in", "천천히 확대")
     assert (done["seconds"], done["width"], done["height"]) == (2, 96, 192)
     inputs = [call[1] for call in engine.calls if call[0] == "/prompt"]
     assert inputs == [["photo.png"], ["moved.mp4"]]
-    assert E._engine_model == M.motion_config()["label"]
+    assert E._engine_model == done["model"] == "LTX-2.3 22B"
     assert E.engine_on() and not M.running() and not E.running()
+
+
+def test_free_make_checks_then_draws_from_the_photos(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
+    """직접 지시 — 사진마다 사람이 있는지 보고, 영문으로 옮긴 지시문으로 그려, 적은 지시문도 함께 남긴다."""
+    engine = fake_engine([{"type": "execution_success"}])
+    seen: list[tuple[int, int]] = []
+    unloaded: list[int] = []
+    monkeypatch.setattr(C, "has_real_person", lambda p: bool(seen.append(p.size)))
+    monkeypatch.setattr(C, "to_english", lambda text: f"EN {text}")
+    monkeypatch.setattr(M, "unload_all_models", lambda: unloaded.append(1))
+    args = {"model": "ltx25", "prompt": " 앞으로 ", "last": _png("blue"), "last_name": "b.png"}
+    events = asyncio.run(_collect(M.make(_png("red"), "free", 2, 7, "a.png", **args)))
+    done = events.pop()
+    assert events[0] == {"type": "stage", "label": "사진 확인하는 중"}
+    assert len(seen) == 2 and unloaded == [1]
+    assert [call[1] for call in engine.calls if call[0] == "/prompt"] == [["first.png", "last.png"]]
+    assert done.pop("type") == "done" and M.list_results() == [done]
+    assert done["file"] == "a_free_s7.mp4" and done["model"] == "LTX-2.5 22B"
+    assert (done["prompt"], done["prompt_en"], done["last_name"]) == ("앞으로", "EN 앞으로", "b.png")
+    assert not M.running() and not E.running()
+
+
+def test_free_make_refuses_real_people(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
+    """실제 사람이 찍힌 사진은 — 끝 사진이라도 — 엔진을 켜기 전에 거절한다."""
+    engine = fake_engine([])
+    answers = iter([False, True])
+    monkeypatch.setattr(C, "has_real_person", lambda _: next(answers))
+    monkeypatch.setattr(M, "unload_all_models", lambda: None)
+    with pytest.raises(EditError, match="실제 사람이 찍힌 사진"):
+        asyncio.run(_collect(M.make(_png("red"), "free", 2, prompt="x", last=_png("blue"))))
+    assert not [c for c in engine.calls if c != "kill"] and not save_folder.exists()
+    assert not M.running() and not E.running()
 
 
 def test_make_failure_or_close_stops_the_engine(save_folder, fake_engine) -> None:  # noqa: F811
@@ -293,17 +364,27 @@ def test_make_failure_or_close_stops_the_engine(save_folder, fake_engine) -> Non
 def test_options_match_the_config(client, save_folder) -> None:
     """화면이 쓰는 항목만, 움직임은 설정 순서대로 준다."""
     body = client.get("/api/photo/motion/options").json()
-    assert set(body) == {"ready", "label", "moves", "seconds", "save_dir"}
-    assert [m["name"] for m in body["moves"]] == ["right", "left", "in", "out"]
+    assert set(body) == {"models", "moves", "seconds", "max_prompt", "save_dir"}
+    assert [m["name"] for m in body["moves"]] == ["right", "left", "in", "out", "free"]
     assert all(set(m) == {"name", "label"} for m in body["moves"])
     assert body["seconds"] == {"min": 2, "max": 5, "value": 4}
-    assert body["save_dir"] == str(save_folder.resolve()) and isinstance(body["ready"], bool)
+    assert body["save_dir"] == str(save_folder.resolve())
+    assert [m["name"] for m in body["models"]] == ["ltx23", "ltx25"]
+    assert all(set(m) == {"name", "label", "ready"} for m in body["models"])
 
 
 def test_post_validates_before_running(client, monkeypatch) -> None:
     """없는 움직임·범위 밖 길이는 400, GPU 가 바쁘면 409, 읽지 못하는 사진은 오류 이벤트."""
     url = "/api/photo/motion"
-    for bad in ({"move": "up", "seconds": 4}, {"move": "in", "seconds": 1}, {"move": "in", "seconds": 6}):
+    for bad in (
+        {"move": "up", "seconds": 4},
+        {"move": "in", "seconds": 1},
+        {"move": "in", "seconds": 6},
+        {"move": "in", "seconds": 4, "model": "ltx9"},
+        {"move": "in", "seconds": 4, "prompt": "x"},  # 지시문은 직접 지시에서만
+        {"move": "free", "seconds": 4, "prompt": " "},
+        {"move": "free", "seconds": 4, "prompt": "x" * (M.MAX_PROMPT + 1)},
+    ):
         assert client.post(url, data=bad, files=FILE).status_code == 400, bad
     form = {"move": "in", "seconds": 4}
     r = client.post(url, data=form, files={"file": ("a.png", b"x", "image/png")})
@@ -316,7 +397,8 @@ def test_post_validates_before_running(client, monkeypatch) -> None:
 def test_post_streams_events(client, save_folder, monkeypatch) -> None:
     """미리보기는 data URL 로, 끝은 저장한 결과 항목으로 보낸다."""
 
-    async def fake_make(data, move, seconds, seed, source_name):
+    async def fake_make(data, move, seconds, seed, source_name, **more):
+        assert more == {"model": "ltx25", "prompt": "", "last": None, "last_name": ""}
         info = {"move": move, "seed": seed, "seconds": seconds}
         yield {"type": "stage", "label": "그리는 중"}
         yield {"type": "preview", "jpeg": b"jpeg"}
@@ -324,7 +406,7 @@ def test_post_streams_events(client, save_folder, monkeypatch) -> None:
         yield {"type": "done", **M._result_item(save_folder / M.save_result(b"mp4", source_name, info))}
 
     monkeypatch.setattr(M, "make", fake_make)
-    r = client.post("/api/photo/motion", data={"move": "out", "seconds": 3, "seed": 1}, files=FILE)
+    r = client.post("/api/photo/motion", data={"move": "out", "seconds": 3, "seed": 1, "model": "ltx25"}, files=FILE)
     stage, preview, done = _events(r.text)
     assert stage == {"type": "stage", "label": "그리는 중"}
     assert preview == {"type": "preview", "image": "data:image/jpeg;base64,anBlZw=="}

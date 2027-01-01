@@ -386,15 +386,23 @@ photo:
         cfg: 1.0
   # 사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이는 짧은 영상. edit 의 ComfyUI(위치·포트·실행 옵션·작업 폴더)로 돌린다.
   motion:
-    label:       "LTX-2.3 22B"
     # 모델 파일 — ComfyUI models 아래 geometry_estimation/(depth = 사진의 멀고 가까움을 재는 모델) ·
     # unet/ · text_encoders/(clip, connectors) · vae/(vae, audio_vae)
     depth:       "depth_anything_3_mono_large.safetensors"
-    unet:        "ltx-2.3-22b-distilled-1.1-Q4_K_S.gguf"
-    clip:        "gemma_3_12B_it_fp4_mixed.safetensors"
-    connectors:  "ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
-    vae:         "ltx-2.3-22b-distilled_video_vae.safetensors"
-    audio_vae:   "ltx-2.3-22b-distilled_audio_vae.safetensors"
+    models:                           # 고를 수 있는 영상 생성 모델 — 첫째가 처음 값
+      - name:       ltx23
+        label:      "LTX-2.3 22B"
+        unet:       "ltx-2.3-22b-distilled-1.1-Q4_K_S.gguf"
+        clip:       "gemma_3_12B_it_fp4_mixed.safetensors"
+        connectors: "ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
+        vae:        "ltx-2.3-22b-distilled_video_vae.safetensors"
+        audio_vae:  "ltx-2.3-22b-distilled_audio_vae.safetensors"
+      - name:       ltx25
+        label:      "LTX-2.5 22B"
+        unet:       "ltx-2.5-22b-distilled-UD-Q3_K_XL.gguf"
+        clip:       "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
+        vae:        "ltx-2.5-video-vae-conv-bf16.safetensors"
+        audio_vae:  "ltx-2.5-audio-vae-bf16.safetensors"
     save_dir:    "data/photo/motion"  # 결과를 자동 저장하는 곳 — 원본이름_움직임_s시드.mp4 (+ info/ = 만든 정보 .json)
     fps:         24
     megapixels:  0.52                 # 영상 크기(백만 화소, 16:9 면 960×544) — 클수록 GPU 메모리와 시간을 더 쓴다
@@ -413,6 +421,7 @@ photo:
       - {name: left,  label: "오른쪽 → 왼쪽", pan: -1}
       - {name: in,    label: "천천히 확대",   zoom: 1}
       - {name: out,   label: "천천히 축소",   zoom: -1}
+      - {name: free,  label: "직접 지시"}  # 사진을 옮기지 않고 적은 지시문(과 끝 사진)으로 처음부터 그린다
 
 showcase:
   # 연출 클립 — 구간 트림 → 안정화(person) → 화질 개선 체인. 세부는 stabilize:/enhance: 를 따름.

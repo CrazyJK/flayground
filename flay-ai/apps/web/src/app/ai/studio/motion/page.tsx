@@ -6,10 +6,13 @@ import AppHeader from "../../../_components/AppHeader";
 import { DropOverlay, useImageDropPaste } from "../../../_components/useImageDropPaste";
 import { SMALL_BUTTON } from "../ui";
 
-/** 고를 수 있는 움직임·길이와 서버의 준비 상태 — label 은 모델 이름, ready 는 모델 파일이 모두 있는지 */
+/** 직접 지시의 움직임 이름 — 적은 지시문과 끝 사진으로 그린다 */
+const FREE = "free";
+
+/** 고를 수 있는 모델(ready 는 모델 파일이 서버에 모두 있는지)·움직임·길이 */
 type Options = {
-  ready: boolean;
-  label: string;
+  models: { name: string; label: string; ready: boolean }[];
+  max_prompt: number;
   moves: { name: string; label: string }[];
   seconds: { min: number; max: number; value: number };
   save_dir: string;
@@ -22,6 +25,10 @@ type Item = {
   bytes: number;
   move?: string;
   label?: string;
+  model?: string;
+  prompt?: string;
+  prompt_en?: string;
+  last_name?: string;
   seconds?: number;
   seed?: number;
   width?: number;
@@ -64,14 +71,92 @@ const choice = (on: boolean) =>
   }`;
 
 /**
- * 사진 → 영상 화면. 사진 한 장으로 카메라만 조금 움직이는 짧은 영상을 만들고, 저장된 결과를 보고 내려받고 지운다.
+ * 사진 한 장을 고르고 보이는 칸.
+ * @param label 칸 이름
+ * @param file 고른 사진. 없으면 null
+ * @param empty 고르지 않았을 때의 안내
+ * @param disabled 바꿀 수 없는지
+ * @param onPick 사진을 골랐을 때 부르는 함수
+ * @param onClear 고른 사진을 뺄 때 부르는 함수. 없으면 빼기 버튼이 없다
+ * @returns 칸
+ */
+function PhotoSlot({
+  label,
+  file,
+  empty,
+  disabled,
+  onPick,
+  onClear,
+}: {
+  label: string;
+  file: File | null;
+  empty: string;
+  disabled: boolean;
+  onPick: (f: File) => void;
+  onClear?: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [url, setUrl] = useState("");
+
+  // 미리 보기 주소는 사진을 바꾸거나 화면을 떠날 때 거둔다
+  useEffect(() => {
+    if (!file) return;
+    const next = URL.createObjectURL(file);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex min-h-7 items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold tracking-tight">{label}</h2>
+        {file && onClear && (
+          <button onClick={onClear} disabled={disabled} className={SMALL_BUTTON}>
+            빼기
+          </button>
+        )}
+      </div>
+      <button
+        onClick={() => inputRef.current?.click()}
+        disabled={disabled}
+        className="flex min-h-48 w-full items-center justify-center rounded-[18px] border border-border bg-muted p-3 cursor-pointer disabled:cursor-not-allowed"
+      >
+        {file && url ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={url} alt={label} className="max-h-[40vh] max-w-full rounded-lg" />
+        ) : (
+          <span className="text-xs text-muted-foreground">{empty}</span>
+        )}
+      </button>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onPick(f);
+          e.target.value = "";
+        }}
+      />
+      {file && <p className="break-all text-xs text-muted-foreground">{file.name}</p>}
+    </div>
+  );
+}
+
+/**
+ * 사진 → 영상 화면. 사진 한 장으로 카메라만 조금 움직이거나 적은 지시문대로 움직이는 짧은 영상을 만들고,
+ * 저장된 결과를 보고 내려받고 지운다.
  * @returns 화면
  */
 export default function MotionPage() {
   const [options, setOptions] = useState<Options | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [photoUrl, setPhotoUrl] = useState("");
+  const [last, setLast] = useState<File | null>(null); // 끝 사진(직접 지시에서만)
+  const [model, setModel] = useState("");
   const [move, setMove] = useState("");
+  const [prompt, setPrompt] = useState(""); // 직접 쓰는 지시문
   const [seconds, setSeconds] = useState(0);
   const [results, setResults] = useState<Item[]>([]);
   const [shownFile, setShownFile] = useState("");
@@ -82,7 +167,6 @@ export default function MotionPage() {
   const [elapsed, setElapsed] = useState(0); // 만들기를 시작한 뒤 지난 시간(초)
   const [error, setError] = useState("");
 
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const aborter = useRef<AbortController | null>(null);
 
   // 화면에 들어올 때 선택지와 저장된 결과를 받는다
@@ -90,6 +174,7 @@ export default function MotionPage() {
     api<Options>("/api/photo/motion/options")
       .then((o) => {
         setOptions(o);
+        setModel((o.models.find((m) => m.ready) ?? o.models[0])?.name ?? "");
         setMove(o.moves[0]?.name ?? "");
         setSeconds(o.seconds.value);
       })
@@ -102,12 +187,6 @@ export default function MotionPage() {
       .catch((e) => setError(`결과 목록을 받지 못했습니다: ${message(e)}`));
   }, []);
 
-  // 사진 미리 보기 주소는 바꾸거나 화면을 떠날 때 거둔다
-  useEffect(() => {
-    if (!photoUrl) return;
-    return () => URL.revokeObjectURL(photoUrl);
-  }, [photoUrl]);
-
   useEffect(() => {
     if (!running) return;
     const started = Date.now();
@@ -115,20 +194,21 @@ export default function MotionPage() {
     return () => clearInterval(id);
   }, [running]);
 
-  /**
-   * 영상을 만들 사진을 바꾼다. 만드는 동안에는 바꾸지 않는다.
-   * @param f 고른 사진
-   */
-  function onPick(f: File) {
+  const free = move === FREE;
+  const chosenModel = options?.models.find((m) => m.name === model);
+
+  // 끌어 놓거나 붙여 넣은 사진 — 직접 지시에서 첫 사진만 있으면 끝 사진으로, 한 번에 두 장이면 차례로 넣는다
+  const { dragOver, dragReject, dropProps } = useImageDropPaste((f, files) => {
     if (running) return;
     setError("");
-    setFile(f);
-    setPhotoUrl(URL.createObjectURL(f));
-  }
+    if (free && files.length > 1) {
+      setFile(files[0]);
+      setLast(files[1]);
+    } else if (free && file && !last) setLast(f);
+    else setFile(f);
+  });
 
-  const { dragOver, dragReject, dropProps } = useImageDropPaste(onPick);
-
-  /** 고른 사진·움직임·길이로 영상을 만들고, 진행 상황을 받아 보인다. */
+  /** 고른 사진·모델·움직임·길이로 영상을 만들고, 진행 상황을 받아 보인다. */
   async function run() {
     if (!file || running) return;
     const controller = new AbortController();
@@ -142,8 +222,13 @@ export default function MotionPage() {
     try {
       const form = new FormData();
       form.append("file", file);
+      form.append("model", model);
       form.append("move", move);
       form.append("seconds", String(seconds));
+      if (free) {
+        form.append("prompt", prompt);
+        if (last) form.append("last", last);
+      }
       const r = await fetch(`${API_BASE}/api/photo/motion`, {
         method: "POST",
         body: form,
@@ -216,11 +301,12 @@ export default function MotionPage() {
   /**
    * 결과 하나를 설명하는 한 줄.
    * @param r 결과
-   * @returns 움직임 · 길이 · 크기 · 걸린 시간 가운데 있는 것
+   * @returns 움직임 · 모델 · 길이 · 크기 · 걸린 시간 가운데 있는 것
    */
   function describe(r: Item): string {
     return [
       r.label ?? options?.moves.find((m) => m.name === r.move)?.label ?? r.move,
+      r.model,
       r.seconds && `${r.seconds}초`,
       r.width && r.height && `${r.width}×${r.height}px`,
       r.elapsed && `만든 시간 ${Math.round(r.elapsed)}초`,
@@ -243,41 +329,54 @@ export default function MotionPage() {
       <AppHeader active="motion" />
 
       <main className="flex-1 min-h-0 overflow-y-auto landscape:lg:overflow-hidden">
-        <div className="mx-auto grid w-full max-w-[900px] gap-6 px-4 py-6 landscape:lg:h-full landscape:lg:max-w-none landscape:lg:grid-cols-[320px_minmax(0,1fr)_340px] landscape:lg:grid-rows-[minmax(0,1fr)] landscape:lg:gap-0 landscape:lg:p-0">
+        <div className="mx-auto grid w-full max-w-[900px] gap-6 px-4 py-6 landscape:lg:h-full landscape:lg:max-w-none landscape:lg:grid-cols-[440px_minmax(0,1fr)_340px] landscape:lg:grid-rows-[minmax(0,1fr)] landscape:lg:gap-0 landscape:lg:p-0">
           {/* 좌: 사진과 설정 */}
           <section className="space-y-5 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-r landscape:lg:border-border landscape:lg:p-4">
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold tracking-tight">사진</h2>
-              <button
-                onClick={() => fileRef.current?.click()}
+            <div className={free ? "grid grid-cols-2 gap-3" : ""}>
+              <PhotoSlot
+                label={free ? "첫 사진" : "사진"}
+                file={file}
+                empty="눌러서 고르거나, 끌어 놓거나, 붙여넣으세요"
                 disabled={running}
-                className="flex min-h-48 w-full items-center justify-center rounded-[18px] border border-border bg-muted p-3 cursor-pointer disabled:cursor-not-allowed"
-              >
-                {photoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={photoUrl} alt="고른 사진" className="max-h-[50vh] max-w-full rounded-lg" />
-                ) : (
-                  <span className="text-xs text-muted-foreground">
-                    눌러서 고르거나, 끌어 놓거나, 붙여넣으세요
-                  </span>
-                )}
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onPick(f);
-                  e.target.value = "";
+                onPick={(f) => {
+                  setError("");
+                  setFile(f);
                 }}
               />
-              {file && <p className="break-all text-xs text-muted-foreground">{file.name}</p>}
+              {free && (
+                <PhotoSlot
+                  label="끝 사진 (선택)"
+                  file={last}
+                  empty="넣으면 이 모습으로 끝납니다"
+                  disabled={running}
+                  onPick={(f) => {
+                    setError("");
+                    setLast(f);
+                  }}
+                  onClear={() => setLast(null)}
+                />
+              )}
             </div>
 
             <div className="space-y-2">
-              <h2 className="text-sm font-semibold tracking-tight">카메라 움직임</h2>
+              <h2 className="text-sm font-semibold tracking-tight">모델</h2>
+              <div className="grid grid-cols-2 gap-2">
+                {options?.models.map((m) => (
+                  <button
+                    key={m.name}
+                    onClick={() => setModel(m.name)}
+                    aria-pressed={m.name === model}
+                    disabled={running}
+                    className={choice(m.name === model)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-sm font-semibold tracking-tight">움직임</h2>
               <div className="grid grid-cols-2 gap-2">
                 {options?.moves.map((m) => (
                   <button
@@ -291,6 +390,24 @@ export default function MotionPage() {
                   </button>
                 ))}
               </div>
+              {free && (
+                <div className="space-y-2">
+                  <textarea
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    disabled={running}
+                    maxLength={options?.max_prompt}
+                    rows={5}
+                    aria-label="지시문"
+                    placeholder="예: 카메라가 천천히 앞으로 나아가고, 갈대가 바람에 흔들린다"
+                    className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:opacity-60"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    한글로 적으면 영문으로 옮겨 씁니다. 실제 사람이 찍힌 사진은 쓸 수 없고, 카메라
+                    방향은 지시와 다르게 나올 수 있습니다.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -314,7 +431,7 @@ export default function MotionPage() {
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   onClick={() => void run()}
-                  disabled={!file || !move || !options?.ready || running}
+                  disabled={!file || !move || !chosenModel?.ready || (free && !prompt.trim()) || running}
                   className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
                 >
                   만들기
@@ -326,11 +443,11 @@ export default function MotionPage() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                {options?.label && `${options.label} · `}한 개를 만드는 데 약 1~2분 걸립니다.
+                한 개를 만드는 데 약 1~2분 걸립니다.
               </p>
-              {options && !options.ready && (
+              {chosenModel && !chosenModel.ready && (
                 <p className="text-xs text-destructive">
-                  {options.label} 모델 파일이 서버에 없어 만들 수 없습니다.
+                  {chosenModel.label} 모델 파일이 서버에 없어 만들 수 없습니다.
                 </p>
               )}
               {running && (
@@ -388,6 +505,12 @@ export default function MotionPage() {
             {!running && shown && (
               <p className="break-all text-xs text-muted-foreground tabular-nums">
                 {describe(shown)} · {shown.file}
+              </p>
+            )}
+            {!running && shown?.prompt && (
+              <p className="break-words text-xs text-muted-foreground">
+                지시문: {shown.prompt}
+                {shown.last_name && ` · 끝 사진: ${shown.last_name}`}
               </p>
             )}
           </section>

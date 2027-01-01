@@ -13,7 +13,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/ai/studio/photo` | `src/app/ai/studio/photo/page.tsx` | 사진 편집 — 누른 사람·물건을 뽑아 투명 PNG 로 저장, 화질 개선 (헤더의 "사진 편집") |
 | `/ai/studio/edit` | `src/app/ai/studio/edit/page.tsx` | 지시 편집 — 사진과 지시문으로 새 사진 만들기 (헤더의 "지시 편집") |
 | `/ai/studio/merge` | `src/app/ai/studio/merge/page.tsx` | 사진 합성 — 배경 사진과 대상 사진을 한 장으로 (헤더의 "사진 합성") |
-| `/ai/studio/motion` | `src/app/ai/studio/motion/page.tsx` | 사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이는 짧은 영상 만들기 (헤더의 "사진 → 영상") |
+| `/ai/studio/motion` | `src/app/ai/studio/motion/page.tsx` | 사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이거나 지시문대로 움직이는 짧은 영상 만들기 (헤더의 "사진 → 영상") |
 | `/ai/studio/gallery` | `src/app/ai/studio/gallery/page.tsx` | 편집 결과 갤러리 창(팝업 전용 — 내용은 `studio/edit/Gallery.tsx`) |
 | `/ai/studio/portrait` | `src/app/ai/studio/portrait/page.tsx` | 인물 사진 뽑기 — 서버 소스 폴더의 사진·영상에서 (헤더의 "인물 뽑기") |
 | `/ai/studio/portrait/refine` | `src/app/ai/studio/portrait/refine/page.tsx` | 얼굴 개선 — 고른 사진의 얼굴을 같은 인물의 참조 사진을 근거로 외부 편집 모델(OpenRouter)이 다시 그린다. 사진이 인터넷으로 나가는 유일한 화면 (헤더의 "얼굴 개선") |

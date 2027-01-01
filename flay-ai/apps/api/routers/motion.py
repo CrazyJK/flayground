@@ -1,15 +1,16 @@
-"""사진 → 영상 라우터 — 사진 한 장으로 카메라만 조금 움직이는 짧은 영상 만들기(SSE).
+"""사진 → 영상 라우터 — 사진 한 장으로 짧은 영상 만들기(SSE).
 
 지시 편집(photo.py)과 같은 엔진(ComfyUI)을 쓰므로 GPU 배제·취소 방식도 같다: 무거운 잡이 도는 동안에는
 거절하고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.motion.
 
 엔드포인트(prefix=/api/photo/motion):
-  GET  /options  -> {ready, label, moves: [{name, label}], seconds: {min, max, value}, save_dir}
-  POST ""        (multipart: file + move + seconds + seed?) -> SSE
+  GET  /options  -> {models: [{name, label, ready}], moves: [{name, label}], seconds: {min, max, value},
+                 max_prompt, save_dir}
+  POST ""        (multipart: file + move + seconds + model? + seed? + prompt? + last?) -> SSE
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, ...결과 항목} | {type: error, message}
-  GET  /results  -> {results: [{file, created, bytes, move?, label?, seconds?, seed?, width?, height?, source_name?,
-                 elapsed?}]} — 저장한 영상 전부(최근 것부터)
+  GET  /results  -> {results: [{file, created, bytes, move?, label?, model?, seconds?, seed?, width?, height?,
+                 source_name?, elapsed?, prompt?, prompt_en?, last_name?}]} — 저장한 영상 전부(최근 것부터)
   GET  /results/{name}  -> mp4 파일
   DELETE /results/{name}  -> {deleted} — 영상과 만든 정보 지우기
 """
@@ -43,24 +44,22 @@ def _localhost_only(request: Request) -> None:
 
 @router.get("/options")
 def motion_options() -> dict[str, Any]:
-    """화면이 고를 수 있는 움직임과 길이, 모델 준비 여부(ready = 모델 파일이 모두 있음), 저장 폴더."""
+    """화면이 고를 수 있는 모델(ready = 모델 파일이 모두 있음)과 움직임·길이, 지시문 최대 글자 수, 저장 폴더."""
     cfg = M.motion_config()
     return {
-        "ready": M.ready(),
-        "label": cfg["label"],
+        "models": M.list_models(),
         "moves": [{"name": m["name"], "label": m["label"]} for m in cfg["moves"]],
         "seconds": cfg["seconds"],
+        "max_prompt": M.MAX_PROMPT,
         "save_dir": str(M.save_dir()),
     }
 
 
-async def _motion_events(
-    data: bytes, move: str, seconds: int, seed: int | None, source_name: str
-) -> AsyncGenerator[bytes, None]:
-    """영상을 만들며 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 만들기도 그만둔다."""
+async def _motion_events(making: AsyncGenerator[dict[str, Any], None]) -> AsyncGenerator[bytes, None]:
+    """만들기(M.make)의 진행 이벤트를 SSE 프레임으로 내보낸다. 연결이 끊기면 만들기도 그만둔다."""
     try:
         # aclosing — 이 제너레이터가 닫힐 때 만드는 쪽 정리(도중이면 ComfyUI 종료)가 바로 돌게 한다
-        async with aclosing(M.make(data, move, seconds, seed, source_name)) as events:
+        async with aclosing(making) as events:
             freed = False
             async for ev in events:
                 if not freed:  # 첫 이벤트 = 입력 확인이 끝난 뒤
@@ -87,16 +86,20 @@ async def make_motion(
     file: UploadFile = File(...),
     move: str = Form(...),  # 움직임 이름(photo.motion.moves 의 name)
     seconds: int = Form(...),  # 영상 길이(초)
+    model: str | None = Form(None),  # 모델 이름(photo.motion.models 의 name) — 비우면 첫 모델
     seed: int | None = Form(None),  # 잡음 시드 — 비우면 무작위. 같은 시드면 같은 결과
+    prompt: str = Form(""),  # 직접 지시(move=free)의 지시문
+    last: UploadFile | None = File(None),  # 직접 지시에서 끝 장면이 될 사진
 ) -> StreamingResponse:
-    """사진으로 카메라만 움직이는 영상을 만들고 진행 상황과 결과를 SSE 로 돌려준다.
+    """사진으로 영상을 만들고 진행 상황과 결과를 SSE 로 돌려준다.
 
     결과는 저장 폴더(photo.motion.save_dir)에 원본이름_움직임_s시드.mp4 로 자동 저장된다(원본 사진은 보관하지 않는다).
-    없는 움직임이거나 길이가 범위를 벗어나면 400, GPU 를 쓰는 다른 잡이 돌고 있으면 409.
+    없는 움직임·모델이거나 길이가 범위를 벗어나거나 지시문·끝 사진이 움직임과 맞지 않으면 400, GPU 를 쓰는 다른 잡이
+    돌고 있으면 409. 직접 지시에 실제 사람이 찍힌 사진을 주면 오류 이벤트로 거절한다.
     """
     _localhost_only(request)
     try:
-        M.check_request(move, seconds)
+        M.check_request(move, seconds, model, prompt, last is not None)
     except EditError as e:
         raise HTTPException(400, str(e)) from e
     # 여기서는 내리지 않는다 — 입력 확인이 끝난 뒤 _motion_events 가 내린다
@@ -105,8 +108,23 @@ async def make_motion(
         raise HTTPException(409, busy)
     data = await file.read()
     await file.close()
+    last_data = None
+    if last is not None:
+        last_data = await last.read()
+        await last.close()
+    making = M.make(
+        data,
+        move,
+        seconds,
+        seed,
+        file.filename or "photo",
+        model=model,
+        prompt=prompt,
+        last=last_data,
+        last_name=(last.filename or "") if last else "",
+    )
     return StreamingResponse(
-        _motion_events(data, move, seconds, seed, file.filename or "photo"),
+        _motion_events(making),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )

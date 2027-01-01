@@ -141,7 +141,7 @@
   목록은 합성에 쓰이지 않는다. 둘째 사진은
   만든 정보에 `source2`·`source2_name` 으로 적고 원본 폴더에 함께 둔다. 지시문은 화면이 입력 칸(넣을 대상·위치·포즈·추가
   지시)으로 영어 문장을 조립해 보내고(첫째 사진은 image 1, 둘째는 image 2 로 가리킨다), 조립한 문장은 화면에서 직접 고칠 수 있다.
-- **사진 → 영상** `/ai/studio/motion` — 사진 한 장으로 카메라만 조금 움직이는(좌우 이동 · 확대 · 축소) 2~5초 영상 만들기(SSE 진행, `/api/photo/motion*`). 화면 동작은 [`studio-screens.md`](studio-screens.md).
+- **사진 → 영상** `/ai/studio/motion` — 사진 한 장으로 카메라만 조금 움직이거나(좌우 이동 · 확대 · 축소) 지시문·끝 사진대로 움직이는 2~5초 영상 만들기(SSE 진행, `/api/photo/motion*`). 화면 동작은 [`studio-screens.md`](studio-screens.md).
 - **인물 뽑기** `/ai/studio/portrait` — 소스 폴더(`photo.portrait.source_dir`)에 직접 넣어 둔 라이브 포토(같은 이름의 사진 +
   영상)·영상·사진에서 누른 사람을 인물 전체가 들어오게 사각형으로 잘라 뽑는다(올리기 기능은 없다. 소스 목록은 JPG(사진이
   있는 소스) · MOV(영상이 있는 소스)로 거르고, 다 쓴 소스는 화면에서 지운다 — `DELETE /api/portrait/sources?name`, 라이브

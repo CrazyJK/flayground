@@ -393,6 +393,7 @@ export default function MotionPage() {
                   setError("");
                   setFile(f);
                 }}
+                onClear={() => setFile(null)}
               />
               {free && (
                 <PhotoSlot

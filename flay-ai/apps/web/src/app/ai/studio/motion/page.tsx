@@ -242,10 +242,10 @@ export default function MotionPage() {
       {dragOver && <DropOverlay reject={dragReject} />}
       <AppHeader active="motion" />
 
-      <main className="flex-1 min-h-0 overflow-y-auto">
-        <div className="mx-auto grid w-full max-w-[1400px] gap-6 px-4 py-6 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <main className="flex-1 min-h-0 overflow-y-auto landscape:lg:overflow-hidden">
+        <div className="mx-auto grid w-full max-w-[900px] gap-6 px-4 py-6 landscape:lg:h-full landscape:lg:max-w-none landscape:lg:grid-cols-[320px_minmax(0,1fr)_340px] landscape:lg:grid-rows-[minmax(0,1fr)] landscape:lg:gap-0 landscape:lg:p-0">
           {/* 좌: 사진과 설정 */}
-          <section className="space-y-5">
+          <section className="space-y-5 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-r landscape:lg:border-border landscape:lg:p-4">
             <div className="space-y-2">
               <h2 className="text-sm font-semibold tracking-tight">사진</h2>
               <button
@@ -353,92 +353,91 @@ export default function MotionPage() {
             </div>
           </section>
 
-          {/* 우: 영상과 저장된 결과 */}
-          <section className="space-y-5">
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold tracking-tight">영상</h2>
-              <div className="flex min-h-64 items-center justify-center rounded-[18px] border border-border bg-muted p-3">
-                {running ? (
-                  preview ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={preview}
-                      alt="만드는 중인 모습"
-                      className="h-[60vh] w-full object-contain"
-                    />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">만드는 중입니다</span>
-                  )
-                ) : shown ? (
-                  <video
-                    key={shown.file}
-                    src={resultUrl(shown.file)}
-                    controls
-                    loop
-                    muted
-                    autoPlay
-                    playsInline
-                    className="max-h-[60vh] max-w-full rounded-lg"
+          {/* 중앙: 영상 — 가로 화면에서는 남는 자리를 모두 채운다 */}
+          <section className="flex min-w-0 flex-col gap-2 landscape:lg:min-h-0 landscape:lg:p-4">
+            <h2 className="text-sm font-semibold tracking-tight">영상</h2>
+            <div className="flex min-h-64 items-center justify-center rounded-[18px] border border-border bg-muted p-3 landscape:lg:min-h-0 landscape:lg:flex-1">
+              {running ? (
+                preview ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={preview}
+                    alt="만드는 중인 모습"
+                    className="h-[60vh] w-full object-contain landscape:lg:h-full"
                   />
                 ) : (
-                  <span className="text-xs text-muted-foreground">
-                    만들면 여기에서 영상이 반복 재생됩니다
-                  </span>
-                )}
-              </div>
-              {!running && shown && (
-                <p className="break-all text-xs text-muted-foreground tabular-nums">
-                  {describe(shown)} · {shown.file}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold tracking-tight">저장된 결과</h2>
-              {options && (
-                <p className="break-all text-xs text-muted-foreground">
-                  저장 폴더: {options.save_dir}
-                </p>
-              )}
-              {results.length === 0 ? (
-                <p className="text-xs text-muted-foreground">저장된 영상이 없습니다.</p>
+                  <span className="text-xs text-muted-foreground">만드는 중입니다</span>
+                )
+              ) : shown ? (
+                <video
+                  key={shown.file}
+                  src={resultUrl(shown.file)}
+                  controls
+                  loop
+                  muted
+                  autoPlay
+                  playsInline
+                  className="max-h-[60vh] max-w-full rounded-lg landscape:lg:h-full landscape:lg:max-h-none landscape:lg:w-full landscape:lg:object-contain"
+                />
               ) : (
-                <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-                  {results.map((r) => (
-                    <li key={r.file} className="space-y-1.5">
-                      <button
-                        onClick={() => setShownFile(r.file)}
-                        aria-pressed={r.file === shownFile}
-                        disabled={running}
-                        title={r.source_name ?? r.file}
-                        className={`block w-full space-y-1 rounded-lg border p-1 text-left cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed ${
-                          r.file === shownFile ? "border-primary" : "border-border"
-                        }`}
-                      >
-                        <video
-                          src={resultUrl(r.file)}
-                          preload="metadata"
-                          muted
-                          playsInline
-                          className="pointer-events-none aspect-square w-full rounded-md bg-muted object-contain"
-                        />
-                        <span className="block text-xs text-muted-foreground tabular-nums">
-                          {describe(r) || r.file}
-                        </span>
-                      </button>
-                      <div className="flex gap-1.5">
-                        <button onClick={() => void save(r.file)} className={SMALL_BUTTON}>
-                          저장
-                        </button>
-                        <button onClick={() => void remove(r.file)} className={SMALL_BUTTON}>
-                          지우기
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                <span className="text-xs text-muted-foreground">
+                  만들면 여기에서 영상이 반복 재생됩니다
+                </span>
               )}
             </div>
+            {!running && shown && (
+              <p className="break-all text-xs text-muted-foreground tabular-nums">
+                {describe(shown)} · {shown.file}
+              </p>
+            )}
+          </section>
+
+          {/* 우: 저장된 결과 */}
+          <section className="space-y-2 landscape:lg:min-h-0 landscape:lg:overflow-y-auto landscape:lg:border-l landscape:lg:border-border landscape:lg:p-4">
+            <h2 className="text-sm font-semibold tracking-tight">저장된 결과</h2>
+            {options && (
+              <p className="break-all text-xs text-muted-foreground">
+                저장 폴더: {options.save_dir}
+              </p>
+            )}
+            {results.length === 0 ? (
+              <p className="text-xs text-muted-foreground">저장된 영상이 없습니다.</p>
+            ) : (
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3">
+                {results.map((r) => (
+                  <li key={r.file} className="space-y-1.5">
+                    <button
+                      onClick={() => setShownFile(r.file)}
+                      aria-pressed={r.file === shownFile}
+                      disabled={running}
+                      title={r.source_name ?? r.file}
+                      className={`block w-full space-y-1 rounded-lg border p-1 text-left cursor-pointer active:scale-95 transition-transform disabled:cursor-not-allowed ${
+                        r.file === shownFile ? "border-primary" : "border-border"
+                      }`}
+                    >
+                      <video
+                        src={resultUrl(r.file)}
+                        preload="metadata"
+                        muted
+                        playsInline
+                        className="pointer-events-none aspect-square w-full rounded-md bg-muted object-contain"
+                      />
+                      <span className="block text-xs text-muted-foreground tabular-nums">
+                        {describe(r) || r.file}
+                      </span>
+                    </button>
+                    <div className="flex gap-1.5">
+                      <button onClick={() => void save(r.file)} className={SMALL_BUTTON}>
+                        저장
+                      </button>
+                      <button onClick={() => void remove(r.file)} className={SMALL_BUTTON}>
+                        지우기
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </div>
       </main>

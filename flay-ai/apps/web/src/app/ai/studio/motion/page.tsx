@@ -479,8 +479,9 @@ export default function MotionPage() {
                     </>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    한글 지시문은 번역한 뒤 만들 수 있습니다. 카메라 방향은 지시와 다르게 나올 수
-                    있습니다.
+                    <b>Natural, subtle movement. The camera stays still.</b>
+                    <br />
+                    <b>A smooth, continuous transition. No cuts.</b>
                   </p>
                 </div>
               )}

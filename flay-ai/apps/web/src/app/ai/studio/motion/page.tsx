@@ -326,7 +326,7 @@ export default function MotionPage() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                {options?.label && `${options.label} · `}한 개를 만드는 데 약 1~3분 걸립니다.
+                {options?.label && `${options.label} · `}한 개를 만드는 데 약 1~2분 걸립니다.
               </p>
               {options && !options.ready && (
                 <p className="text-xs text-destructive">

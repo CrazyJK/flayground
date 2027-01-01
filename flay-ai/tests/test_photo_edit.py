@@ -961,3 +961,45 @@ def test_edit_failure_or_close_stops_the_engine(fake_engine, tmp_path, monkeypat
     asyncio.run(close_early())
     assert engine.calls == ["kill"] and not E.running()
     assert not (tmp_path / "save").exists()
+
+
+def test_hold_keeps_other_edits_out(fake_engine) -> None:
+    """엔진을 잡아 둔 동안에는 그래프가 돌지 않는 사이에도 다른 편집과 엔진 끄기를 거절하고, 놓으면 풀린다."""
+    from packages.photo import edit as E
+
+    fake_engine([])
+    with pytest.raises(RuntimeError), E.hold():
+        assert E.running() and E.engine_info()["running"]
+        with pytest.raises(EditError, match="다른 편집이"):
+            asyncio.run(_collect(edit(_png("red"), "x", "klein9")))
+        with pytest.raises(EditError, match="엔진을 끌 수 없습니다"):
+            E.stop_engine()
+        raise RuntimeError  # 도중에 실패해도 놓는다
+    assert not E.running()
+
+
+def test_run_graph_reads_the_saved_file_not_the_input_video(fake_engine, monkeypatch) -> None:
+    """영상은 받은 내용 그대로 입력 폴더에 두고, 실행 기록에 함께 적힌 입력 영상을 결과로 잘못 집지 않는다."""
+    from packages.photo import edit as E
+
+    engine = fake_engine([{"type": "execution_success"}])
+    given: list[bytes] = []
+
+    async def get(url: str):
+        """읽은 영상(type input)이 저장한 결과보다 먼저 적힌 실행 기록."""
+        if url.startswith("/history"):
+            given.append((engine.work / "in" / "moved.mp4").read_bytes())
+        outputs = {
+            "1": {"images": [{"subfolder": "", "filename": "moved.mp4", "type": "input"}]},
+            "9": {"images": [{"subfolder": "", "filename": "r.png", "type": "output"}]},
+        }
+        return httpx.Response(200, json={"p1": {"outputs": outputs}})
+
+    monkeypatch.setattr(engine, "get", get)
+    events = asyncio.run(
+        _collect(
+            E.run_graph("m", {}, {}, {"moved.mp4": b"mp4"}, lambda data, _: {"data": data}, "시험")
+        )
+    )
+    assert given == [b"mp4"]
+    assert events[-1]["type"] == "done" and events[-1]["data"].startswith(b"\x89PNG")

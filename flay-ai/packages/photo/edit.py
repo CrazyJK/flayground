@@ -44,8 +44,8 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -101,6 +101,7 @@ _HASH_SIDE = 16  # 지각 해시(dHash) 한 변 — 16x16 = 256비트
 _SIMILAR_DISTANCE = 51
 
 _running = False  # 편집은 한 번에 하나만(GPU 메모리)
+_held = False  # 그래프를 여러 번 나눠 돌리는 일이 엔진을 잡아 두었는지(hold)
 _engine: subprocess.Popen | None = (
     None  # 켜 둔 ComfyUI — 편집이 끝나도 끄지 않고 다음 편집에 다시 쓴다
 )
@@ -121,7 +122,18 @@ def edit_config() -> dict[str, Any]:
 
 def running() -> bool:
     """편집이 돌고 있는지 — GPU 를 쓰는 다른 요청이 이 동안 기다리게 하는 데 쓴다."""
-    return _running
+    return _running or _held
+
+
+@contextmanager
+def hold() -> Iterator[None]:
+    """그래프를 여러 번 나눠 돌리는 동안 엔진을 잡아 둔다 — 그 사이사이에도 running() 이 참이라 다른 편집이 끼어들지 않는다."""
+    global _held
+    _held = True
+    try:
+        yield
+    finally:
+        _held = False
 
 
 def engine_on() -> bool:
@@ -140,7 +152,7 @@ def engine_info() -> dict[str, Any]:
     on = engine_on()
     return {
         "on": on,
-        "running": _running,
+        "running": running(),
         "model": _engine_model if on else None,
         "pid": _engine.pid if on and _engine else None,
     }
@@ -166,7 +178,7 @@ def stop_engine() -> None:
     Raises:
         EditError: 편집이 돌고 있을 때(먼저 그 편집을 그만둬야 한다).
     """
-    if _running:
+    if running():
         raise EditError("편집이 도는 중에는 엔진을 끌 수 없습니다 — 먼저 중지하세요")
     _kill_engine()
 
@@ -1092,7 +1104,7 @@ def _prepare(
             merge_formats[key] = (Image.open(io.BytesIO(raw)).format or "png").lower()
         except Exception as e:  # noqa: BLE001 — PIL 은 형식마다 다른 예외를 낸다
             raise EditError(f"합성 원본 사진({key})을 읽지 못했습니다") from e
-    if _running:
+    if running():
         raise EditError("다른 편집이 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
     seed = random.randrange(2**48) if seed is None else seed
 
@@ -1308,7 +1320,7 @@ async def run_graph(
     model: str,
     graph: dict[str, dict[str, Any]],
     stages: dict[str, str],
-    photos: dict[str, Image.Image],
+    photos: Mapping[str, Image.Image | bytes],
     save: Callable[[bytes, float], dict[str, Any]],
     what: str = "편집",
 ) -> AsyncGenerator[dict[str, Any], None]:
@@ -1321,7 +1333,8 @@ async def run_graph(
         model: 돌리는 모델 이름 — engine_info() 가 알려 준다.
         graph: 노드 그래프 {노드 id: {class_type, inputs}}. 결과 파일을 하나 저장해야 한다.
         stages: {노드 id: 진행 단계 이름}.
-        photos: 입력 폴더에 둘 사진 {파일 이름: 그림} — 그래프의 LoadImage 가 이 이름으로 읽는다.
+        photos: 입력 폴더에 둘 것 {파일 이름: 그림, 또는 파일 내용(영상)} — 그래프의 LoadImage·LoadVideo 가 이
+            이름으로 읽는다.
         save: 결과 파일 내용과 시작한 시각(perf_counter)을 받아 저장하고, done 이벤트에 담을 값을 돌려주는
             함수. 여기서 실패해도 실행 실패로 다룬다.
         what: 하는 일의 이름 — 오류 문구에 쓴다.
@@ -1362,7 +1375,10 @@ async def run_graph(
             shutil.rmtree(work / sub, ignore_errors=True)
             (work / sub).mkdir(parents=True)
         for filename, photo in photos.items():
-            photo.save(work / "in" / filename)
+            if isinstance(photo, bytes):
+                (work / "in" / filename).write_bytes(photo)
+            else:
+                photo.save(work / "in" / filename)
 
         # ComfyUI 기동 — 켜 둔 것이 있으면 그대로 쓴다
         proc = _engine
@@ -1435,7 +1451,9 @@ async def run_graph(
 
             # 결과 읽기
             outputs = (await http.get(f"/history/{prompt_id}")).json()[prompt_id]["outputs"]
-            saved = [o["images"][0] for o in outputs.values() if o.get("images")][0]
+            # 실행 기록에는 읽어 들인 영상도 적힌다(type 이 input) — 저장한 것만 고른다
+            images = [o["images"][0] for o in outputs.values() if o.get("images")]
+            saved = [i for i in images if i.get("type", "output") == "output"][0]
             output = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
         result = save(output, t0)
         enter("")  # 마지막 단계를 닫는다

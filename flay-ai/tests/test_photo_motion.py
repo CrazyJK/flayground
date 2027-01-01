@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,6 +20,7 @@ from apps.api.routers import motion as R
 from packages.photo import edit as E
 from packages.photo import motion as M
 from packages.photo.edit import EditError
+from packages.photo.parallax import Move, Scene
 from tests.test_photo_edit import _collect, _png, fake_engine  # noqa: F401 — 가짜 엔진 fixture
 
 FILE = {"file": ("a.png", _png("red"), "image/png")}
@@ -27,7 +30,7 @@ FILE = {"file": ("a.png", _png("red"), "image/png")}
 def save_folder(tmp_path, monkeypatch) -> Path:
     """결과 저장 폴더를 임시 폴더로 돌린다."""
     folder = tmp_path / "motion"
-    cfg = {**M.motion_config(), "save_dir": str(folder)}
+    cfg = {**M.motion_config(), "save_dir": str(folder), "megapixels": 0.02}  # 작게 만들어 빨리 끝낸다
     monkeypatch.setattr(M, "motion_config", lambda: cfg)
     assert M.save_dir() == folder.resolve()
     return folder
@@ -64,96 +67,141 @@ def test_frame_count_is_a_multiple_of_8_plus_1() -> None:
     assert [M.frame_count(s, 24) for s in (2, 3, 4, 5)] == [49, 73, 97, 121]
 
 
-def test_crop_view_cuts_the_place_the_camera_looks_at() -> None:
-    """자리와 크기대로 자른다 — 사진 비율이 달라도 가운데 기준으로 영상 비율에 맞추고, 사진 밖으로 나가지 않는다."""
-    photo = Image.linear_gradient("L").rotate(90).resize((1000, 500))  # 왼쪽에서 오른쪽으로 밝기가 한결같이 변한다
-    slope = photo.getpixel((900, 250)) - photo.getpixel((100, 250))
-
-    def edges(x: float, size: float) -> tuple[float, float]:
-        """정사각형(가로 250~750)으로 자른 장면의 왼쪽·오른쪽 끝이 사진의 어디인지(가로 화소)."""
-        view = M.crop_view(photo, 128, 128, {"x": x, "size": size})
-        assert view.size == (128, 128)
-        start = photo.getpixel((100, 250))
-        return tuple(100 + (view.getpixel((c, 64)) - start) / slope * 800 for c in (0, 127))
-
-    for x, size, expected in ((0.5, 1, (250, 750)), (0, 0.8, (250, 650)), (1, 0.8, (350, 750)), (0.5, 0.8, (300, 700))):
-        assert edges(x, size) == pytest.approx(expected, abs=8), (x, size)
+def _one(graph: dict, kind: str) -> dict:
+    """그 종류의 하나뿐인 노드의 입력."""
+    (node,) = [n for n in graph.values() if n["class_type"] == kind]
+    return node["inputs"]
 
 
-def test_moves_start_and_end_where_the_name_says() -> None:
-    """왼쪽→오른쪽은 왼쪽에서, 확대는 전체에서 시작하고, 반대 움직임은 두 장면이 뒤바뀐 것이다."""
-    moves = {m["name"]: m for m in M.motion_config()["moves"]}
-    assert moves["right"]["start"]["x"] < moves["right"]["end"]["x"]
-    assert moves["in"]["start"]["size"] > moves["in"]["end"]["size"]
-    for a, b in (("right", "left"), ("in", "out")):
-        assert (moves[a]["start"], moves[a]["end"]) == (moves[b]["end"], moves[b]["start"])
-
-
-def test_graph_is_wired() -> None:
-    """모든 연결이 있는 노드를 가리키고, 두 장면·지시문·시드·크기가 제자리에 들어가며, 소리는 붙이지 않는다."""
-    graph, stages = M.build_graph("start.png", "end.png", "slide right", 7, 960, 544, 97)
-    cfg = M.motion_config()
+def _check_links(graph: dict, stages: dict) -> None:
+    """모든 연결이 있는 노드를 가리키고, 노드마다 진행 단계가 있다."""
     assert set(stages) == set(graph)
     links = [v for n in graph.values() for v in n["inputs"].values() if isinstance(v, list)]
-    assert all(node_id in graph and out in (0, 1, 2) for node_id, out in links)
+    assert all(node_id in graph and out in (0, 1) for node_id, out in links)
 
-    def one(kind: str) -> dict:
-        """그 종류의 하나뿐인 노드의 입력."""
-        (node,) = [n for n in graph.values() if n["class_type"] == kind]
-        return node["inputs"]
+
+def test_depth_graph_is_wired() -> None:
+    graph, stages = M.depth_graph("photo.png")
+    _check_links(graph, stages)
+    assert _one(graph, "LoadDA3Model")["model_name"] == M.motion_config()["depth"]
+    assert _one(graph, "LoadImage") == {"image": "photo.png"}
+    render = _one(graph, "DA3Render")
+    assert render["output"] == "depth" and render["output.apply_sky_clip"] is True
+    assert graph[_one(graph, "SaveImage")["images"][0]]["class_type"] == "DA3Render"
+
+
+def test_paint_graph_is_wired() -> None:
+    """영상·지시문·시드·크기가 제자리에 들어가고, 마지막 단계만 돌리며, 소리는 붙이지 않는다."""
+    graph, stages = M.paint_graph("moved.mp4", 7, 960, 544, 97)
+    cfg = M.motion_config()
+    _check_links(graph, stages)
 
     def source(link: list) -> dict:
         """연결이 가리키는 노드."""
         return graph[link[0]]
 
-    assert one("UnetLoaderGGUF") == {"unet_name": cfg["unet"]}
-    assert one("DualCLIPLoader") == {
-        "clip_name1": cfg["clip"],
-        "clip_name2": cfg["connectors"],
-        "type": "ltxv",
-    }
-    text = one("LTXVConditioning")
-    assert source(text["positive"])["inputs"]["text"] == "slide right"
+    assert _one(graph, "UnetLoaderGGUF") == {"unet_name": cfg["unet"]}
+    clip = {"clip_name1": cfg["clip"], "clip_name2": cfg["connectors"], "type": "ltxv"}
+    assert _one(graph, "DualCLIPLoader") == clip
+    text = _one(graph, "LTXVConditioning")
+    assert source(text["positive"])["inputs"]["text"] == cfg["prompt"]
     assert source(text["negative"])["inputs"]["text"] == cfg["negative_prompt"]
-    guider = one("CFGGuider")
-    guide, crop = one("LTXVAddGuide"), one("LTXVCropGuides")
-    assert (guide["positive"][1], guide["negative"][1]) == (0, 1)
-    assert source(guide["positive"]) == source(guide["negative"])
-    assert source(guide["positive"])["class_type"] == "LTXVConditioning"
-    for user in (guider, crop):
-        assert source(user["positive"])["class_type"] == "LTXVAddGuide"
-        assert user["negative"] == [user["positive"][0], 1] and user["positive"][1] == 0
-    # 첫 장면은 영상의 처음에, 끝 장면은 마지막 프레임의 안내로 들어간다
-    for user, name in ((one("LTXVImgToVideoInplace"), "start.png"), (guide, "end.png")):
-        assert source(source(user["image"])["inputs"]["image"])["inputs"]["image"] == name
-    assert source(guide["latent"])["class_type"] == "LTXVImgToVideoInplace"
-    assert guide["frame_idx"] == -1
-    mixed = one("LTXVConcatAVLatent")["video_latent"]
-    assert source(mixed)["class_type"] == "LTXVAddGuide" and mixed[1] == 2
+    guider = _one(graph, "CFGGuider")
+    assert source(guider["positive"])["class_type"] == "LTXVConditioning"
+    assert guider["negative"] == [guider["positive"][0], 1] and guider["positive"][1] == 0
     # 영상 VAE 와 소리 VAE 가 뒤바뀌지 않는다
-    first, decode = one("LTXVImgToVideoInplace"), one("VAEDecodeTiled")
-    assert source(first["vae"])["inputs"]["vae_name"] == cfg["vae"]
-    assert guide["vae"] == first["vae"]
-    assert source(decode["vae"])["inputs"]["vae_name"] == cfg["vae"]
-    audio = one("LTXVEmptyLatentAudio")
+    read, decode = _one(graph, "VAEEncodeTiled"), _one(graph, "VAEDecodeTiled")
+    assert source(read["vae"])["inputs"]["vae_name"] == cfg["vae"]
+    assert decode["vae"] == read["vae"]
+    audio = _one(graph, "LTXVEmptyLatentAudio")
     assert source(audio["audio_vae"])["inputs"]["vae_name"] == cfg["audio_vae"]
-    empty = one("EmptyLTXVLatentVideo")
-    assert (empty["width"], empty["height"], empty["length"]) == (960, 544, 97)
     assert audio["frames_number"] == 97
-    assert one("RandomNoise")["noise_seed"] == 7
-    # 그린 것에서 영상(첫 출력)만 꺼내, 안내 그림을 떼어 낸 것(셋째 출력)을 풀어 저장한다
-    assert source(crop["latent"])["class_type"] == "LTXVSeparateAVLatent" and crop["latent"][1] == 0
-    assert source(decode["samples"])["class_type"] == "LTXVCropGuides" and decode["samples"][1] == 2
-    assert set(one("CreateVideo")) == {"images", "fps"} and one("CreateVideo")["fps"] == 24.0
+    # 읽은 영상이 그리기의 출발점이다 — 잡음을 전부(1.0) 섞으면 장면이 남지 않는다
+    assert _one(graph, "LoadVideo") == {"file": "moved.mp4"}
+    assert source(read["pixels"])["class_type"] == "GetVideoComponents"
+    assert source(_one(graph, "LTXVConcatAVLatent")["video_latent"])["class_type"] == "VAEEncodeTiled"
+    assert float(_one(graph, "ManualSigmas")["sigmas"].split(",")[0]) < 1
+    assert _one(graph, "RandomNoise")["noise_seed"] == 7
+    # 그린 것에서 영상(첫 출력)만 풀어 저장한다
+    assert source(decode["samples"])["class_type"] == "LTXVSeparateAVLatent"
+    assert decode["samples"][1] == 0
+    video = _one(graph, "CreateVideo")
+    assert set(video) == {"images", "fps"} and video["fps"] == 24.0
     # 같은 요청을 되풀이해도 저장 이름이 달라 결과가 새로 나온다
-    again, _ = M.build_graph("start.png", "end.png", "slide right", 7, 960, 544, 97)
-    prefixes = [
-        n["inputs"]["filename_prefix"]
-        for g in (graph, again)
-        for n in g.values()
-        if n["class_type"] == "SaveVideo"
-    ]
-    assert len(set(prefixes)) == 2
+    again, _ = M.paint_graph("moved.mp4", 7, 960, 544, 97)
+    names = {_one(g, "SaveVideo")["filename_prefix"] for g in (graph, again)}
+    assert len(names) == 2
+
+
+def _stripes_scene() -> tuple[np.ndarray, np.ndarray]:
+    """무늬 있는 뒤(먼 곳) 앞에 빨간 네모(가까운 곳)가 놓인 사진과 그 깊이 그림."""
+    noise = np.random.default_rng(0).integers(60, 200, (30, 40), np.uint8)
+    rgb = np.repeat(cv2.resize(noise, (320, 240), interpolation=cv2.INTER_CUBIC)[..., None], 3, 2)
+    depth = np.zeros((240, 320), np.uint8)
+    rgb[80:160, 130:190] = (255, 0, 0)
+    depth[80:160, 130:190] = 255
+    return rgb, depth
+
+
+def _red_box(frame: np.ndarray) -> tuple[float, float]:
+    """빨간 네모의 (가운데 x, 너비)."""
+    xs = np.where((frame[120, :, 0] > 200) & (frame[120, :, 1] < 60))[0]
+    return (xs.min() + xs.max()) / 2, xs.max() - xs.min() + 1
+
+
+def test_near_things_move_more_than_far_ones() -> None:
+    """오른쪽으로 가면 가까운 것이 왼쪽으로 정한 만큼, 먼 것은 그보다 적게 움직이고, 다가가면 가까운 것이 더 커진다."""
+    rgb, depth = _stripes_scene()
+    scene = Scene(rgb, depth, 0.14)
+    for pan in (1, -1):
+        move = Move(pan=pan, zoom=0, far=0.04, near=0.12)
+        (first, _), (last, _) = scene.view(move, 0), scene.view(move, 1)
+        scale = 320 / (1 - 0.12)
+        assert _red_box(last)[0] - _red_box(first)[0] == pytest.approx(-pan * 0.12 * scale, abs=3)
+        a, b = (cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)[:50].astype(np.float32) for f in (first, last))
+        (far, _), _ = cv2.phaseCorrelate(a, b)
+        assert far == pytest.approx(-pan * 0.04 * scale, abs=2)
+    near = {}
+    for zoom in (1, -1):
+        move = Move(pan=0, zoom=zoom, far=0.05, near=0.19)
+        near[zoom] = [_red_box(scene.view(move, t)[0])[1] for t in (0, 1)]
+    assert near[1][1] / near[1][0] == pytest.approx(1 / (1 - 0.19), abs=0.05)
+    assert near[1] == near[-1][::-1]  # 축소는 확대를 거꾸로 한 것
+
+
+def test_only_the_uncovered_place_is_marked_to_paint() -> None:
+    """새로 그릴 자리는 가까운 것이 비켜난 쪽에만 있고, 나머지는 원본 화소 그대로다."""
+    rgb, depth = _stripes_scene()
+    frame, fresh = Scene(rgb, depth, 0.14).view(Move(pan=1, zoom=0, far=0.04, near=0.12), 1)
+    x, width = _red_box(frame)
+    left, right = int(x - width / 2), int(x + width / 2)
+    assert fresh[120, right + 3 : right + 8].min() > 0.5  # 왼쪽으로 비켜났으니 오른쪽이 드러난다
+    assert fresh[120, left + 15 : right - 15].max() == 0 and fresh[:40].max() == 0
+    assert 0 < fresh.mean() < 0.1
+    # 깊이가 모두 같으면 드러나는 것이 없다
+    flat = Scene(rgb, np.full((240, 320), 128, np.uint8), 0.14)
+    assert flat.view(Move(pan=1, zoom=0, far=0.04, near=0.12), 1)[1].max() == 0
+
+
+def test_blend_replaces_only_marked_places() -> None:
+    before, after = np.full((80, 120, 3), 50, np.uint8), np.full((80, 120, 3), 70, np.uint8)
+    need = np.zeros((80, 120), np.float32)
+    need[30:50, 50:70] = 1
+    after[30:50, 50:70] = 200
+    (out,) = M.blend([before], [need], [after])
+    assert out[5, 5].tolist() == [50] * 3
+    assert out[40, 60].tolist() == pytest.approx([180] * 3, abs=4)  # 전체가 20 밝아진 만큼은 되돌린다
+    with pytest.raises(EditError, match="길이가 다릅니다"):
+        M.blend([before, before], [need, need], [after])
+
+
+def test_encode_and_decode_keep_size_length_and_color() -> None:
+    frames = [np.full((64, 96, 3), (200, 60, 30 + i), np.uint8) for i in range(9)]
+    back = M.decode(M.encode(frames, 96, 64, 24), 96, 64)
+    assert [f.shape for f in back] == [f.shape for f in frames]
+    assert np.abs(back[4].astype(int) - frames[4]).max() < 6
+    with pytest.raises(EditError):
+        M.decode(b"not a video", 96, 64)
 
 
 def test_results_are_saved_listed_and_deleted(save_folder) -> None:
@@ -183,9 +231,11 @@ def test_results_are_saved_listed_and_deleted(save_folder) -> None:
     assert not side.exists() and [r["file"] for r in M.list_results()] == [first]
 
 
-def test_make_runs_on_the_edit_engine(save_folder, fake_engine) -> None:  # noqa: F811
-    """편집 엔진으로 그래프를 돌려 결과를 저장하고, 엔진은 켜 둔 채 모델 이름을 알린다."""
-    engine = fake_engine([{"type": "progress", "value": 1, "max": 8}, {"type": "execution_success"}])
+def test_make_runs_on_the_edit_engine(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
+    """깊이를 재고, 사진을 옮기고, 드러난 자리를 그려 저장한다 — 내내 엔진을 잡아 두고, 끝나도 켜 둔다."""
+    engine = fake_engine([{"type": "execution_success"}, {"type": "execution_success"}])
+    monkeypatch.setattr(M, "decode", lambda *_: [np.zeros((192, 96, 3), np.uint8)] * 49)
+    monkeypatch.setattr(M, "encode", lambda frames, *_: b"mp4" * (len(frames) == 49))
     # EXIF 방향 6 = 돌려서 봐야 하는 사진 — 저장된 가로 사진이 세로 영상이 된다
     buf, exif = io.BytesIO(), Image.Exif()
     exif[0x0112] = 6
@@ -194,34 +244,34 @@ def test_make_runs_on_the_edit_engine(save_folder, fake_engine) -> None:  # noqa
     async def run() -> list[dict]:
         events = []
         async for ev in M.make(buf.getvalue(), "in", 2, 7, "a.jpg"):
-            assert M.running() and E.running()
+            assert ev["type"] == "done" or (M.running() and E.running())
             events.append(ev)
         return events
 
     events = asyncio.run(run())
     done = events.pop()
-    assert events == [
-        {"type": "stage", "label": "편집 엔진 켜는 중"},
-        {"type": "progress", "value": 1, "max": 8},
+    assert [e["label"] for e in events if e["type"] == "stage"] == [
+        "편집 엔진 켜는 중",
+        "사진 움직이는 중",
     ]
+    assert events[-1] == {"type": "progress", "value": 49, "max": 49}
     assert done.pop("type") == "done" and M.list_results() == [done]
     assert set(done) == {
         "file", "created", "bytes", "move", "label", "seconds", "seed", "width", "height",
         "source_name", "elapsed",
     }  # fmt: skip
     assert (done["file"], done["move"], done["label"]) == ("a_in_s7.mp4", "in", "천천히 확대")
-    assert (done["seconds"], done["width"], done["height"]) == (2, 544, 960)
-    texts = [n["inputs"]["text"] for n in engine.graph.values() if "text" in n["inputs"]]
-    cfg = M.motion_config()
-    assert texts[0].startswith(cfg["moves"][2]["prompt"]) and texts[0].endswith(cfg["prompt"])
-    assert E._engine_model == cfg["label"]
+    assert (done["seconds"], done["width"], done["height"]) == (2, 96, 192)
+    inputs = [call[1] for call in engine.calls if call[0] == "/prompt"]
+    assert inputs == [["photo.png"], ["moved.mp4"]]
+    assert E._engine_model == M.motion_config()["label"]
     assert E.engine_on() and not M.running() and not E.running()
 
 
 def test_make_failure_or_close_stops_the_engine(save_folder, fake_engine) -> None:  # noqa: F811
     """실행 오류나 도중에 닫힘이면 엔진을 끄고 아무것도 저장하지 않는다. 도는 동안 편집·영상은 받지 않는다."""
     engine = fake_engine([{"type": "execution_error", "exception_message": "oom"}])
-    with pytest.raises(EditError, match="^영상 생성에 실패했습니다: oom$"):
+    with pytest.raises(EditError, match="^깊이 재기에 실패했습니다: oom$"):
         asyncio.run(_collect(M.make(_png("red"), "in", 2)))
     assert engine.calls[-1] == "kill" and not M.running() and not E.running()
 
@@ -266,13 +316,14 @@ def test_post_validates_before_running(client, monkeypatch) -> None:
 def test_post_streams_events(client, save_folder, monkeypatch) -> None:
     """미리보기는 data URL 로, 끝은 저장한 결과 항목으로 보낸다."""
 
-    async def fake_run(model, graph, stages, photos, save, what):  # noqa: ARG001
+    async def fake_make(data, move, seconds, seed, source_name):
+        info = {"move": move, "seed": seed, "seconds": seconds}
         yield {"type": "stage", "label": "그리는 중"}
         yield {"type": "preview", "jpeg": b"jpeg"}
         yield {"type": "ping"}
-        yield {"type": "done", **save(b"mp4", 0.0), "seconds": 9.9, "stages": []}
+        yield {"type": "done", **M._result_item(save_folder / M.save_result(b"mp4", source_name, info))}
 
-    monkeypatch.setattr(E, "run_graph", fake_run)
+    monkeypatch.setattr(M, "make", fake_make)
     r = client.post("/api/photo/motion", data={"move": "out", "seconds": 3, "seed": 1}, files=FILE)
     stage, preview, done = _events(r.text)
     assert stage == {"type": "stage", "label": "그리는 중"}

@@ -382,7 +382,9 @@ photo:
   # 사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이는 짧은 영상. edit 의 ComfyUI(위치·포트·실행 옵션·작업 폴더)로 돌린다.
   motion:
     label:       "LTX-2.3 22B"
-    # 모델 파일 — ComfyUI models 아래 unet/ · text_encoders/(clip, connectors) · vae/(vae, audio_vae)
+    # 모델 파일 — ComfyUI models 아래 geometry_estimation/(depth = 사진의 멀고 가까움을 재는 모델) ·
+    # unet/ · text_encoders/(clip, connectors) · vae/(vae, audio_vae)
+    depth:       "depth_anything_3_mono_large.safetensors"
     unet:        "ltx-2.3-22b-distilled-1.1-Q4_K_S.gguf"
     clip:        "gemma_3_12B_it_fp4_mixed.safetensors"
     connectors:  "ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
@@ -392,43 +394,20 @@ photo:
     fps:         24
     megapixels:  0.52                 # 영상 크기(백만 화소, 16:9 면 960×544) — 클수록 GPU 메모리와 시간을 더 쓴다
     seconds:     {min: 2, max: 5, value: 4}  # 고를 수 있는 영상 길이(초)와 처음 값
-    # 지시문 = 고른 움직임의 prompt + 아래 공통 문장
+    # 드러난 자리를 그릴 때의 지시문 — 카메라 방향은 지시문이 아니라 아래 moves 대로 사진을 옮겨서 정한다
     prompt: >-
-      The camera keeps moving from the first frame to the last at a slow, steady speed. The scene is calm,
-      with real depth: nearby objects shift more than distant ones. Natural light, one continuous shot,
-      smooth cinematic camera movement.
+      The camera moves slowly and steadily through a calm, still scene with real depth and parallax.
+      Sharp natural details, natural light, one continuous shot.
     negative_prompt: "pc game, console game, video game, cartoon, childish, ugly"
-    # 움직임(화면에 보이는 순서대로) — 카메라 방향은 지시문이 아니라 첫 장면(start)과 끝 장면(end)이 정한다.
-    # 장면 = 사진에서 자를 범위: size 크기(1 = 전부) · x 가로 자리(0 = 왼쪽 끝, 1 = 오른쪽 끝)
-    moves:
-      - name: right
-        label: "왼쪽 → 오른쪽"
-        start: {size: 0.88, x: 0}
-        end:   {size: 0.88, x: 1}
-        prompt: >-
-          The camera slowly slides sideways from left to right. Objects in the foreground drift toward the left side
-          of the frame while new parts of the scene appear at the right edge.
-      - name: left
-        label: "오른쪽 → 왼쪽"
-        start: {size: 0.88, x: 1}
-        end:   {size: 0.88, x: 0}
-        prompt: >-
-          The camera slowly slides sideways from right to left. Objects in the foreground drift toward the right side
-          of the frame while new parts of the scene appear at the left edge.
-      - name: in
-        label: "천천히 확대"
-        start: {size: 1, x: 0.5}
-        end:   {size: 0.84, x: 0.5}
-        prompt: >-
-          The camera slowly pushes forward into the scene, steadily moving closer to what is in the center. Objects
-          in the foreground grow larger and slide out past the edges of the frame.
-      - name: out
-        label: "천천히 축소"
-        start: {size: 0.84, x: 0.5}
-        end:   {size: 1, x: 0.5}
-        prompt: >-
-          The camera slowly pulls back away from the scene, steadily moving farther from what is in the center.
-          Everything grows smaller in the frame and more of the surroundings comes into view at the edges.
+    # 처음부터 끝까지 움직이는 양 — 가장 먼 곳(far)과 가장 가까운 곳(near). 둘의 차이가 클수록 입체감이 크고,
+    # near 가 클수록 사진 가장자리가 더 잘리고 새로 그리는 자리가 늘어난다
+    pan:         {far: 0.04, near: 0.12}   # 좌우 — 화면 너비에 대한 비율
+    zoom:        {far: 0.05, near: 0.19}   # 확대·축소 — 다가간 거리의 비율(0.19 = 1.23배로 커짐)
+    moves:                            # 화면에 보이는 순서대로 — pan 1 = 카메라가 오른쪽으로, zoom 1 = 다가가기
+      - {name: right, label: "왼쪽 → 오른쪽", pan: 1}
+      - {name: left,  label: "오른쪽 → 왼쪽", pan: -1}
+      - {name: in,    label: "천천히 확대",   zoom: 1}
+      - {name: out,   label: "천천히 축소",   zoom: -1}
 
 showcase:
   # 연출 클립 — 구간 트림 → 안정화(person) → 화질 개선 체인. 세부는 stabilize:/enhance: 를 따름.

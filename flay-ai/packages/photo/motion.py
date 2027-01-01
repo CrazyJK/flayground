@@ -1,46 +1,60 @@
 """사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이는 2~5초짜리 영상을 만든다.
 
-무엇을: 영상 생성 모델(LTX-2.3)은 확산 모델(잡음에서 시작해 여러 단계에 걸쳐 다듬어 가는 생성 모델)로,
-정해 준 첫 장면과 끝 장면 사이의 프레임을 그린다. 두 장면은 사진에서 자리와 크기를 달리해 잘라 낸 것이라
-카메라가 그만큼 움직인 영상이 된다 — 이 모델은 지시문의 카메라 방향은 따르지 않는다. 장면은 그대로 두고 카메라만
-움직이게 하는 것이 목적이라, 자를 자리와 지시문은 설정에 적어 둔 카메라 움직임 중에서 고르기만 한다.
+무엇을: 세 단계로 만든다.
+  1. 깊이 추정 모델(사진에서 점마다 멀고 가까움을 알아내는 모델, Depth Anything 3)로 깊이 그림을 구한다.
+  2. 가까운 것일수록 많이 움직이게 사진을 직접 옮겨 장면들을 만든다(packages.photo.parallax). 카메라 방향과 움직이는
+     양은 여기서 정해진다 — 영상 생성 모델은 지시문의 카메라 방향을 따르지 않는다.
+  3. 물체가 비켜나며 새로 드러난 자리는 사진에 없다. 영상 생성 모델(LTX-2.3)로 2의 영상을 살짝 다시 그려, 그 자리만
+     다시 그린 것으로 바꾼다. 나머지는 원본 사진의 화소 그대로다.
 
-어떻게: 지시 편집(packages.photo.edit)이 켜 두는 ComfyUI 로 노드 그래프를 돌린다(run_graph) — 한 번에 하나만
-돌고, 끝나도 엔진은 켜 둔다. 이 모델은 영상과 소리를 함께 그리므로 빈 소리도 넣어 주지만 결과에는 붙이지 않는다.
+LTX-2.3 은 확산 모델(잡음에서 시작해 여러 단계에 걸쳐 다듬어 가는 생성 모델)이라, 잡음을 조금만 섞어 마지막 몇 단계만
+돌리면 장면과 움직임은 그대로 두고 어색한 곳을 고친다. 영상과 소리를 함께 그리는 모델이라 빈 소리도 넣어 주지만
+결과에는 붙이지 않는다.
+
+어떻게: 1과 3은 지시 편집(packages.photo.edit)이 켜 두는 ComfyUI 로 돌린다(run_graph) — 한 번에 하나만 돌고, 끝나도
+엔진은 켜 둔다.
 
 결과는 저장 폴더(photo.motion.save_dir)에 `원본이름_움직임_s시드.mp4` 로 저장하고, 만든 정보는 그 아래 info 의
 같은 이름 .json 에 적는다. 원본 사진은 보관하지 않는다.
 
-설정: config.yaml 의 photo.motion (모델 파일, 저장 폴더, 크기·길이, 지시문). ComfyUI 위치·포트는 photo.edit 의 것을 쓴다.
+설정: config.yaml 의 photo.motion (모델 파일, 저장 폴더, 크기·길이, 움직임). ComfyUI 위치·포트는 photo.edit 의 것을 쓴다.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
 import math
 import random
 import re
+import subprocess
+import tempfile
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
 from PIL import Image, ImageOps
 
 from packages.jsonfile import write_json_atomic
 from packages.photo import edit
 from packages.photo.edit import _DRAW, _FINISH, _LOAD, _READ, EditError, info_path
+from packages.photo.parallax import Move, Scene
 from packages.settings import load_config, repo_path
 
 log = logging.getLogger(__name__)
 
 # 모델 파일 설정의 키 -> 파일이 놓이는 ComfyUI models 아래 폴더
 _FOLDERS = {
+    "depth": "geometry_estimation",
     "unet": "unet",
     "clip": "text_encoders",
     "connectors": "text_encoders",
@@ -49,8 +63,12 @@ _FOLDERS = {
 }
 _SIDE_STEP = 32  # 모델이 다루는 압축 표현 한 칸의 화소 수 — 가로·세로가 이 배수여야 한다
 _FRAME_STEP = 8  # 압축 표현 한 칸의 프레임 수 — 프레임 수는 이 배수 + 1(첫 장면)
-# 그리는 단계마다 남길 잡음의 양 — 단계 수를 줄여 학습한 이 모델(distilled)의 공식 값(8단계)
-_SIGMAS = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+# 그리는 단계마다 남길 잡음의 양 — 단계 수를 줄여 학습한 이 모델(distilled)의 공식 값 8단계 가운데 마지막 2단계.
+# 메운 자리의 얼룩은 없어지고 장면과 움직임은 그대로 남는 만큼이다(1단계만 돌리면 얼룩이 남는다)
+_SIGMAS = "0.725, 0.421875, 0.0"
+_DEPTH, _MOVE = "깊이 재는 중", "사진 움직이는 중"  # 진행 단계 이름(나머지는 edit 의 것)
+_OVERSAMPLE = 2  # 사진을 영상의 몇 배 크기로 옮길지 — 줄이면서 물체 경계의 계단이 부드러워진다
+_WORKERS = 8  # 장면을 동시에 만드는 스레드 수
 
 _running = False  # 영상을 만드는 중인지
 
@@ -85,7 +103,7 @@ def check_request(move: str, seconds: int) -> dict[str, Any]:
         seconds: 영상 길이(초).
 
     Returns:
-        그 움직임의 설정 {name, label, start, end, prompt}.
+        그 움직임의 설정 {name, label, pan 또는 zoom(방향 1·-1)}.
 
     Raises:
         EditError: 없는 움직임이거나 길이가 범위를 벗어났을 때.
@@ -103,7 +121,7 @@ def check_request(move: str, seconds: int) -> dict[str, Any]:
 def video_size(width: int, height: int, megapixels: float) -> tuple[int, int]:
     """사진 비율을 지키며 넓이가 megapixels 에 가까운 영상 크기 — 가로·세로 모두 32 의 배수.
 
-    배수로 맞추며 생기는 비율 차이는 crop_view 가 사진을 가운데 기준으로 잘라 맞춘다.
+    배수로 맞추며 생기는 비율 차이는 사진을 가운데 기준으로 잘라 맞춘다.
 
     Args:
         width: 사진 너비.
@@ -119,28 +137,6 @@ def video_size(width: int, height: int, megapixels: float) -> tuple[int, int]:
     return w, h
 
 
-def crop_view(
-    photo: Image.Image, width: int, height: int, view: dict[str, float]
-) -> Image.Image:
-    """사진에서 한 장면을 잘라 영상 크기로 맞춘다.
-
-    Args:
-        photo: 사진.
-        width: 영상 너비.
-        height: 영상 높이.
-        view: {size: 영상 비율로 자를 수 있는 가장 큰 범위에 대한 크기(1 = 전부), x: 가로 자리(0 = 왼쪽 끝,
-            1 = 오른쪽 끝)} — 세로는 늘 가운데.
-    """
-    scale = min(photo.width / width, photo.height / height)
-    full_w, full_h = width * scale, height * scale
-    w, h = full_w * view["size"], full_h * view["size"]
-    left = (photo.width - full_w) / 2 + (full_w - w) * view["x"]
-    top = (photo.height - h) / 2
-    return photo.resize(
-        (width, height), Image.Resampling.LANCZOS, box=(left, top, left + w, top + h)
-    )
-
-
 def frame_count(seconds: int, fps: int) -> int:
     """영상 길이에 맞는 프레임 수 — 8 의 배수 + 1.
 
@@ -151,34 +147,77 @@ def frame_count(seconds: int, fps: int) -> int:
     return round(seconds * fps / _FRAME_STEP) * _FRAME_STEP + 1
 
 
-def build_graph(
-    start: str, end: str, prompt: str, seed: int, width: int, height: int, frames: int
-) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-    """영상 하나를 만들 ComfyUI 노드 그래프를 만든다 — 공식 "First-Last-Frame to Video (LTX-2.3)" 구성의 첫 단계를 따른다.
+Graph = tuple[dict[str, dict[str, Any]], dict[str, str]]  # (노드 id: 노드, 노드 id: 진행 단계 이름)
+
+
+def _builder() -> tuple[Graph, Callable[..., list[Any]]]:
+    """빈 그래프와, 거기에 노드를 더하고 그 첫 출력을 가리키는 연결 [노드 id, 0] 을 돌려주는 함수를 만든다."""
+    nodes: dict[str, dict[str, Any]] = {}
+    stages: dict[str, str] = {}
+
+    def add(class_type: str, stage: str, **inputs: Any) -> list[Any]:
+        node_id = str(len(nodes) + 1)
+        nodes[node_id] = {"class_type": class_type, "inputs": inputs}
+        stages[node_id] = stage
+        return [node_id, 0]
+
+    return (nodes, stages), add
+
+
+def _output_name() -> str:
+    """저장할 파일 이름의 앞부분 — 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않으므로 매번 달리한다."""
+    return f"motion_{uuid.uuid4().hex[:8]}"
+
+
+def depth_graph(image: str) -> Graph:
+    """사진의 깊이 그림(가까울수록 밝고 하늘은 검다)을 만드는 ComfyUI 노드 그래프.
 
     Args:
-        start: ComfyUI 입력 폴더에 둔 첫 장면 파일 이름.
-        end: 끝 장면 파일 이름.
-        prompt: 지시문.
+        image: ComfyUI 입력 폴더에 둔 사진 파일 이름.
+
+    Returns:
+        (그래프 {노드 id: {class_type, inputs}}, {노드 id: 진행 단계 이름}).
+    """
+    graph, add = _builder()
+    model = add("LoadDA3Model", _DEPTH, model_name=motion_config()["depth"], weight_dtype="default")
+    geometry = add(
+        "DA3Inference",
+        _DEPTH,
+        da3_model=model,
+        image=add("LoadImage", _DEPTH, image=image),
+        resolution=1008,  # 긴 변 — 클수록 물체 경계가 또렷하다(14의 배수)
+        resize_method="upper_bound_resize",
+        mode="mono",
+    )
+    depth = add(
+        "DA3Render",
+        _DEPTH,
+        da3_geometry=geometry,
+        output="depth",
+        **{"output.normalization": "v2_style", "output.apply_sky_clip": True},
+    )
+    add("SaveImage", _DEPTH, images=depth, filename_prefix=_output_name())
+    return graph
+
+
+def paint_graph(video: str, seed: int, width: int, height: int, frames: int) -> Graph:
+    """영상을 장면과 움직임은 그대로 두고 살짝 다시 그리는 ComfyUI 노드 그래프.
+
+    Args:
+        video: ComfyUI 입력 폴더에 둔 영상 파일 이름.
         seed: 잡음 시드 — 같은 시드면 같은 결과가 나온다.
         width: 영상 너비(32 의 배수).
         height: 영상 높이(32 의 배수).
-        frames: 프레임 수(8 의 배수 + 1).
+        frames: 영상의 프레임 수(8 의 배수 + 1).
 
     Returns:
         (그래프 {노드 id: {class_type, inputs}}, {노드 id: 진행 단계 이름}).
     """
     cfg = motion_config()
     fps = int(cfg["fps"])
-    nodes: dict[str, dict[str, Any]] = {}
-    stages: dict[str, str] = {}
-
-    def add(class_type: str, stage: str, **inputs: Any) -> list[Any]:
-        """노드를 더하고 그 첫 출력을 가리키는 연결 [노드 id, 0] 을 돌려준다."""
-        node_id = str(len(nodes) + 1)
-        nodes[node_id] = {"class_type": class_type, "inputs": inputs}
-        stages[node_id] = stage
-        return [node_id, 0]
+    graph, add = _builder()
+    # GPU 메모리가 모자라지 않게 영상을 나눠서 읽고 푼다
+    tiles = {"tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}
 
     # 모델 적재
     net = add("UnetLoaderGGUF", _LOAD, unet_name=cfg["unet"])
@@ -196,39 +235,13 @@ def build_graph(
     text = add(
         "LTXVConditioning",
         _READ,
-        positive=add("CLIPTextEncode", _READ, text=prompt, clip=clip),
+        positive=add("CLIPTextEncode", _READ, text=cfg["prompt"], clip=clip),
         negative=add("CLIPTextEncode", _READ, text=cfg["negative_prompt"], clip=clip),
         frame_rate=float(fps),
     )
 
-    # 빈 영상에 첫 장면을 넣고 끝 장면을 안내 그림으로 더한 뒤, 빈 소리와 묶는다
-    first, last = (
-        add("LTXVPreprocess", _READ, image=add("LoadImage", _LOAD, image=name), img_compression=18)
-        for name in (start, end)
-    )
-    video = add(
-        "LTXVImgToVideoInplace",
-        _READ,
-        vae=vae,
-        image=first,
-        latent=add(
-            "EmptyLTXVLatentVideo", _READ, width=width, height=height, length=frames, batch_size=1
-        ),
-        strength=1.0,
-        bypass=False,
-    )
-    guide = add(
-        "LTXVAddGuide",
-        _READ,
-        positive=text,
-        negative=[text[0], 1],
-        vae=vae,
-        latent=video,
-        image=last,
-        frame_idx=-1,  # 마지막 프레임
-        strength=1.0,
-    )
-    positive, negative, guided = ([guide[0], out] for out in range(3))
+    # 영상을 모델이 다루는 압축 표현으로 바꿔 빈 소리와 묶는다
+    source = add("GetVideoComponents", _READ, video=add("LoadVideo", _READ, file=video))
     audio = add(
         "LTXVEmptyLatentAudio",
         _READ,
@@ -237,46 +250,126 @@ def build_graph(
         frame_rate=fps,
         batch_size=1,
     )
+    latent = add(
+        "LTXVConcatAVLatent",
+        _READ,
+        video_latent=add("VAEEncodeTiled", _READ, pixels=source, vae=vae, **tiles),
+        audio_latent=audio,
+    )
 
     # 그리기
     drawn = add(
         "SamplerCustomAdvanced",
         _DRAW,
         noise=add("RandomNoise", _READ, noise_seed=seed),
-        guider=add("CFGGuider", _READ, model=net, positive=positive, negative=negative, cfg=1.0),
+        guider=add("CFGGuider", _READ, model=net, positive=text, negative=[text[0], 1], cfg=1.0),
         sampler=add("KSamplerSelect", _READ, sampler_name="euler_ancestral_cfg_pp"),
         sigmas=add("ManualSigmas", _READ, sigmas=_SIGMAS),
-        latent_image=add("LTXVConcatAVLatent", _READ, video_latent=guided, audio_latent=audio),
+        latent_image=latent,
     )
 
-    # 영상만 꺼내 뒤에 붙은 안내 그림을 떼고 풀어 저장한다 — GPU 메모리가 모자라지 않게 나눠서 푼다
-    cropped = add(
-        "LTXVCropGuides",
-        _FINISH,
-        positive=positive,
-        negative=negative,
-        latent=add("LTXVSeparateAVLatent", _FINISH, av_latent=drawn),
-    )
+    # 영상만 풀어 저장한다
     images = add(
         "VAEDecodeTiled",
         _FINISH,
-        samples=[cropped[0], 2],
+        samples=add("LTXVSeparateAVLatent", _FINISH, av_latent=drawn),
         vae=vae,
-        tile_size=512,
-        overlap=64,
-        temporal_size=64,
-        temporal_overlap=8,
+        **tiles,
     )
     add(
         "SaveVideo",
         _FINISH,
         video=add("CreateVideo", _FINISH, images=images, fps=float(fps)),
-        # 켜 둔 ComfyUI 는 입력이 같은 노드를 다시 돌리지 않는다 — 이름을 매번 달리해 결과가 새로 나오게 한다
-        filename_prefix=f"motion_{uuid.uuid4().hex[:8]}",
+        filename_prefix=_output_name(),
         format="mp4",
         codec="h264",
     )
-    return nodes, stages
+    return graph
+
+
+def encode(frames: Iterable[np.ndarray], width: int, height: int, fps: int) -> bytes:
+    """장면들을 mp4(H.264) 파일 내용으로 만든다.
+
+    Args:
+        frames: 장면 [height, width, 3] uint8 RGB 들.
+        width: 영상 너비.
+        height: 영상 높이.
+        fps: 초당 프레임 수.
+
+    Raises:
+        EditError: ffmpeg 가 실패했을 때.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out.mp4"
+        # 색 기준을 bt709 로 맞추고 파일에 적어 둔다 — 적지 않으면 재생기마다 색이 조금씩 달라진다
+        cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"]
+        cmd += ["-s", f"{width}x{height}", "-r", str(fps), "-i", "-"]
+        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p"]
+        cmd += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+        cmd += ["-c:v", "libx264", "-crf", "16", "-movflags", "+faststart", str(out)]
+        done = subprocess.run(
+            cmd, input=b"".join(f.tobytes() for f in frames), capture_output=True, check=False
+        )
+        if done.returncode != 0:
+            log.error("motion encode failed: %s", done.stderr.decode(errors="replace")[-400:])
+            raise EditError("영상 파일을 만들지 못했습니다")
+        return out.read_bytes()
+
+
+def decode(mp4: bytes, width: int, height: int) -> list[np.ndarray]:
+    """mp4 파일 내용 -> 장면 [height, width, 3] uint8 RGB 들.
+
+    Args:
+        mp4: 영상 파일 내용.
+        width: 영상 너비.
+        height: 영상 높이.
+
+    Raises:
+        EditError: 읽지 못했거나 크기가 다를 때.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "in.mp4"
+        path.write_bytes(mp4)
+        cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if done.returncode != 0 or not done.stdout or len(done.stdout) % (width * height * 3):
+        log.error("motion decode failed: %s", done.stderr.decode(errors="replace")[-400:])
+        raise EditError("다시 그린 영상을 읽지 못했습니다")
+    return list(np.frombuffer(done.stdout, np.uint8).reshape(-1, height, width, 3))
+
+
+def blend(
+    moved: list[np.ndarray], fresh: list[np.ndarray], painted: list[np.ndarray]
+) -> list[np.ndarray]:
+    """새로 드러난 자리만 다시 그린 것으로 바꾼다.
+
+    Args:
+        moved: 사진을 옮겨 만든 장면들.
+        fresh: 장면마다 새로 그려야 할 정도 [H, W] float 0~1.
+        painted: 모델이 다시 그린 장면들.
+
+    Raises:
+        EditError: 다시 그린 장면의 수가 다를 때.
+    """
+    if len(painted) != len(moved):
+        raise EditError("다시 그린 영상의 길이가 다릅니다")
+    out = []
+    for before, need, after in zip(moved, fresh, painted, strict=True):
+        # 모델은 그림 전체의 색조도 조금 바꾼다 — 바꾸지 않을 둘레에서 잰 차이만큼 되돌린다
+        keep = (need < 0.05).astype(np.float32)[..., None]
+        quarter = (before.shape[1] // 4, before.shape[0] // 4)
+        gap = cv2.resize(
+            (before.astype(np.float32) - after) * keep, quarter, None, 0, 0, cv2.INTER_AREA
+        )
+        share = cv2.resize(keep, quarter, None, 0, 0, cv2.INTER_AREA)
+        tone = cv2.GaussianBlur(gap, (0, 0), 4) / (
+            cv2.GaussianBlur(share, (0, 0), 4)[..., None] + 0.02
+        )
+        after = np.clip(after + cv2.resize(tone, before.shape[1::-1]), 0, 255)
+        # 이음매가 보이지 않게 조금 넓혀 부드럽게 섞는다
+        mask = cv2.GaussianBlur(cv2.dilate(need, np.ones((5, 5))), (0, 0), 1.5)[..., None]
+        out.append(np.round(before * (1 - mask) + after * mask).astype(np.uint8))
+    return out
 
 
 def save_result(mp4: bytes, source: str, info: dict[str, Any]) -> str:
@@ -387,35 +480,96 @@ async def make(
         raise EditError("사진을 읽지 못했습니다") from e
     if edit.running():
         raise EditError("다른 편집이나 영상 만들기가 돌고 있습니다 — 끝난 뒤 다시 해 보세요")
+    t0 = time.perf_counter()
     seed = random.randrange(2**48) if seed is None else seed
     width, height = video_size(photo.width, photo.height, float(cfg["megapixels"]))
-    prompt = f"{chosen['prompt']} {cfg['prompt']}"
-    graph, stages = build_graph(
-        "start.png", "end.png", prompt, seed, width, height, frame_count(seconds, int(cfg["fps"]))
-    )
+    fps = int(cfg["fps"])
+    count = frame_count(seconds, fps)
+    kind = "zoom" if "zoom" in chosen else "pan"
+    camera = Move(pan=chosen.get("pan", 0), zoom=chosen.get("zoom", 0), **cfg[kind])
+    large = (width * _OVERSAMPLE, height * _OVERSAMPLE)
+    photo = ImageOps.fit(photo, large, Image.Resampling.LANCZOS)
 
-    photos = {f"{k}.png": crop_view(photo, width, height, chosen[k]) for k in ("start", "end")}
-
-    def save(mp4: bytes, t0: float) -> dict[str, Any]:
-        """영상을 만든 정보와 함께 저장하고 그 결과 항목을 돌려준다."""
-        info = {
-            "move": move,
-            "label": chosen["label"],
-            "seconds": seconds,
-            "seed": seed,
-            "width": width,
-            "height": height,
-            "source_name": source_name,
-            "elapsed": round(time.perf_counter() - t0, 1),
-        }
-        return {"item": _result_item(save_dir() / save_result(mp4, source_name, info))}
+    def view(scene: Scene, index: int) -> tuple[np.ndarray, np.ndarray]:
+        """index 째 장면과 새로 그려야 할 자리 — 영상 크기로 줄여서."""
+        frame, need = scene.view(camera, index / (count - 1))
+        size = (width, height)
+        return (
+            cv2.resize(frame, size, interpolation=cv2.INTER_AREA),
+            cv2.resize(need, size, interpolation=cv2.INTER_AREA),
+        )
 
     _running = True
     try:
-        async with aclosing(
-            edit.run_graph(cfg["label"], graph, stages, photos, save, "영상 생성")
-        ) as events:
-            async for ev in events:
-                yield {"type": "done", **ev["item"]} if ev["type"] == "done" else ev
+        with edit.hold(), ThreadPoolExecutor(_WORKERS) as pool:
+            output = b""
+            # 깊이
+            async with aclosing(
+                edit.run_graph(
+                    cfg["label"],
+                    *depth_graph("photo.png"),
+                    {"photo.png": photo},
+                    lambda png, _: {"output": png},
+                    "깊이 재기",
+                )
+            ) as events:
+                async for ev in events:
+                    if ev["type"] == "done":
+                        output = ev["output"]
+                    else:
+                        yield ev
+            depth = np.asarray(Image.open(io.BytesIO(output)).convert("L"))
+
+            # 사진 움직이기
+            yield {"type": "stage", "label": _MOVE}
+            scene = await asyncio.to_thread(
+                Scene, np.asarray(photo), depth, camera.near - camera.far
+            )
+            moved: list[np.ndarray] = []
+            fresh: list[np.ndarray] = []
+            for start in range(0, count, _WORKERS):
+                jobs = [
+                    asyncio.wrap_future(pool.submit(view, scene, i))
+                    for i in range(start, min(start + _WORKERS, count))
+                ]
+                for frame, need in await asyncio.gather(*jobs):
+                    moved.append(frame)
+                    fresh.append(need)
+                yield {"type": "progress", "value": len(moved), "max": count}
+            video = await asyncio.to_thread(encode, moved, width, height, fps)
+
+            # 드러난 자리 그리기
+            async with aclosing(
+                edit.run_graph(
+                    cfg["label"],
+                    *paint_graph("moved.mp4", seed, width, height, count),
+                    {"moved.mp4": video},
+                    lambda mp4, _: {"output": mp4},
+                    "영상 생성",
+                )
+            ) as events:
+                async for ev in events:
+                    if ev["type"] == "done":
+                        output = ev["output"]
+                    else:
+                        yield ev
+
+            def finish() -> dict[str, Any]:
+                """드러난 자리를 바꿔 넣은 영상을 만든 정보와 함께 저장하고 그 결과 항목을 돌려준다."""
+                mp4 = encode(blend(moved, fresh, decode(output, width, height)), width, height, fps)
+                info = {
+                    "move": move,
+                    "label": chosen["label"],
+                    "seconds": seconds,
+                    "seed": seed,
+                    "width": width,
+                    "height": height,
+                    "source_name": source_name,
+                    "elapsed": round(time.perf_counter() - t0, 1),
+                }
+                return _result_item(save_dir() / save_result(mp4, source_name, info))
+
+            item = await asyncio.to_thread(finish)
+        yield {"type": "done", **item}
     finally:
         _running = False

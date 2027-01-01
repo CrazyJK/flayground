@@ -21,12 +21,6 @@ from packages.ollama import ollama_url
 from packages.photo.edit import EditError
 from packages.settings import load_config
 
-_LOOK = (
-    "Look at the whole image, including the background and the edges. Is any real human being, or "
-    "any part of a real human body (face, hand, leg, back), visible in it? Photographs and "
-    "photorealistic pictures of people count as yes. Cartoons, anime, paintings, dolls and "
-    "statues count as no. Answer with one word: yes or no."
-)
 _TRANSLATE = (
     "You translate notes for a video generation model. Translate the user's note into plain, "
     "literal English sentences in the present tense. Keep every detail, add nothing. "
@@ -63,24 +57,6 @@ def _ask(messages: list[dict[str, Any]], tokens: int) -> str:
     if not out:
         raise EditError("사진·지시문을 확인하는 모델이 빈 답을 돌려줬습니다")
     return out
-
-
-def has_real_person(photo: Image.Image) -> bool:
-    """사진에 실제 사람(몸의 일부 포함)이 찍혔는지. 답이 분명한 "no" 가 아니면 찍힌 것으로 본다.
-
-    Args:
-        photo: RGB 그림.
-
-    Raises:
-        EditError: 모델을 부르지 못했을 때.
-    """
-    small = photo.copy()
-    small.thumbnail((1024, 1024))
-    buf = io.BytesIO()
-    small.save(buf, "JPEG", quality=90)
-    image = base64.b64encode(buf.getvalue()).decode("ascii")
-    answer = _ask([{"role": "user", "content": _LOOK, "images": [image]}], 8)
-    return not re.match(r"no\b", answer.lower())
 
 
 def to_english(prompt: str) -> str:

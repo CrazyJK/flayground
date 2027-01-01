@@ -577,11 +577,7 @@ def _prepare_free(prompt: str, photos: list[Image.Image]) -> str:
         EditError: 실제 사람이 찍힌 사진이거나, 확인하는 모델을 부르지 못했을 때.
     """
     try:
-        if any(motion_check.has_real_person(p) for p in photos):
-            raise EditError(
-                "실제 사람이 찍힌 사진은 직접 지시로 움직일 수 없습니다 — 카메라 움직임을 골라 주세요"
-            )
-        return motion_check.to_english(prompt.strip())
+        motion_check.to_english(prompt.strip())
     finally:
         unload_all_models()
 

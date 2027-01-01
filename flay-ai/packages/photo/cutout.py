@@ -42,7 +42,9 @@ from typing import Any
 
 import numpy as np
 
+from packages.photo import redraw
 from packages.photo.corners import fill_white_corners
+from packages.photo.edit import EditError
 from packages.photo.tone import GAMMAS, brighten
 from packages.settings import repo_path
 from packages.stabilizer.config import stabilize_config
@@ -63,6 +65,8 @@ _UPSCALE_LOCK = threading.Lock()  # 화질 개선은 한 번에 하나만(VRAM)
 # 수 초 걸리는 일을 되풀이하지 않는다. 결과가 크므로(4K 사진 전체면 약 400MB) 하나만 둔다.
 _UPSCALE_LAST: tuple[bytes, np.ndarray] | None = None
 MAX_STROKE_POINTS = 5000  # 칠 하나의 점 개수 상한
+# 화질 개선 방식 — esrgan = 4배로 키운 뒤 줄인다(`upscale`), redraw = 결과 크기로 다시 그린다(`redraw.redraw`)
+SHARPENS = ("esrgan", "redraw")
 
 # 선택 범위의 가로 절단선 — 얼굴 상자 아래 끝(턱, y2)에서 얼굴 상자 높이(fh)의 이 배수만큼 아래까지
 # 남긴다. 얼굴 검출 상자는 이마~턱을 덮어 머리 높이 H(정수리~턱)의 약 3/4 이다(fh ≈ 0.75H).
@@ -313,6 +317,7 @@ def compose_cutout(
     face: str = "",
     stale: Callable[[], bool] | None = None,
     opacity: np.ndarray | None = None,
+    sharpen: str = "esrgan",
 ) -> tuple[bytes, tuple[int, int, int, int], int]:
     """마스크 바깥을 투명하게 만들고 마스크 경계로 잘라 PNG 로 인코딩한다.
 
@@ -327,10 +332,12 @@ def compose_cutout(
             배율로 줄인다. 1 은 크기를 그대로 두고 또렷하게만 한다(키웠다 줄이면 윤곽이 선명해지고
             잡음이 준다).
         face: 마스크 안의 얼굴을 복원할 모델의 이름(`restore_faces`), 빈 문자열이면 하지 않는다 —
-            화질 개선을 함께 하면 4배로 키운 크기에서 복원한 뒤 줄인다.
+            화질 개선을 함께 하면 4배로 키운(sharpen 이 redraw 면 다시 그린) 크기에서 복원한 뒤 줄인다.
         stale: 화질 개선을 도중에 그만둘지 알려 주는 함수(`upscale` 참고).
         opacity: 원본이 갖고 있던 불투명도 [H, W] uint8(없으면 None) — 결과는 이보다 불투명해지지
             않는다(이미 뽑아낸 PNG 를 다시 넣었을 때 투명했던 곳이 되살아나지 않게).
+        sharpen: 화질 개선 방식(`SHARPENS`) — redraw 면 4배로 키우지 않고 결과 배율로 바로 다시 그린다.
+            enhance 가 0 이면 쓰지 않는다.
 
     Returns:
         (RGBA PNG 바이트 — 크기는 위치의 w·h 에 결과 배율(enhance, 0 이면 1)을 곱한 값,
@@ -338,7 +345,7 @@ def compose_cutout(
          복원한 얼굴 수).
 
     Raises:
-        CutoutError: 마스크가 비어 있을 때, 화질 개선하기에 결과가 너무 클 때,
+        CutoutError: 마스크가 비어 있을 때, 화질 개선하기에 결과가 너무 클 때, 화질 개선에 실패했을 때,
             얼굴 복원 모델이 없을 때.
     """
     import cv2
@@ -351,7 +358,21 @@ def compose_cutout(
     y1, y2 = int(ys.min()), int(ys.max()) + 1
     color = rgb[y1:y2, x1:x2]
     scale = max(enhance, 1)  # 결과 배율
-    if enhance:
+    redrawn = enhance > 0 and sharpen == "redraw"
+    if redrawn:
+        area, limit = (x2 - x1) * (y2 - y1), redraw.MAX_OUT // (scale * scale)
+        if area > limit:
+            raise CutoutError(
+                f"결과가 커서 {scale}배로 다시 그릴 수 없습니다"
+                f"(지금 {area // 10_000}만 화소, 최대 {limit // 10_000}만 화소). "
+                + ("배율을 낮추거나 " if scale > 1 else "")
+                + "'빠르게' 방식으로 바꿔 주세요."
+            )
+        try:
+            color = redraw.redraw(color, scale, stale)
+        except EditError as e:
+            raise CutoutError(str(e)) from e
+    elif enhance:
         area = (x2 - x1) * (y2 - y1)
         if area > MAX_UPSCALE_IN or area * scale * scale > MAX_UPSCALE_OUT:
             limit = min(MAX_UPSCALE_IN, MAX_UPSCALE_OUT // (scale * scale)) // 10_000
@@ -369,7 +390,7 @@ def compose_cutout(
             color, faces = restore_faces(color, mask[y1:y2, x1:x2], face)
         except FaceRestoreError as e:
             raise CutoutError(str(e)) from e
-    if enhance and scale != 4:  # 4배로 키운 것을 결과 배율로 줄인다
+    if enhance and not redrawn and scale != 4:  # 4배로 키운 것을 결과 배율로 줄인다
         size = ((x2 - x1) * scale, (y2 - y1) * scale)
         color = cv2.resize(color, size, interpolation=cv2.INTER_AREA)
 
@@ -482,6 +503,7 @@ def cutout(
     bright: int = 0,
     corners: bool = False,
     part: str = "",
+    sharpen: str = "esrgan",
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 함께 뽑아낸다.
 
@@ -511,6 +533,8 @@ def cutout(
             "oval"(얼굴만 — 눈·코·입 둘레, 이마·턱·목·머리카락 제외).
             클릭으로 고른 영역에만, 경계 여유·브러시 칠보다 먼저 적용한다(`cut_to_part`).
             points 가 없으면 무시한다.
+        sharpen: 화질 개선 방식 — "esrgan"(윤곽을 또렷하게)·"redraw"(없어진 세부까지 추정해 다시 그리기,
+            `packages.photo.redraw`). enhance 가 0 이면 무시한다.
 
     Returns:
         {"png": RGBA PNG 바이트, "box": 원본에서의 위치 (x, y, w, h) 픽셀,
@@ -534,6 +558,8 @@ def cutout(
     strokes = strokes or []
     if enhance not in (0, 1, 2, 4):
         raise CutoutError("화질 개선은 0(끔)·1·2·4 중 하나여야 합니다")
+    if sharpen not in SHARPENS:
+        raise CutoutError(f"화질 개선 방식은 {'·'.join(SHARPENS)} 중 하나여야 합니다")
     if bright and bright not in GAMMAS:
         raise CutoutError("밝게는 0(끔)·1·2 중 하나여야 합니다")
     if face:
@@ -581,10 +607,12 @@ def cutout(
         rgb, filled = fill_white_corners(rgb)
     if bright:
         rgb = brighten(rgb, bright)
-    png, out_box, faces = compose_cutout(rgb, selected, enhance, face, stale, opacity)
+    png, out_box, faces = compose_cutout(rgb, selected, enhance, face, stale, opacity, sharpen)
     entire = None
     if uncut is not None:
-        entire_png, entire_box, _ = compose_cutout(rgb, uncut, enhance, face, stale, opacity)
+        entire_png, entire_box, _ = compose_cutout(
+            rgb, uncut, enhance, face, stale, opacity, sharpen
+        )
         entire = {"png": entire_png, "box": entire_box}
     return {
         "png": png,

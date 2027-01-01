@@ -41,7 +41,7 @@ type Cutout = {
 };
 
 /**
- * 화질 개선 — 0 은 끔, 1·2·4 는 개선한 결과의 배율. 서버는 늘 4배로 키워 개선한 뒤 이 배율로 줄이므로
+ * 화질 개선 — 0 은 끔, 1·2·4 는 개선한 결과의 배율. "빠르게" 방식은 늘 4배로 키워 개선한 뒤 이 배율로 줄이므로
  * 1배는 크기는 그대로 두고 또렷하게만 한다.
  */
 type Enhance = 0 | 1 | 2 | 4;
@@ -51,6 +51,16 @@ const ENHANCES: { value: Enhance; label: string }[] = [
   { value: 1, label: "크기 그대로" },
   { value: 2, label: "2배" },
   { value: 4, label: "4배" },
+];
+
+/**
+ * 선명하게 하는 방식 — esrgan 은 윤곽을 또렷하게 하고, redraw 는 복원 모델이 없어진 세부까지 추정해 다시 그린다.
+ */
+type Sharpen = "esrgan" | "redraw";
+
+const SHARPENS: { value: Sharpen; label: string }[] = [
+  { value: "esrgan", label: "빠르게" },
+  { value: "redraw", label: "다시 그리기" },
 ];
 
 /** 밝게 — 어두운 곳을 끌어올리는 단계. 0 이면 끔. */
@@ -94,7 +104,7 @@ type Tool = "click" | "add" | "remove";
  */
 type Stroke = { add: boolean; r: number; pts: [number, number][] };
 
-/** 뽑아내기 요청 한 건의 내용 — step 은 경계 여유(칸), corners·bright·enhance·face 는 흰 모서리 채우기·밝게·화질 개선·얼굴 복원. */
+/** 뽑아내기 요청 한 건의 내용 — step 은 경계 여유(칸), corners·bright·enhance·sharpen·face 는 흰 모서리 채우기·밝게·화질 개선과 그 방식·얼굴 복원. */
 type Job = {
   points: Point[];
   step: number;
@@ -102,6 +112,7 @@ type Job = {
   corners: boolean;
   bright: Bright;
   enhance: Enhance;
+  sharpen: Sharpen;
   face: Face;
 };
 
@@ -317,8 +328,8 @@ function BusyBadge({ busy, seconds }: { busy: Busy; seconds: number }) {
  * 작은 사진도 키워서 보여 준다.
  * 결과에는 자르기 테두리가 있다(마우스가 결과 위에 있을 때만 보인다) — 손잡이를 끌어 변을 옮기면 저장할 때 그 범위만 남긴다
  * (자르기는 화면에서 하고 서버에는 보내지 않는다).
- * 화질 개선은 따로 켜고 끄는 세 가지다 — 밝게(어두운 곳 끌어올리기, 조금·많이), 선명하게(Real-ESRGAN,
- * 크기 그대로·2배·4배), 얼굴 복원(매끈하게 = GFPGAN, 또렷하게 = GPEN 중 하나). 어느 하나라도 켜면 서버가 개선한 결과를 따로 만들어 주고(고칠 때마다 수 초 더 걸린다), 결과에는 그쪽을 보여 주고 저장한다.
+ * 화질 개선은 따로 켜고 끄는 세 가지다 — 밝게(어두운 곳 끌어올리기, 조금·많이), 선명하게(크기 그대로·2배·4배,
+ * 방식은 빠르게 = Real-ESRGAN, 다시 그리기 = SeedVR2), 얼굴 복원(매끈하게 = GFPGAN, 또렷하게 = GPEN 중 하나). 어느 하나라도 켜면 서버가 개선한 결과를 따로 만들어 주고(고칠 때마다 수 초 더 걸린다), 결과에는 그쪽을 보여 주고 저장한다.
  * 흰 모서리 채우기를 켜면 사진 네 모서리의 흰 부분을 맞닿은 사진을 이어 그려 채운다(화질 개선과 같은 방식으로 서버가 만들고,
  * 화질 개선보다 먼저 한다).
  * 원본 위에 겹쳐 보이는 것은 늘 원래 화질로 뽑은 것이라, 왼쪽 원본과 견주어 볼 수 있다.
@@ -346,6 +357,7 @@ export default function PhotoPage() {
   const [corners, setCorners] = useState(false); // 흰 모서리 채우기
   const [bright, setBright] = useState<Bright>(0); // 밝게
   const [enhance, setEnhance] = useState<Enhance>(0); // 화질 개선
+  const [sharpen, setSharpen] = useState<Sharpen>("esrgan"); // 화질 개선 방식
   const [face, setFace] = useState<Face>(""); // 얼굴 복원
 
   // 경계 여유·브러시 크기를 localStorage 에서 복원 (마운트 후 — SSR 하이드레이션 불일치 방지)
@@ -372,7 +384,7 @@ export default function PhotoPage() {
   const cropRef = useRef<HTMLDivElement | null>(null); // 화면상의 결과 사진 영역
   const reqRef = useRef(0); // 최신 요청 번호 — 늦게 도착한 이전 응답을 버린다
   const sentMarginRef = useRef(0); // 마지막으로 서버에 보낸 경계 여유(칸)
-  // 지금 선택에서 이미 받은 개선 결과 — "흰 모서리/밝게/선명하게/얼굴 복원" 조합별. 선택이 바뀌면 비운다
+  // 지금 선택에서 이미 받은 개선 결과 — "흰 모서리/밝게/선명하게/방식/얼굴 복원" 조합별. 선택이 바뀌면 비운다
   const keptRef = useRef(new Map<string, Cutout>());
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -389,7 +401,7 @@ export default function PhotoPage() {
     setCrop(NO_CROP);
     setView(NO_VIEW);
     setCorners(false);
-    // 화질 개선 설정(밝게·선명하게·얼굴 복원)은 그대로 둔다 — 새 사진이 뜨면 그 설정으로 바로 개선한다
+    // 화질 개선 설정(밝게·선명하게와 그 방식·얼굴 복원)은 그대로 둔다 — 새 사진이 뜨면 그 설정으로 바로 개선한다
     setTool("click");
     setBusy(null);
     setFile(f);
@@ -417,7 +429,7 @@ export default function PhotoPage() {
    */
   async function select(change: Partial<Job> = {}, size = natural) {
     if (!file || !imgUrl || !size) return;
-    const prev = { points, strokes, corners, bright, enhance, face };
+    const prev = { points, strokes, corners, bright, enhance, sharpen, face };
     const next: Job = { ...prev, step: margin, ...change };
     // 누른 곳도 더하는 칠도 없으면 사진 전체 — 남은 빼는 칠은 함께 비운다
     const whole = next.points.length === 0 && !next.strokes.some((s) => s.add);
@@ -436,8 +448,11 @@ export default function PhotoPage() {
     setCorners(next.corners);
     setBright(next.bright);
     setEnhance(next.enhance);
+    setSharpen(next.sharpen);
     setFace(next.face);
     setErr(null);
+    // 방식은 선명하게를 켰을 때만 뜻이 있다
+    const how = next.enhance > 0 ? next.sharpen : "esrgan";
     /** 서버에 한 번 요청한다 — fill 은 흰 모서리 채우기, light 는 밝게, level 은 화질 개선, restore 는 얼굴 복원 모델(빈 값이면 끔). */
     const request = async (fill: boolean, light: Bright, level: Enhance, restore: Face) => {
       const fd = new FormData();
@@ -448,6 +463,8 @@ export default function PhotoPage() {
       fd.append("corners", String(fill));
       fd.append("bright", String(light));
       fd.append("enhance", String(level));
+      // 뽑기만 하는 요청(level 0)에도 보낸다 — 다시 그리기면 서버가 이어서 쓸 편집 엔진을 켜 둔다
+      fd.append("sharpen", how);
       fd.append("face", restore);
       const res = await fetch(`${API_BASE}/api/photo/cutout`, { method: "POST", body: fd });
       const body = await res.json().catch(() => null);
@@ -471,7 +488,7 @@ export default function PhotoPage() {
         cutReady = true;
       }
       const kept = keptRef.current;
-      const key = `${next.corners}/${next.bright}/${next.enhance}/${next.face}`;
+      const key = `${next.corners}/${next.bright}/${next.enhance}/${how}/${next.face}`;
       if (kept.has(key)) {
         setEnh(kept.get(key)!);
       } else if (next.corners || next.bright > 0 || next.enhance > 0 || next.face) {
@@ -502,6 +519,7 @@ export default function PhotoPage() {
         setCorners(reuse && prev.corners);
         setBright(reuse ? prev.bright : 0);
         setEnhance(reuse ? prev.enhance : 0);
+        if (reuse) setSharpen(prev.sharpen);
         setFace(reuse ? prev.face : "");
       }
       setErr(e instanceof Error ? e.message : String(e));
@@ -1092,11 +1110,34 @@ export default function PhotoPage() {
                               </button>
                             ))}
                           </div>
+                          {enhance > 0 && (
+                            <>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {SHARPENS.map((o) => (
+                                  <button
+                                    key={o.value}
+                                    onClick={() => select({ sharpen: o.value })}
+                                    aria-pressed={sharpen === o.value}
+                                    className={choiceClass(sharpen === o.value)}
+                                  >
+                                    {o.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                다시 그리기는 없어진 세부를 모델이 추정해 그립니다. 작거나 초점이
+                                나간 사진에 좋지만, 실제와 다를 수 있고 얼굴 인상이 달라질 수
+                                있습니다. 처음 한 번은 엔진을 켜느라 더 걸립니다.
+                              </p>
+                            </>
+                          )}
                           <p className="text-xs text-muted-foreground">
                             윤곽을 또렷하게 하고 잡음을 줄입니다. 크기는 그대로 두거나 2배·4배로
-                            키웁니다. 클수록 오래 걸립니다(사람 한 명 7초쯤, 4K 사진 전체 30초쯤).
-                            한 번 하고 나면 배율이나 얼굴 복원만 바꿀 때는 곧 끝납니다(밝게를 바꾸면
-                            다시 합니다). 한 번 만든 조합은 다시 고르면 바로 나옵니다.
+                            키웁니다. 클수록 오래 걸립니다
+                            {sharpen === "esrgan" && "(사람 한 명 7초쯤, 4K 사진 전체 30초쯤)"}. 한
+                            번 하고 나면 {sharpen === "esrgan" && "배율이나 "}얼굴 복원만 바꿀 때는 곧
+                            끝납니다(밝게를 바꾸면 다시 합니다). 한 번 만든 조합은 다시 고르면 바로
+                            나옵니다.
                           </p>
                         </div>
                         <div className="space-y-1.5">

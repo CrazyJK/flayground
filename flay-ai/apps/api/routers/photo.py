@@ -8,7 +8,7 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
 알리고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.edit(ComfyUI 를 띄워 돌린다).
 
 엔드포인트(prefix=/api/photo):
-  POST /cutout   (multipart: file + points + margin + strokes + enhance + face + bright + corners + part)
+  POST /cutout   (multipart: file + points + margin + strokes + enhance + sharpen + face + bright + corners + part)
                  -> {image, box, width, height, size, scale, faces, corners, elapsed_ms}
   GET  /edit/models  -> {models: [{name, label, note, ready, multi, params, lora, loras}], save_dir, lora_dir,
                  lora_files: [{name, tag, note, models, strength, prompt}], lora_strength}
@@ -54,6 +54,7 @@ from pydantic import BaseModel, Field
 from apps.api.deps import require_local
 from apps.api.routers._gpu import MODELS, gpu_busy, keep_only
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
+from packages.photo import redraw
 from packages.photo.cutout import CutoutError, cutout
 from packages.photo.edit import (
     LORA_STRENGTH,
@@ -109,6 +110,9 @@ async def cutout_photo(
     strokes: str = Form("[]"),
     # 화질 개선 — 0(끔)·1·2·4. Real-ESRGAN 으로 4배 키운 뒤 이 배율로 줄인다(1 = 크기 그대로)
     enhance: int = Form(0),
+    # 화질 개선 방식 — esrgan = 위의 방식, redraw = 편집 엔진의 복원 모델이 그 배율로 다시 그린다.
+    # enhance 가 0 이면 결과에는 영향이 없다
+    sharpen: str = Form("esrgan"),
     # 얼굴 복원 — 뽑아낸 대상의 얼굴을 다시 그릴 모델의 이름(photo.face_restore_models), 빈 값 = 끔
     face: str = Form(""),
     # 밝게 — 어두운 곳을 끌어올린다. 0 = 끔, 1 = 조금, 2 = 많이
@@ -134,8 +138,18 @@ async def cutout_photo(
         elapsed_ms: 처리 시간.
     """
     _localhost_only(request)
-    # 오려 내기(SAM2·YOLO)·얼굴 복원·얼굴 인식(범위 지정과 복원의 얼굴 찾기)만 남긴다
-    busy = await asyncio.to_thread(gpu_busy, "cutout", "restore", "faces")
+    global _latest
+    _latest += 1  # 아래에서 기다리는 사이 순서가 뒤바뀌지 않게 들어온 차례로 매긴다
+    mine = _latest
+    # 오려 내기(SAM2·YOLO)·얼굴 복원·얼굴 인식(범위 지정과 복원의 얼굴 찾기)만 남긴다. 다시 그리기 방식이면
+    # 편집 엔진도 남긴다 — enhance 가 0 이어도 남겨, 화면이 먼저 뽑기만 할 때 엔진이 꺼지지 않게 한다
+    keep = ["cutout", "restore", "faces"] + (["engine"] if sharpen == "redraw" else [])
+    while True:
+        # 앞선 요청의 다시 그리기는 같은 화면의 일이라, 다른 GPU 잡처럼 거절하지 않고 끝나기를 기다린다
+        await asyncio.to_thread(redraw.wait)
+        busy = await asyncio.to_thread(gpu_busy, *keep)
+        if not (busy and redraw.running()):
+            break
     if busy:
         raise HTTPException(409, busy)
     try:
@@ -152,9 +166,6 @@ async def cutout_photo(
     data = await file.read()
     await file.close()
 
-    global _latest
-    _latest += 1
-    mine = _latest
     t0 = time.perf_counter()
     try:
         res = await asyncio.to_thread(
@@ -169,6 +180,7 @@ async def cutout_photo(
             bright,
             corners,
             part,
+            sharpen,
         )
     except CutoutError as e:
         raise HTTPException(400, str(e)) from e

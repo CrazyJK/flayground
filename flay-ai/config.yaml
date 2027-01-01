@@ -254,6 +254,11 @@ photo:
         details; do not copy their pose, expression, lighting or background. Do not change the
         face shape, the proportions of the facial features, the age or the makeup. Photorealistic,
         no retouching, no smoothing.
+  # 다시 그리기 — 사진 편집의 "선명하게" 방식 가운데 하나. 복원 모델(SeedVR2)이 없어진 세부를 추정해 그린다. edit 의 ComfyUI 로 돌린다.
+  redraw:
+    # 모델 파일 — ComfyUI models 아래 diffusion_models/(unet) · vae/
+    unet: "seedvr2_3b_int8_convrot.safetensors"
+    vae:  "seedvr2_ema_vae_fp16.safetensors"
   # 지시형 편집 — 사진 + 지시문 -> 편집된 사진. 편집 모델은 ComfyUI 가 돌리고, 첫 편집 때 띄워 켜 둔다.
   edit:
     comfy_dir:   "C:/kamoru/Apps/ComfyUI_windows_portable"  # python_embeded/ 와 ComfyUI/ 가 있는 폴더

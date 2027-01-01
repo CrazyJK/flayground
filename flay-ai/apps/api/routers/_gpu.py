@@ -110,7 +110,7 @@ def _video_job_active(st: dict[str, Any]) -> bool:
 
 
 def gpu_busy(*keep: str) -> str | None:
-    """실행 중이거나 막 시작하는 GPU 잡(영상 잡·사진 지시 편집·인덱서)이 있으면 사유 문자열, 없으면 None.
+    """실행 중이거나 막 시작하는 GPU 잡(영상 잡·사진 지시 편집·사진 영상 만들기·인덱서)이 있으면 사유 문자열, 없으면 None.
 
     None 을 돌려줄 때(= 새 잡이 시작될 때)는 `keep_only(*keep)` 로 그 잡이 쓰는 모델만 남기고 나머지
     (쉬고 있는 사진 편집 엔진 포함)를 내려 GPU 메모리를 비운다. 워커 프로세스로 도는 잡은 keep 없이 부른다.
@@ -129,7 +129,10 @@ def gpu_busy(*keep: str) -> str | None:
             log.warning("GPU 잡 검사 실패(%s): %s", label, e)
     try:
         from packages.photo import edit as PE
+        from packages.photo import motion as PM
 
+        if PM.running():  # 같은 엔진을 쓰므로 이때 PE.running() 도 참이다
+            return "사진 영상 만들기 실행 중 — 완료 후 시도하세요."
         if PE.running():
             return "사진 지시 편집 실행 중 — 완료 후 시도하세요."
     except Exception as e:  # noqa: BLE001

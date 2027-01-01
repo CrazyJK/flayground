@@ -13,7 +13,7 @@
 | 7 | [admin.md](admin.md) | 관리자 모니터링 페이지 + 인덱서 작업 트리거 |
 | 8 | [diary.md](diary.md) | 일기형 대화(`/ai/diary`) — 일상 챗 + 영구 일기 + 회상 |
 | 9 | [translate-api.md](translate-api.md) | 일본어→한국어 번역 API — **외부 시스템 연동 가이드** |
-| 10 | [studio-screens.md](studio-screens.md) | 사진 편집·지시 편집·합성·갤러리·인물 뽑기 화면의 동작 |
+| 10 | [studio-screens.md](studio-screens.md) | 사진 편집·지시 편집·합성·사진 → 영상·갤러리·인물 뽑기 화면의 동작 |
 
 상위 문서로 [`AI_PLAN.md`](AI_PLAN.md) 가 있습니다. 거기는 전체 설계 명세이고,
 이 폴더는 **이미 구현된 것을 기준으로 한 동작 설명서**입니다.
@@ -137,6 +137,7 @@
   목록은 합성에 쓰이지 않는다. 둘째 사진은
   만든 정보에 `source2`·`source2_name` 으로 적고 원본 폴더에 함께 둔다. 지시문은 화면이 입력 칸(넣을 대상·위치·포즈·추가
   지시)으로 영어 문장을 조립해 보내고(첫째 사진은 image 1, 둘째는 image 2 로 가리킨다), 조립한 문장은 화면에서 직접 고칠 수 있다.
+- **사진 → 영상** `/ai/studio/motion` — 사진 한 장으로 카메라만 조금 움직이는(좌우 이동 · 확대 · 축소) 2~5초 영상 만들기(SSE 진행, `/api/photo/motion*`). 화면 동작은 [`studio-screens.md`](studio-screens.md).
 - **인물 뽑기** `/ai/studio/portrait` — 소스 폴더(`photo.portrait.source_dir`)에 직접 넣어 둔 라이브 포토(같은 이름의 사진 +
   영상)·영상·사진에서 누른 사람을 인물 전체가 들어오게 사각형으로 잘라 뽑는다(올리기 기능은 없다. 소스 목록은 JPG(사진이
   있는 소스) · MOV(영상이 있는 소스)로 거르고, 다 쓴 소스는 화면에서 지운다 — `DELETE /api/portrait/sources?name`, 라이브

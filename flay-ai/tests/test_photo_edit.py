@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 
 import httpx
@@ -924,7 +925,7 @@ def test_edit_streams_events_saves_result_and_reuses_engine(fake_engine, tmp_pat
     assert engine.calls == [("/prompt", ["source.png"]), "/history/p1"]
 
 
-def test_edit_failure_or_close_stops_the_engine(fake_engine, tmp_path) -> None:
+def test_edit_failure_or_close_stops_the_engine(fake_engine, tmp_path, monkeypatch) -> None:
     """실행 오류·연결 실패·도중에 닫힘이면 엔진을 끄고 작업 폴더를 비우며 아무것도 저장하지 않는다."""
     from packages.photo import edit as E
 
@@ -939,6 +940,15 @@ def test_edit_failure_or_close_stops_the_engine(fake_engine, tmp_path) -> None:
         assert str(e.value) == text
         assert engine.calls[-1] == "kill" and not E.running() and not engine_on()
         assert not (engine.work / "in").exists()
+
+    # 다 그린 뒤 저장에 실패해도 같다
+    engine = fake_engine([{"type": "execution_success"}])
+    with monkeypatch.context() as mp:
+        mp.setattr(E, "save_result", lambda *_: (_ for _ in ()).throw(OSError("full")))
+        with pytest.raises(EditError, match="^편집 엔진과 주고받다 실패했습니다: full$"):
+            asyncio.run(_collect(edit(_png("red"), "x", "klein9", 1)))
+    assert engine.calls[-1] == "kill" and not E.running() and not engine_on()
+    shutil.rmtree(tmp_path / "save")  # 원본은 결과보다 먼저 저장된다
 
     async def close_early() -> None:
         events = edit(_png("red"), "x", "klein9", 1)

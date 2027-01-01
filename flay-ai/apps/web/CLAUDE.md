@@ -13,6 +13,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/ai/studio/photo` | `src/app/ai/studio/photo/page.tsx` | 사진 편집 — 누른 사람·물건을 뽑아 투명 PNG 로 저장, 화질 개선 (헤더의 "사진 편집") |
 | `/ai/studio/edit` | `src/app/ai/studio/edit/page.tsx` | 지시 편집 — 사진과 지시문으로 새 사진 만들기 (헤더의 "지시 편집") |
 | `/ai/studio/merge` | `src/app/ai/studio/merge/page.tsx` | 사진 합성 — 배경 사진과 대상 사진을 한 장으로 (헤더의 "사진 합성") |
+| `/ai/studio/motion` | `src/app/ai/studio/motion/page.tsx` | 사진 → 영상 — 사진 한 장으로 카메라만 조금 움직이는 짧은 영상 만들기 (헤더의 "사진 → 영상") |
 | `/ai/studio/gallery` | `src/app/ai/studio/gallery/page.tsx` | 편집 결과 갤러리 창(팝업 전용 — 내용은 `studio/edit/Gallery.tsx`) |
 | `/ai/studio/portrait` | `src/app/ai/studio/portrait/page.tsx` | 인물 사진 뽑기 — 서버 소스 폴더의 사진·영상에서 (헤더의 "인물 뽑기") |
 | `/ai/studio/portrait/refine` | `src/app/ai/studio/portrait/refine/page.tsx` | 얼굴 개선 — 고른 사진의 얼굴을 같은 인물의 참조 사진을 근거로 외부 편집 모델(OpenRouter)이 다시 그린다. 사진이 인터넷으로 나가는 유일한 화면 (헤더의 "얼굴 개선") |
@@ -26,7 +27,7 @@ Next.js 16 (App Router) + React 19 + Tailwind 4 + TypeScript. Prettier(2 space, 
 | `/ai/agent` | `src/app/ai/agent/page.tsx` | 로컬 에이전트(Hermes)에 일 시키기 — 상태 옆 버튼으로 Hermes 켜기·끄기, 지시 입력, 도구 호출·답변을 SSE 로 표시, 이어 보내는 지시는 같은 대화("새 대화" 로 끊음), 승인이 필요한 명령은 한 번 허용/거부, 실행 중 중지 |
 | `/ai/admin` | `src/app/ai/admin/page.tsx` | 시스템 모니터링(SSE push) + 인덱서 작업 트리거 |
 
-**사진 화면**(`studio/` 의 photo·edit·merge·gallery·portrait)을 고칠 때는 먼저 [docs/flay-ai/studio-screens.md](../../../docs/flay-ai/studio-screens.md) 의 해당 절을 읽는다 — 화면끼리 주고받는 값과 브라우저에 저장하는 값이 적혀 있다. 동작을 바꾸면 그 문서를 고치고, 이 표에는 한 줄 요약만 둔다.
+**사진 화면**(`studio/` 의 photo·edit·merge·motion·gallery·portrait)을 고칠 때는 먼저 [docs/flay-ai/studio-screens.md](../../../docs/flay-ai/studio-screens.md) 의 해당 절을 읽는다 — 화면끼리 주고받는 값과 브라우저에 저장하는 값이 적혀 있다. 동작을 바꾸면 그 문서를 고치고, 이 표에는 한 줄 요약만 둔다.
 
 주소는 둘로 나뉜다 — `/` 는 Flay(작품을 보고 재생하고 정리·수집하는 화면, 왼쪽 메뉴, 아래 "Flay 화면"), `/ai` 는 GPU 서버(`apps/api`)를 쓰는 화면(위쪽 메뉴 `AppHeader`). 새 화면을 추가하면 `/ai` 쪽은 `AppHeader`, Flay 쪽은 `(flay)/_components/menu.ts` 에 링크도 추가한다. Flay 화면 이름으로 `admin`·`agent`·`diary`·`face`·`image`·`labels`·`studio`·`subtitle`·`talk` 은 쓰지 않는다 — `/ai` 가 붙지 않은 주소로 저장된 북마크를 `next.config.ts` 와 `apps/flay/web.py` 가 `/ai/<이름>` 으로 넘긴다.
 

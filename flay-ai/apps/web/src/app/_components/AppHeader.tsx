@@ -17,6 +17,7 @@ const NAV = [
   { key: "photo", href: "/ai/studio/photo", label: "사진 편집" },
   { key: "edit", href: "/ai/studio/edit", label: "지시 편집" },
   { key: "merge", href: "/ai/studio/merge", label: "사진 합성" },
+  { key: "motion", href: "/ai/studio/motion", label: "사진 → 영상" },
   { key: "portrait", href: "/ai/studio/portrait", label: "인물 뽑기" },
   { key: "refine", href: "/ai/studio/portrait/refine", label: "얼굴 개선" },
   { key: "ico", href: "/ai/studio/ico", label: "ICO 만들기" },

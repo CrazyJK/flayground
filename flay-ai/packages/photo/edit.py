@@ -44,7 +44,8 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -214,6 +215,19 @@ def info_path(path: Path) -> Path:
     return path.parent / "info" / f"{path.stem}.json"
 
 
+def source_stem(source: str) -> str:
+    """원본 사진 이름을 결과 파일 이름의 앞부분으로 다듬는다.
+
+    Args:
+        source: 원본 사진 파일 이름(확장자·폴더는 떼고 쓴다).
+
+    Returns:
+        파일 이름에 못 쓰는 글자를 바꾸고 앞서 붙인 시드(와 겹침 번호)를 뗀 이름. 남는 것이 없으면 "photo".
+    """
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem)
+    return re.sub(r"_s\d+(-\d+)?$", "", stem).strip(" .")[:120] or "photo"
+
+
 def save_result(png: bytes, source: str, seed: int, info: dict[str, Any]) -> str:
     """편집 결과와 그 결과를 만든 정보를 저장 폴더에 쓴다.
 
@@ -232,10 +246,7 @@ def save_result(png: bytes, source: str, seed: int, info: dict[str, Any]) -> str
     """
     folder = save_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    # 원본 이름에서 파일 이름에 못 쓰는 글자를 바꾸고, 앞서 붙인 시드(와 겹침 번호)를 뗀다
-    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(source).stem)
-    stem = re.sub(r"_s\d+(-\d+)?$", "", stem).strip(" .")[:120] or "photo"
-    base = f"{stem}_s{seed}"
+    base = f"{source_stem(source)}_s{seed}"
     name, n = f"{base}.png", 1
     while (folder / name).exists() or (favorite_dir() / name).exists():
         n += 1
@@ -1267,11 +1278,63 @@ async def edit(
     Raises:
         EditError: 입력이 잘못됐거나, 이미 편집 중이거나, ComfyUI 가 뜨지 않았거나 실행에 실패했을 때.
     """
-    global _running, _engine_model
-    cfg = edit_config()
     job = _prepare(
         data, prompt, name, seed, options, keep, data2, loras, merge_files if merge is not None else None
     )
+    photos = {"source.png": job.source}
+    if job.second:
+        photos["source2.png"] = job.second
+
+    def save(png: bytes, t0: float) -> dict[str, Any]:
+        """결과를 저장하고 done 이벤트에 담을 값을 돌려준다."""
+        saved_as, width, height = _save_edit(
+            job, png, t0, data, source_name, data2, source2_name, merge, merge_files
+        )
+        return {
+            "png": png,
+            "file": saved_as,
+            "width": width,
+            "height": height,
+            "seed": job.seed,
+        }
+
+    # aclosing — 이 제너레이터가 닫힐 때 실행 쪽 정리(도중이면 ComfyUI 종료)가 바로 돌게 한다
+    async with aclosing(run_graph(name, job.graph, job.stages, photos, save)) as events:
+        async for ev in events:
+            yield ev
+
+
+async def run_graph(
+    model: str,
+    graph: dict[str, dict[str, Any]],
+    stages: dict[str, str],
+    photos: dict[str, Image.Image],
+    save: Callable[[bytes, float], dict[str, Any]],
+    what: str = "편집",
+) -> AsyncGenerator[dict[str, Any], None]:
+    """편집 엔진(ComfyUI)으로 노드 그래프 하나를 돌리며 진행 이벤트를 차례로 낸다 — 지시 편집과 사진 → 영상이 함께 쓴다.
+
+    엔진이 꺼져 있으면 띄우고, 끝까지 가면 켜 둔다. 실패하거나 도중에 닫히면 끈다. 도는 동안 running() 이
+    참이다 — 이미 도는 것이 있는지는 부르는 쪽이 먼저 확인한다.
+
+    Args:
+        model: 돌리는 모델 이름 — engine_info() 가 알려 준다.
+        graph: 노드 그래프 {노드 id: {class_type, inputs}}. 결과 파일을 하나 저장해야 한다.
+        stages: {노드 id: 진행 단계 이름}.
+        photos: 입력 폴더에 둘 사진 {파일 이름: 그림} — 그래프의 LoadImage 가 이 이름으로 읽는다.
+        save: 결과 파일 내용과 시작한 시각(perf_counter)을 받아 저장하고, done 이벤트에 담을 값을 돌려주는
+            함수. 여기서 실패해도 실행 실패로 다룬다.
+        what: 하는 일의 이름 — 오류 문구에 쓴다.
+
+    Yields:
+        stage·progress·preview·ping — edit() 와 같다.
+        {"type": "done", ...save 가 돌려준 값, "seconds": 전체 시간, "stages": [[단계 이름, 초], ...]}
+
+    Raises:
+        EditError: ComfyUI 가 뜨지 않았거나 실행·저장에 실패했을 때.
+    """
+    global _running, _engine_model
+    cfg = edit_config()
     port = int(cfg["comfy_port"])
     base = f"http://127.0.0.1:{port}"
     work = repo_path(cfg["work_dir"])
@@ -1298,9 +1361,8 @@ async def edit(
         for sub in ("in", "out"):
             shutil.rmtree(work / sub, ignore_errors=True)
             (work / sub).mkdir(parents=True)
-        job.source.save(work / "in" / "source.png")
-        if job.second:
-            job.second.save(work / "in" / "source2.png")
+        for filename, photo in photos.items():
+            photo.save(work / "in" / filename)
 
         # ComfyUI 기동 — 켜 둔 것이 있으면 그대로 쓴다
         proc = _engine
@@ -1311,7 +1373,7 @@ async def edit(
                 yield ev
             await asyncio.to_thread(_kill_engine)
             proc = _start_engine(cfg, work)
-        _engine_model = name
+        _engine_model = model
         async with httpx.AsyncClient(base_url=base, timeout=10.0) as http:
             if starting:
                 await _wait_engine(http, proc, float(cfg["start_timeout_sec"]))
@@ -1321,7 +1383,7 @@ async def edit(
             async with connect(
                 f"ws://127.0.0.1:{port}/ws?clientId={client_id}", max_size=None
             ) as ws:
-                r = await http.post("/prompt", json={"prompt": job.graph, "client_id": client_id})
+                r = await http.post("/prompt", json={"prompt": graph, "client_id": client_id})
                 if r.status_code != 200:
                     log.error("comfy rejected edit graph: %s", r.text[:2000])
                     raise EditError(
@@ -1348,8 +1410,8 @@ async def edit(
                     if body.get("prompt_id") != prompt_id:
                         continue
                     kind = msg.get("type")
-                    if kind == "executing" and body.get("node") in job.stages:
-                        ev = enter(job.stages[body["node"]])
+                    if kind == "executing" and body.get("node") in stages:
+                        ev = enter(stages[body["node"]])
                         if ev:
                             yield ev
                     elif kind == "progress":
@@ -1364,29 +1426,23 @@ async def edit(
                         )
                         reason = str(body.get("exception_message") or "").strip()[:300]
                         raise EditError(
-                            f"편집에 실패했습니다: {reason}" if reason else "편집에 실패했습니다"
+                            f"{what}에 실패했습니다: {reason}" if reason else f"{what}에 실패했습니다"
                         )
                     elif kind == "execution_interrupted":
-                        raise EditError("편집이 중단됐습니다")
+                        raise EditError(f"{what}이 중단됐습니다")
                     elif kind == "execution_success":
                         break
 
             # 결과 읽기
             outputs = (await http.get(f"/history/{prompt_id}")).json()[prompt_id]["outputs"]
             saved = [o["images"][0] for o in outputs.values() if o.get("images")][0]
-            png = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
-        saved_as, width, height = _save_edit(
-            job, png, t0, data, source_name, data2, source2_name, merge, merge_files
-        )
+            output = (work / "out" / saved["subfolder"] / saved["filename"]).read_bytes()
+        result = save(output, t0)
         enter("")  # 마지막 단계를 닫는다
         kept = True
         yield {
             "type": "done",
-            "png": png,
-            "file": saved_as,
-            "width": width,
-            "height": height,
-            "seed": job.seed,
+            **result,
             "seconds": round(time.perf_counter() - t0, 1),
             "stages": [[label, round(sec, 1)] for label, sec in spent.items()],
         }

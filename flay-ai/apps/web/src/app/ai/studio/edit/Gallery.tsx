@@ -126,6 +126,7 @@ function keepSources(names: Set<string>) {
  * 자세히 보기의 작은 원본 그림 — 원본을 결과 그림과 따로 받아(holdSource) 다 받으면 보인다. 이미 들고 있는 원본은
  * 바로 쓰고, 아니면 이 결과에 잠깐(SOURCE_WAIT_MS) 머문 뒤에 받기 시작한다. 받는 중이거나 받지 못한 원본(서버에 없다
  * 등)은 아무것도 그리지 않는다. 받기를 멈추는 것은 갤러리가 맡는다(다른 결과로 넘어갈 때).
+ * 초점을 받을 수 있게 버튼으로 감싼다 — 초점이 있는 동안 Ctrl+C 는 data-source 의 원본을 복사한다(갤러리의 키 처리).
  * @param props name 은 서버가 보관한 원본의 파일 이름
  * @returns 받은 원본 그림(없으면 null)
  */
@@ -146,14 +147,22 @@ function SourceThumb({ name }: { name: string }) {
   }, [name]);
   if (!url) return null;
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={url}
-      alt="원본"
-      draggable={false}
-      decoding="async"
-      className="max-h-[24vh] max-w-[16vw] rounded-lg border border-border bg-card object-contain"
-    />
+    <button
+      type="button"
+      data-source={name}
+      title="누른 뒤 Ctrl+C 로 원본을 복사합니다"
+      className="pointer-events-auto cursor-pointer rounded-lg outline-none focus:ring-2 focus:ring-primary"
+    >
+      {/* 휠·끌기가 결과 그림을 다루는 것으로 보이지 않게 그림은 포인터를 받지 않는다 */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt="원본"
+        draggable={false}
+        decoding="async"
+        className="pointer-events-none max-h-[24vh] max-w-[16vw] rounded-lg border border-border bg-card object-contain"
+      />
+    </button>
   );
 }
 
@@ -271,7 +280,7 @@ function Detail({
           style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.z})` }}
           className={`max-h-full max-w-full rounded-[18px] object-contain ${zoom.z > 1 ? "cursor-grab" : ""}`}
         />
-        {/* 만들 때 보낸 원본(사진 합성은 둘째 그림까지) — 왼쪽 아래에 작게 떠 있다. 휠과 끌기는 밑의 그림이 받고,
+        {/* 만들 때 보낸 원본(사진 합성은 둘째 그림까지) — 왼쪽 아래에 작게 떠 있다. 누르면 초점을 받아 Ctrl+C 로 복사되고,
             서버에 원본이 없으면(만든 정보를 적기 전의 결과 등) 그 그림은 보이지 않는다. 확대한 동안에는 그림을 가리지 않게 숨긴다 */}
         <div
           className={`pointer-events-none absolute bottom-3 left-3 items-end gap-2 ${zoom.z > 1 ? "hidden" : "flex"}`}
@@ -678,7 +687,7 @@ export default function Gallery() {
   const [selected, setSelected] = useState<Set<string>>(new Set()); // 선택한 결과의 파일 이름
   const [busy, setBusy] = useState(""); // 한꺼번에 처리하는 중의 진행 표시(빈 값 = 쉬는 중)
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false); // 자세히 보던 그림을 방금 복사했다는 표시(잠깐 보인다)
+  const [copied, setCopied] = useState(""); // 자세히 보던 그림이나 원본을 방금 복사했다는 알림(잠깐 보인다)
   const [infoOpen, setInfoOpen] = useState(false); // 자세히 보기에서 만든 정보를 펴 두었는지
   // 펼쳐 보는 묶음 — 펼칠 때 든 그림들의 파일 이름. 비슷한 그림 묶음의 키(순번)는 다시 받으면 바뀌므로 그림으로 기억한다
   const [openGroup, setOpenGroup] = useState<string[] | null>(null);
@@ -965,10 +974,14 @@ export default function Gallery() {
         return;
       }
       if (open && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyC") {
-        // 자세히 보는 그림을 복사한다 — 만든 정보에서 끌어 고른 글이 있으면 그 글을 브라우저가 복사하게 둔다
-        if (window.getSelection()?.toString()) return;
+        // 작은 원본에 초점이 있으면 그 원본을, 아니면 자세히 보는 그림을 복사한다 — 만든 정보에서 끌어 고른 글이 있으면
+        // 그 글을 브라우저가 복사하게 둔다
+        const source = t instanceof HTMLElement ? t.dataset.source : undefined;
+        if (!source && window.getSelection()?.toString()) return;
         e.preventDefault();
-        if (!e.repeat) void copyImage(open);
+        if (e.repeat) return;
+        if (source) void copyImage(holdSource(source), "원본을 복사했습니다");
+        else void copyImage(resultUrl(open.file), "그림을 복사했습니다");
       } else if (e.key === "Escape") {
         if (typing && t instanceof HTMLInputElement && t.value) return; // 검색 칸의 글은 브라우저가 지운다
         if (openFile) closeDetail();
@@ -995,15 +1008,24 @@ export default function Gallery() {
   });
 
   /**
-   * 결과 그림을 클립보드에 그림(PNG)으로 복사한다 — 지시 편집 같은 화면에 붙여 넣어 원본으로 쓴다.
+   * 그림을 클립보드에 PNG 로 복사한다 — 지시 편집 같은 화면에 붙여 넣어 원본으로 쓴다. 클립보드는 PNG 만 받으므로
+   * 다른 형식(원본은 JPEG 등일 수 있다)은 PNG 로 바꾼다.
    * 그림은 받는 대로 넘기게 약속(Promise)째로 건넨다(받기를 기다렸다가 쓰면 브라우저가 키를 누른 동작으로 보지 않는다).
-   * @param r 복사할 결과
+   * @param url 복사할 그림의 주소(원본은 받는 중일 수 있어 약속으로도 받는다)
+   * @param done 복사한 뒤 잠깐 보일 알림
    */
-  async function copyImage(r: StoredResult) {
+  async function copyImage(url: string | Promise<string>, done: string) {
     try {
-      const png = fetch(resultUrl(r.file)).then((res) => {
+      const png = Promise.resolve(url).then(async (u) => {
+        const res = await fetch(u);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.blob();
+        const blob = await res.blob();
+        if (blob.type === "image/png") return blob;
+        const bitmap = await createImageBitmap(blob);
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return canvas.convertToBlob({ type: "image/png" });
       });
       await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
     } catch (e) {
@@ -1011,8 +1033,8 @@ export default function Gallery() {
       return;
     }
     setError("");
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    setCopied(done);
+    window.setTimeout(() => setCopied(""), 1500);
   }
 
   /**
@@ -1363,7 +1385,7 @@ export default function Gallery() {
         <Detail
           item={open}
           order={shown.includes(open) ? `${shown.indexOf(open) + 1}/${shown.length}` : ""}
-          notice={error || busy || (copied ? "그림을 복사했습니다" : "")}
+          notice={error || busy || copied}
           failed={!!error}
           infoOpen={infoOpen}
           onInfo={() => setInfoOpen(!infoOpen)}

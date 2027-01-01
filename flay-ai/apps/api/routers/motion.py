@@ -66,7 +66,7 @@ class PromptNote(BaseModel):
 
 @router.post("/translate")
 def translate_motion_prompt(request: Request, body: PromptNote) -> dict[str, str]:
-    """한글 지시문을 영문으로 옮긴다(Ollama). GPU 를 쓰는 다른 잡이 돌고 있으면 409, 모델을 부르지 못하면 502."""
+    """한글 지시문을 영문으로 옮긴다(Ollama). GPU 를 쓰는 다른 잡이 돌고 있으면 409, 번역에 실패하거나 잘리면 502."""
     _localhost_only(request)
     busy = gpu_busy(*MODELS)
     if busy:

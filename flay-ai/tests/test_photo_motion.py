@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import cv2
+import httpx
 import numpy as np
 import pytest
 from fastapi import FastAPI
@@ -166,6 +167,17 @@ def test_translation(monkeypatch) -> None:
     monkeypatch.setattr(C, "_ask", lambda *_: "The cat turns.")
     assert C.to_english("고양이가 돈다") == "The cat turns."
     assert C.to_english("A dog runs.") == "A dog runs."
+
+
+def test_cut_translation_is_an_error(monkeypatch) -> None:
+    """최대 길이에서 잘린 번역은 돌려주지 않고 알린다."""
+    reply = {"message": {"content": "The cat"}, "done_reason": "length"}
+    request = httpx.Request("POST", "http://ollama")
+    monkeypatch.setattr(C.httpx, "post", lambda *_, **__: httpx.Response(200, json=reply, request=request))
+    with pytest.raises(EditError, match="잘렸습니다"):
+        C.to_english("고양이가 돈다")
+    reply["done_reason"] = "stop"
+    assert C.to_english("고양이가 돈다") == "The cat"
 
 
 def _stripes_scene() -> tuple[np.ndarray, np.ndarray]:

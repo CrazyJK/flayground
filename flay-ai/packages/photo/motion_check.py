@@ -31,7 +31,7 @@ def _ask(messages: list[dict[str, Any]], tokens: int) -> str:
         tokens: 답의 최대 길이(토큰).
 
     Raises:
-        EditError: 모델을 부르지 못했거나 빈 답을 받았을 때.
+        EditError: 모델을 부르지 못했거나, 답이 비었거나, 최대 길이에서 잘렸을 때.
     """
     try:
         r = httpx.post(
@@ -46,11 +46,14 @@ def _ask(messages: list[dict[str, Any]], tokens: int) -> str:
             timeout=180.0,
         )
         r.raise_for_status()
-        out = (r.json().get("message", {}).get("content") or "").strip()
+        reply = r.json()
+        out = (reply.get("message", {}).get("content") or "").strip()
     except httpx.HTTPError as e:
         raise EditError(f"지시문을 번역하는 모델을 부르지 못했습니다(Ollama 확인): {e}") from e
     if not out:
         raise EditError("지시문을 번역하는 모델이 빈 답을 돌려줬습니다")
+    if reply.get("done_reason") == "length":
+        raise EditError("지시문이 길어 번역이 중간에 잘렸습니다 — 지시문을 줄여 주세요")
     return out
 
 
@@ -61,7 +64,7 @@ def to_english(prompt: str) -> str:
         prompt: 화면에서 적은 지시문.
 
     Raises:
-        EditError: 모델을 부르지 못했을 때.
+        EditError: 모델을 부르지 못했거나 번역이 잘렸을 때.
     """
     if not HANGUL.search(prompt):
         return prompt

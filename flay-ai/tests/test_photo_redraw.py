@@ -198,7 +198,7 @@ def test_compose_cutout_redraw_limit_and_errors(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("packages.photo.redraw.redraw", fail)
     rgb, mask = np.zeros((2300, 2300, 3), np.uint8), np.ones((2300, 2300), bool)
     # 529만 화소 × 4 = 2116만 — 결과 한도(2000만) 초과
-    with pytest.raises(CutoutError, match="최대 500만 화소.*배율을 낮추거나 '빠르게'"):
+    with pytest.raises(CutoutError, match="최대 500만 화소.*배율을 낮추거나.*'빠르게'"):
         compose_cutout(rgb, mask, 2, sharpen="redraw")
     with pytest.raises(CutoutError, match="^엔진이 꺼졌습니다$"):
         compose_cutout(rgb, mask, 1, sharpen="redraw")
@@ -276,3 +276,25 @@ def test_gpu_busy_names_the_redraw(monkeypatch: pytest.MonkeyPatch) -> None:
     with redraw._LOCK:
         assert _gpu.gpu_busy() == "사진 다시 그리기 실행 중 — 완료 후 시도하세요."
     assert _gpu.gpu_busy() == "사진 지시 편집 실행 중 — 완료 후 시도하세요."
+
+
+def test_crop_limits_what_is_redrawn(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """자른 범위만 다시 그리고, 크기 한도도 그 범위로 재며, 위치는 원본 기준으로 돌려준다."""
+    sizes: list[tuple[int, ...]] = []
+
+    def fake(rgb: np.ndarray, scale: int, stale: Any = None) -> np.ndarray:
+        """받은 크기를 적고 배율만큼 늘린다."""
+        sizes.append(rgb.shape)
+        return rgb.repeat(scale, 0).repeat(scale, 1)
+
+    monkeypatch.setattr(photo, "gpu_busy", lambda *_: None)
+    monkeypatch.setattr("packages.photo.redraw.redraw", fake)
+    monkeypatch.setattr("packages.photo.redraw.MAX_OUT", 10 * 5 * 4)
+    form = {"enhance": "2", "sharpen": "redraw"}
+    r = _post(client, **form)
+    assert r.status_code == 400 and "잘라 내거나" in r.json()["detail"]
+    r = _post(client, **form, crop="[5, 3, 15, 8]")
+    assert r.status_code == 200 and r.json()["box"] == [5, 3, 10, 5]
+    assert sizes == [(5, 10, 3)]
+    for bad in ("[1, 2]", "x", "[9, 3, 5, 13]", "[-4, 0, 5, 5]"):
+        assert _post(client, **form, crop=bad).status_code == 400, bad

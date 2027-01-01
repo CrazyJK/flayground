@@ -365,8 +365,8 @@ def compose_cutout(
             raise CutoutError(
                 f"결과가 커서 {scale}배로 다시 그릴 수 없습니다"
                 f"(지금 {area // 10_000}만 화소, 최대 {limit // 10_000}만 화소). "
-                + ("배율을 낮추거나 " if scale > 1 else "")
-                + "'빠르게' 방식으로 바꿔 주세요."
+                + ("배율을 낮추거나, " if scale > 1 else "")
+                + "결과의 테두리를 끌어 잘라 내거나, '빠르게' 방식으로 바꿔 주세요."
             )
         try:
             color = redraw.redraw(color, scale, stale)
@@ -504,6 +504,7 @@ def cutout(
     corners: bool = False,
     part: str = "",
     sharpen: str = "esrgan",
+    crop: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 함께 뽑아낸다.
 
@@ -535,6 +536,8 @@ def cutout(
             points 가 없으면 무시한다.
         sharpen: 화질 개선 방식 — "esrgan"(윤곽을 또렷하게)·"redraw"(없어진 세부까지 추정해 다시 그리기,
             `packages.photo.redraw`). enhance 가 0 이면 무시한다.
+        crop: 결과로 남길 범위 — 원본 픽셀 (왼쪽, 위, 오른쪽, 아래), 없으면 자르지 않는다. 화질 개선·얼굴 복원은
+            이 안쪽만 한다(크기 한도도 이 범위로 잰다). 대상 고르기·흰 모서리 채우기·밝게는 사진 전체로 한다.
 
     Returns:
         {"png": RGBA PNG 바이트, "box": 원본에서의 위치 (x, y, w, h) 픽셀,
@@ -569,6 +572,8 @@ def cutout(
             raise CutoutError(f"얼굴 복원 모델은 {'·'.join(face_models())} 중 하나여야 합니다")
     if any(not (0 <= x <= 1 and 0 <= y <= 1) for x, y in points):
         raise CutoutError("좌표는 0~1 이어야 합니다")
+    if crop and not (0 <= crop[0] < crop[2] and 0 <= crop[1] < crop[3]):
+        raise CutoutError("자를 범위가 올바르지 않습니다")
     if len(strokes) > MAX_STROKES:
         raise CutoutError(f"브러시 칠이 너무 많습니다(최대 {MAX_STROKES}개)")
     for _, r, pts in strokes:
@@ -607,12 +612,21 @@ def cutout(
         rgb, filled = fill_white_corners(rgb)
     if bright:
         rgb = brighten(rgb, bright)
-    png, out_box, faces = compose_cutout(rgb, selected, enhance, face, stale, opacity, sharpen)
+    left, top, right, bottom = crop or (0, 0, w, h)
+    kept = np.s_[top:bottom, left:right]
+
+    def compose(mask: np.ndarray) -> tuple[bytes, tuple[int, int, int, int], int]:
+        """남길 범위만 만들고, 위치는 사진 전체 기준으로 되돌린다."""
+        clear = None if opacity is None else opacity[kept]
+        png, (x, y, bw, bh), faces = compose_cutout(
+            rgb[kept], mask[kept], enhance, face, stale, clear, sharpen
+        )
+        return png, (x + left, y + top, bw, bh), faces
+
+    png, out_box, faces = compose(selected)
     entire = None
     if uncut is not None:
-        entire_png, entire_box, _ = compose_cutout(
-            rgb, uncut, enhance, face, stale, opacity, sharpen
-        )
+        entire_png, entire_box, _ = compose(uncut)
         entire = {"png": entire_png, "box": entire_box}
     return {
         "png": png,

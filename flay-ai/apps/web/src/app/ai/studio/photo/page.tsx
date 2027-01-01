@@ -27,6 +27,7 @@ const STROKE_MAX_POINTS = 5000; // 칠 하나의 점 개수 상한(서버와 같
  * size 는 대상 크기(픽셀, 경계 여유의 기준), scale 은 image 의 배율(image 의
  * 실제 크기는 box 의 w·h 에 이 값을 곱한 것), faces 는 복원한 얼굴 수(얼굴 복원을 요청하지 않았으면
  * null), corners 는 채운 흰 모서리 수(채우기를 요청하지 않았으면 null).
+ * area 는 화면이 덧붙인다 — 개선을 요청한 범위(자르기 테두리 안쪽).
  */
 type Cutout = {
   image: string;
@@ -38,6 +39,7 @@ type Cutout = {
   faces: number | null;
   corners: number | null;
   elapsed_ms: number;
+  area?: Rect;
 };
 
 /**
@@ -161,6 +163,13 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 type Crop = { l: number | null; t: number | null; r: number | null; b: number | null };
 const NO_CROP: Crop = { l: null, t: null, r: null, b: null };
 
+/** 원본 픽셀 좌표의 네 변 — r·b 는 마지막 픽셀의 다음 위치. */
+type Rect = { l: number; t: number; r: number; b: number };
+
+/** 사각형 outer 가 inner 를 모두 덮는지. */
+const covers = (outer: Rect, inner: Rect) =>
+  outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
+
 // 자르기 손잡이 8개 — [가로, 세로] 각각 -1(왼쪽·위 변), 0(그 축은 그대로), 1(오른쪽·아래 변)
 const CROP_HANDLES: [number, number][] = [
   [-1, -1],
@@ -179,7 +188,7 @@ const CROP_HANDLES: [number, number][] = [
  * @param crop 자르기 테두리
  * @returns 원본 픽셀 좌표의 네 변 — r·b 는 마지막 픽셀의 다음 위치
  */
-function cropRect([x, y, w, h]: Cutout["box"], crop: Crop) {
+function cropRect([x, y, w, h]: Cutout["box"], crop: Crop): Rect {
   const l = clamp(crop.l ?? x, x, x + w - 1);
   const t = clamp(crop.t ?? y, y, y + h - 1);
   return { l, t, r: clamp(crop.r ?? x + w, l + 1, x + w), b: clamp(crop.b ?? y + h, t + 1, y + h) };
@@ -382,6 +391,8 @@ export default function PhotoPage() {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const liveRef = useRef<Stroke | null>(null); // 칠하는 중인 칠(이벤트 사이에 최신 값 유지)
   const cropRef = useRef<HTMLDivElement | null>(null); // 화면상의 결과 사진 영역
+  const cropNow = useRef<Crop>(NO_CROP); // crop 과 같은 값 — 끌기를 놓은 순간의 값을 바로 읽는다
+  const areaRef = useRef<Rect | null>(null); // 마지막으로 개선을 요청한 범위
   const reqRef = useRef(0); // 최신 요청 번호 — 늦게 도착한 이전 응답을 버린다
   const sentMarginRef = useRef(0); // 마지막으로 서버에 보낸 경계 여유(칸)
   // 지금 선택에서 이미 받은 개선 결과 — "흰 모서리/밝게/선명하게/방식/얼굴 복원" 조합별. 선택이 바뀌면 비운다
@@ -398,7 +409,7 @@ export default function PhotoPage() {
     setPoints([]);
     setStrokes([]);
     setLive(null);
-    setCrop(NO_CROP);
+    changeCrop(NO_CROP);
     setView(NO_VIEW);
     setCorners(false);
     // 화질 개선 설정(밝게·선명하게와 그 방식·얼굴 복원)은 그대로 둔다 — 새 사진이 뜨면 그 설정으로 바로 개선한다
@@ -417,11 +428,24 @@ export default function PhotoPage() {
     onPick(f);
   });
 
+  /** 자르기 테두리를 바꾼다. */
+  function changeCrop(next: Crop) {
+    cropNow.current = next;
+    setCrop(next);
+  }
+
+  /** 자르기를 마쳤을 때 — 개선해 둔 범위보다 넓어졌으면 넓힌 범위로 다시 개선한다. */
+  function commitCrop() {
+    if (!cut || !areaRef.current) return;
+    const improving = corners || bright > 0 || enhance > 0 || face !== "";
+    if (improving && !covers(areaRef.current, cropRect(cut.box, cropNow.current))) select();
+  }
+
   /**
    * 선택이나 화질 개선 설정을 바꾸고 서버에 다시 요청한다.
    * 먼저 원래 화질로 뽑아 바로 보여 주고(원본 위에는 계속 이쪽을 겹친다), 흰 모서리 채우기·밝게·선명하게·얼굴
    * 복원 가운데 켜진 것이 있으면 이어서 개선한 결과를 따로 받는다. 설정만 바꿨으면 뽑아 둔 것은 그대로 쓰고,
-   * 같은 선택에서 이미 받아 본 조합이면 서버에 묻지 않고 보관해 둔 결과를 바로 보여 준다.
+   * 개선은 자르기 테두리 안쪽만 한다. 같은 선택에서 이미 받아 본 조합이면 서버에 묻지 않고 보관해 둔 결과를 바로 보여 준다.
    * 누른 곳도 더하는 칠도 없으면 사진 전체가 결과다(서버에 뽑아 달라고 하지 않는다).
    * 뽑기에 실패하면 이전 선택으로, 개선에 실패하면 이전 설정으로 되돌린다.
    * @param change 바꿀 값 — 생략한 것은 현재 값 그대로
@@ -453,8 +477,14 @@ export default function PhotoPage() {
     setErr(null);
     // 방식은 선명하게를 켰을 때만 뜻이 있다
     const how = next.enhance > 0 ? next.sharpen : "esrgan";
-    /** 서버에 한 번 요청한다 — fill 은 흰 모서리 채우기, light 는 밝게, level 은 화질 개선, restore 는 얼굴 복원 모델(빈 값이면 끔). */
-    const request = async (fill: boolean, light: Bright, level: Enhance, restore: Face) => {
+    /** 서버에 한 번 요청한다 — fill 은 흰 모서리 채우기, light 는 밝게, level 은 화질 개선, restore 는 얼굴 복원 모델(빈 값이면 끔), area 는 자를 범위. */
+    const request = async (
+      fill: boolean,
+      light: Bright,
+      level: Enhance,
+      restore: Face,
+      area?: Rect
+    ) => {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("points", JSON.stringify(next.points.map((p) => [p.x, p.y])));
@@ -466,6 +496,7 @@ export default function PhotoPage() {
       // 뽑기만 하는 요청(level 0)에도 보낸다 — 다시 그리기면 서버가 이어서 쓸 편집 엔진을 켜 둔다
       fd.append("sharpen", how);
       fd.append("face", restore);
+      if (area) fd.append("crop", JSON.stringify([area.l, area.t, area.r, area.b]));
       const res = await fetch(`${API_BASE}/api/photo/cutout`, { method: "POST", body: fd });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.detail ?? `요청 실패 (${res.status})`);
@@ -474,9 +505,9 @@ export default function PhotoPage() {
     let cutReady = reuse;
     setElapsed(0);
     try {
+      let base = reuse ? cut : wholeCutout(imgUrl, size);
       if (!reuse) {
         keptRef.current.clear();
-        let base = wholeCutout(imgUrl, size);
         if (!whole) {
           setBusy("cut");
           base = await request(false, 0, 0, "");
@@ -489,15 +520,30 @@ export default function PhotoPage() {
       }
       const kept = keptRef.current;
       const key = `${next.corners}/${next.bright}/${next.enhance}/${how}/${next.face}`;
-      if (kept.has(key)) {
-        setEnh(kept.get(key)!);
+      const area = cropRect(base.box, cropNow.current);
+      const had = kept.get(key);
+      if (had?.area && covers(had.area, area)) {
+        areaRef.current = had.area;
+        setEnh(had);
       } else if (next.corners || next.bright > 0 || next.enhance > 0 || next.face) {
         setElapsed(0);
         setBusy("enhance");
-        const better = await request(next.corners, next.bright, next.enhance, next.face);
+        areaRef.current = area;
+        const full = covers(area, cropRect(base.box, NO_CROP));
+        const better: Cutout = {
+          ...(await request(
+            next.corners,
+            next.bright,
+            next.enhance,
+            next.face,
+            full ? undefined : area
+          )),
+          area,
+        };
         if (req !== reqRef.current) return;
         setEnh(better);
         // 보관 — 한도를 넘으면 오래된 것부터 버린다(방금 받은 것 하나는 남긴다)
+        kept.delete(key); // 다시 넣어 가장 새것이 되게 한다
         kept.set(key, better);
         let total = 0;
         for (const c of kept.values()) total += c.image.length;
@@ -521,6 +567,18 @@ export default function PhotoPage() {
         setEnhance(reuse ? prev.enhance : 0);
         if (reuse) setSharpen(prev.sharpen);
         setFace(reuse ? prev.face : "");
+        // 이전 결과로 돌아가므로, 테두리를 그 결과보다 넓혀 두었으면 그 범위로 되돌린다
+        areaRef.current = (reuse && enh?.area) || null;
+        if (cut && areaRef.current && !covers(areaRef.current, cropRect(cut.box, cropNow.current))) {
+          const { l, t, r, b } = areaRef.current;
+          const [x, y, w, h] = cut.box;
+          changeCrop({
+            l: l > x ? l : null,
+            t: t > y ? t : null,
+            r: r < x + w ? r : null,
+            b: b < y + h ? b : null,
+          });
+        }
       }
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -598,6 +656,8 @@ export default function PhotoPage() {
   // 자르기 테두리의 실제 사각형과, 결과에서 차지하는 비율(화면 표시용)
   // 결과에 보이는 것 — 개선한 것이 있으면 그쪽, 아직 없으면 원래 화질
   const shown = enh ?? cut;
+  // 자른 범위만 개선한 결과는 원래 화질 위에 그 자리에 얹어 보여 준다
+  const partial = !!cut && !!enh && enh.box.some((v, i) => v !== cut.box[i]);
   // 원본에서 선택 밖을 붉게 덮을지 — 사진 전체가 결과일 때는 덮을 것이 없다
   const dimmed = dim && !!cut && cut.image !== imgUrl;
   const whole = points.length === 0 && !strokes.some((s) => s.add);
@@ -626,14 +686,13 @@ export default function PhotoPage() {
     const r = cropRef.current!.getBoundingClientRect();
     const px = Math.round(x + clamp((e.clientX - r.left) / r.width, 0, 1) * w);
     const py = Math.round(y + clamp((e.clientY - r.top) / r.height, 0, 1) * h);
-    setCrop((c) => {
-      const cur = cropRect(cut.box, c);
-      return {
-        l: hx < 0 ? (px <= x ? null : Math.min(px, cur.r - 1)) : c.l,
-        r: hx > 0 ? (px >= x + w ? null : Math.max(px, cur.l + 1)) : c.r,
-        t: hy < 0 ? (py <= y ? null : Math.min(py, cur.b - 1)) : c.t,
-        b: hy > 0 ? (py >= y + h ? null : Math.max(py, cur.t + 1)) : c.b,
-      };
+    const c = cropNow.current;
+    const cur = cropRect(cut.box, c);
+    changeCrop({
+      l: hx < 0 ? (px <= x ? null : Math.min(px, cur.r - 1)) : c.l,
+      r: hx > 0 ? (px >= x + w ? null : Math.max(px, cur.l + 1)) : c.r,
+      t: hy < 0 ? (py <= y ? null : Math.min(py, cur.b - 1)) : c.t,
+      b: hy > 0 ? (py >= y + h ? null : Math.max(py, cur.t + 1)) : c.b,
     });
   }
 
@@ -928,11 +987,26 @@ export default function PhotoPage() {
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
-                            src={shown.image}
+                            src={partial ? cut.image : shown.image}
                             alt="뽑아낸 결과"
                             draggable={false}
                             className="block w-full h-auto"
                           />
+                          {partial && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={shown.image}
+                              alt=""
+                              draggable={false}
+                              className="absolute max-w-none pointer-events-none"
+                              style={{
+                                left: pct((shown.box[0] - cut.box[0]) / cut.box[2]),
+                                top: pct((shown.box[1] - cut.box[1]) / cut.box[3]),
+                                width: pct(shown.box[2] / cut.box[2]),
+                                height: pct(shown.box[3] / cut.box[3]),
+                              }}
+                            />
+                          )}
                           {/* 자르기 테두리 — 잘려 나갈 바깥은 어둡게 덮고, 손잡이를 끌어 변을 옮긴다.
                               테두리 선과 손잡이는 마우스가 결과 위에 있을 때만 보인다 */}
                           {cf && (
@@ -979,6 +1053,7 @@ export default function PhotoPage() {
                                     e.currentTarget.setPointerCapture(e.pointerId);
                                   }}
                                   onPointerMove={(e) => onCropDrag(e, hx, hy)}
+                                  onPointerUp={commitCrop}
                                   className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm bg-primary ring-2 ring-primary-foreground touch-none opacity-0 transition-opacity group-hover:opacity-100"
                                   style={{
                                     left: pct(hx < 0 ? cf.l : hx > 0 ? cf.r : (cf.l + cf.r) / 2),
@@ -1163,19 +1238,24 @@ export default function PhotoPage() {
                         </div>
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        결과에 마우스를 올리면 나오는 테두리의 손잡이를 끌면 저장할 때 그 범위만
-                        남깁니다.
+                        결과에 마우스를 올리면 나오는 테두리의 손잡이를 끌면 그 범위만 화질을
+                        개선하고 저장합니다. 개선한 뒤에 범위를 넓히면 다시 개선합니다.
                       </p>
                       <div className="flex flex-wrap items-center gap-3">
                         <button
                           onClick={savePng}
-                          className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer active:scale-95 transition-transform"
+                          // 넓힌 범위를 다시 개선하는 동안에는 결과가 테두리 안을 다 채우지 못한다
+                          disabled={!!enh?.area && !!cr && !covers(enh.area, cr)}
+                          className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
                         >
                           PNG 저장
                         </button>
                         {cropped && (
                           <button
-                            onClick={() => setCrop(NO_CROP)}
+                            onClick={() => {
+                              changeCrop(NO_CROP);
+                              commitCrop();
+                            }}
                             className="rounded-lg border border-border px-3 py-1.5 text-sm cursor-pointer active:scale-95 transition-transform"
                           >
                             자르기 초기화

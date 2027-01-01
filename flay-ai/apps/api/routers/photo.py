@@ -8,7 +8,7 @@ GPU 를 쓰므로 무거운 잡(안정화·화질 개선·인덱싱)이 도는 �
 알리고, 연결이 끊기면 그만둔다. 처리 본체는 packages.photo.edit(ComfyUI 를 띄워 돌린다).
 
 엔드포인트(prefix=/api/photo):
-  POST /cutout   (multipart: file + points + margin + strokes + enhance + sharpen + face + bright + corners + part)
+  POST /cutout   (multipart: file + points + margin + strokes + enhance + sharpen + face + bright + corners + part + crop)
                  -> {image, box, width, height, size, scale, faces, corners, elapsed_ms}
   GET  /edit/models  -> {models: [{name, label, note, ready, multi, params, lora, loras}], save_dir, lora_dir,
                  lora_files: [{name, tag, note, models, strength, prompt}], lora_strength}
@@ -122,6 +122,8 @@ async def cutout_photo(
     # 선택 범위 — "" = 고른 대상 전체, upper = 상반신, face = 얼굴(머리카락 포함). 얼굴을 기준으로
     # 그 아래를 잘라 낸다(누른 점이 있을 때만, 경계 여유·칠보다 먼저)
     part: str = Form(""),
+    # 결과로 남길 범위 JSON [왼쪽, 위, 오른쪽, 아래](원본 픽셀), 빈 값 = 자르지 않음. 화질 개선은 이 안쪽만 한다
+    crop: str = Form(""),
 ) -> dict[str, Any]:
     """사진에서 클릭한 대상들을 뽑아 배경이 투명한 PNG 로 돌려준다.
 
@@ -163,6 +165,11 @@ async def cutout_photo(
         ]
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, "strokes 는 [{add, r, pts}, ...] 형식의 JSON 이어야 합니다") from e
+    try:
+        left, top, right, bottom = json.loads(crop) if crop else (0, 0, 0, 0)
+        area = (int(left), int(top), int(right), int(bottom)) if crop else None
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, "crop 은 [왼쪽, 위, 오른쪽, 아래] 형식의 JSON 이어야 합니다") from e
     data = await file.read()
     await file.close()
 
@@ -181,6 +188,7 @@ async def cutout_photo(
             corners,
             part,
             sharpen,
+            area,
         )
     except CutoutError as e:
         raise HTTPException(400, str(e)) from e

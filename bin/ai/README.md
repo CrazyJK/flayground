@@ -1,6 +1,6 @@
 # bin/ai — flay-ai 운영 프로세스 제어 스크립트
 
-flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/common.ps1`(컴포넌트 표·빌드·기동·중지·상태) 에 있고 각 스크립트는 이를 dot-source 한다. 어디서 실행해도 저장소 루트 기준으로 동작. 전체 일괄 기동은 `bin\flay.ps1`. 개발 모드(uvicorn `--reload`, `next dev`)는 `.vscode/launch.json` 또는 클로드 인앱 절차로 띄우며 여기엔 없다.
+flayAI 프로세스별 **운영 모드** `.ps1` 1개씩. 공용 로직은 `bin/common.ps1`(컴포넌트 표·빌드·기동·중지·상태) 에 있고 각 스크립트는 이를 dot-source 한다. 어디서 실행해도 저장소 루트 기준으로 동작. 전체 일괄 기동은 `bin\flay.ps1`. 개발 모드(uvicorn `--reload`, `next dev`)는 `bin\dev.ps1`·`.vscode/launch.json`·클로드 인앱 절차로 띄우며 여기엔 없다.
 
 ## 구성
 

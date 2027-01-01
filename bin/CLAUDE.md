@@ -1,9 +1,10 @@
 # bin — 실행·운영 지침
 
-Windows 전용. **운영 모드** 프로세스 제어(빌드 → 기동·중지·상태), 인덱싱·백업 자동화, 그리고 클로드 앱 내부에서 서버를 띄우고 내리는 절차. 실행 스크립트(`.ps1`)는 전부 이 폴더에 둔다(파이썬 개발용 진단 스크립트는 `flay-ai/scripts/` 에 남는다 — `packages` import 때문에 flay-ai cwd 전제). **`.bat`/`.cmd` 는 쓰지 않는다.** **개발 모드 스크립트는 두지 않는다** — 개발 모드는 `.vscode/launch.json`(VS Code) 과 아래 "인앱 개발 모드 기동·중지"(클로드) 두 경로뿐이다.
+Windows 전용. **운영 모드** 프로세스 제어(빌드 → 기동·중지·상태), 인덱싱·백업 자동화, 그리고 클로드 앱 내부에서 서버를 띄우고 내리는 절차. 실행 스크립트(`.ps1`)는 전부 이 폴더에 둔다(파이썬 개발용 진단 스크립트는 `flay-ai/scripts/` 에 남는다 — `packages` import 때문에 flay-ai cwd 전제). **`.bat`/`.cmd` 는 쓰지 않는다.** 개발 모드는 `dev.ps1`(별도 터미널)·`.vscode/launch.json`(VS Code)·아래 "인앱 개발 모드 기동·중지"(클로드) 세 경로로 띄운다.
 
 ```powershell
 bin\flay.ps1 <start|stop|restart|status> [-SkipBuild | -AutoBuild]   # 전체 운영 기동: qdrant → ollama → api → flay
+bin\dev.ps1                                                       # 개발 모드 전체 재기동: api → flay(--reload) → web(next dev)
 bin\ai\api.ps1 | flay.ps1 | qdrant.ps1 | ollama.ps1 <start|stop|restart|status> [-SkipBuild]   # flay-ai 개별 (flay = next build → 화면까지 내주는 Flay 서버)
 bin\ai\reindex.ps1 <quick|sync|full|clean> [apply]
 powershell -NoProfile -WindowStyle Hidden -File bin\monitor.ps1 [-NoAutoStart]   # 모니터: http://localhost:7777 + Edge --app 창. 컴포넌트별 상태·헬스·CPU·RAM·업타임·로그, 시스템 CPU/RAM/GPU/디스크, start/stop/restart. 기동 시 flay.ps1 start -AutoBuild 자동 실행(소스가 바뀐 컴포넌트만 빌드)
@@ -15,6 +16,9 @@ cmd.exe 에서는 `powershell -NoProfile -File bin\flay.ps1 start` 처럼 호출
 bin/
 ├── common.ps1               # 공용 라이브러리 — 컴포넌트 표($Components: 포트·명령·빌드 단계·로그·헬스 URL) + Invoke-Flay/Start-Component/Stop-Component/Show-Status
 ├── flay.ps1                 # 전체 start|stop|restart|status
+├── dev.ps1                  # 개발 모드 전체 재기동(인자 없음) — 443·8000·3000 을 어떤 방식으로 띄웠든 종료한 뒤 서버마다 최소화된 창(flay-dev-api·flay·web)으로 기동.
+│                            # 로그는 각 창에 나오고 창을 닫으면 그 서버가 꺼진다. 창을 나누는 이유: --reload 의 재기동 신호(Ctrl+C)가 같은 콘솔의 다른 서버까지 끝낸다.
+│                            # Qdrant·Ollama 는 꺼져 있을 때만 기동
 ├── monitor.ps1 · monitor/index.html · flay.ico
 │                            # 모니터 — HttpListener(localhost:7777, / · /api/status · /api/action · /api/log) + 수집 runspace(3초: 포트 LISTEN·헬스·프로세스 트리 CPU/RAM·업타임,
 │                            # GPU 카드에 Ollama /api/ps 의 로드된 LLM 이름 — 127.0.0.1 로 호출: localhost 는 ::1 해석으로 지연) + 트레이.
@@ -75,4 +79,4 @@ bin/
 
 ## 코드 수정 후
 
-코드를 바꾸면 어떤 프로세스를 재시작해야 하는지 사용자에게 알려준다(운영: flay-ai API → `bin\ai\api.ps1 restart`, flay-ai 프론트·Flay 서버 → `bin\ai\flay.ps1 restart`(next build 포함), 전부 → `bin\flay.ps1 restart` / 인앱 개발 모드: 8000 프로세스 재기동 등).
+코드를 바꾸면 어떤 프로세스를 재시작해야 하는지 사용자에게 알려준다(운영: flay-ai API → `bin\ai\api.ps1 restart`, flay-ai 프론트·Flay 서버 → `bin\ai\flay.ps1 restart`(next build 포함), 전부 → `bin\flay.ps1 restart` / 개발 모드 전부 → `bin\dev.ps1` / 인앱 개발 모드: 8000 프로세스 재기동 등).

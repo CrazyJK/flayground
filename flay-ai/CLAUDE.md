@@ -62,7 +62,7 @@ cd apps\web ; yarn build ; yarn lint                               # 프론트 �
 ..\bin\ai\reindex.ps1 <quick|sync|full|clean>
 ```
 
-개발 모드(핫리로드)는 `.vscode/launch.json` 또는 `bin/CLAUDE.md` 의 인앱 기동으로만 띄운다 — `bin/` 에는 운영 스크립트만 있다.
+개발 모드(핫리로드)는 `bin\dev.ps1`(전체 재기동)·`.vscode/launch.json`·`bin/CLAUDE.md` 의 인앱 기동으로 띄운다.
 
 ### 재시작·확인 (기동·중지 절차와 명령은 `bin/CLAUDE.md` "인앱 개발 모드 기동·중지")
 

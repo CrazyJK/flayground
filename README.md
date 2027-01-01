@@ -53,7 +53,7 @@ bin\ai\api.ps1 | flay.ps1 | qdrant.ps1 | ollama.ps1 <start|stop|restart|status> 
 bin\ai\reindex.ps1 <quick|sync|full|clean> # flay-ai 재인덱싱
 ```
 
-개발 모드(핫리로드)는 `.vscode/launch.json` 의 구성으로 띄우거나, 화면은 `flay-ai/apps/web` 에서 `yarn install` → `yarn dev`. 두 서버(Flay 서버 `--reload`, `yarn dev`)가 떠 있으면 `https://flay.kamoru.jk` 에서 저장 즉시 반영된다. 상세는 [`bin/ai/README.md`](bin/ai/README.md), [`docs/flay-ai/dev-guide.md`](docs/flay-ai/dev-guide.md).
+개발 모드(핫리로드)는 `bin\dev.ps1`(전체 재기동)이나 `.vscode/launch.json` 의 구성으로 띄우거나, 화면은 `flay-ai/apps/web` 에서 `yarn install` → `yarn dev`. 두 서버(Flay 서버 `--reload`, `yarn dev`)가 떠 있으면 `https://flay.kamoru.jk` 에서 저장 즉시 반영된다. 상세는 [`bin/ai/README.md`](bin/ai/README.md), [`docs/flay-ai/dev-guide.md`](docs/flay-ai/dev-guide.md).
 
 ---
 

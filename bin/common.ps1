@@ -2,8 +2,7 @@
 ============================================================
  Flay-Ground - shared helpers for the PRODUCTION control scripts
    Dot-source this file:  . (Join-Path $PSScriptRoot 'common.ps1')
-   (dev mode lives in .vscode/launch.json and the Claude in-app procedure,
-    not here)
+   (dev mode: dev.ps1, .vscode/launch.json or the Claude in-app procedure)
 
    Provides
      $Components   : ordered table of every process (port, command, log, health url)

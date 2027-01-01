@@ -5,7 +5,7 @@
    ollama : local LLM           (11434)
    api    : flay-ai FastAPI     (8000)  uvicorn, no --reload
    flay   : flay-ai Flay server (443)   yarn build -> apps/web/out, python -m apps.flay.main
- (dev mode: .vscode/launch.json or the Claude in-app procedure - not this script)
+ (dev mode: bin\dev.ps1, .vscode/launch.json or the Claude in-app procedure - not this script)
 
    start   : qdrant -> ollama -> api -> flay (skips ports already LISTENING)
    stop    : reverse order

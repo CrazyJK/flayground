@@ -6,9 +6,10 @@
 엔드포인트(prefix=/api/photo/motion):
   GET  /options  -> {models: [{name, label, ready}], moves: [{name, label}], seconds: {min, max, value},
                  max_prompt, save_dir}
-  POST ""        (multipart: file + move + seconds + model? + seed? + prompt? + last?) -> SSE
+  POST ""        (multipart: file + move + seconds + model? + seed? + prompt? + prompt_en? + last?) -> SSE
                  {type: stage, label} | {type: progress, value, max} | {type: preview, image}
                  | {type: done, ...결과 항목} | {type: error, message}
+  POST /translate  (json: {prompt}) -> {prompt_en} — 한글 지시문을 영문으로
   GET  /results  -> {results: [{file, created, bytes, move?, label?, model?, seconds?, seed?, width?, height?,
                  source_name?, elapsed?, prompt?, prompt_en?, last_name?}]} — 저장한 영상 전부(최근 것부터)
   GET  /results/{name}  -> mp4 파일
@@ -26,12 +27,14 @@ from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from apps.api.deps import require_local
 from apps.api.routers._gpu import MODELS, gpu_busy, keep_only
 from apps.api.sse import HEARTBEAT_FRAME, SSE_HEADERS, sse_frame
 from packages.photo import motion as M
 from packages.photo.edit import EditError
+from packages.photo.motion_check import to_english
 
 router = APIRouter(prefix="/api/photo/motion", tags=["photo"])
 log = logging.getLogger(__name__)
@@ -53,6 +56,25 @@ def motion_options() -> dict[str, Any]:
         "max_prompt": M.MAX_PROMPT,
         "save_dir": str(M.save_dir()),
     }
+
+
+class PromptNote(BaseModel):
+    """번역할 지시문."""
+
+    prompt: str = Field(min_length=1, max_length=M.MAX_PROMPT)
+
+
+@router.post("/translate")
+def translate_motion_prompt(request: Request, body: PromptNote) -> dict[str, str]:
+    """한글 지시문을 영문으로 옮긴다(Ollama). GPU 를 쓰는 다른 잡이 돌고 있으면 409, 모델을 부르지 못하면 502."""
+    _localhost_only(request)
+    busy = gpu_busy(*MODELS)
+    if busy:
+        raise HTTPException(409, busy)
+    try:
+        return {"prompt_en": to_english(body.prompt.strip())}
+    except EditError as e:
+        raise HTTPException(502, str(e)) from e
 
 
 async def _motion_events(making: AsyncGenerator[dict[str, Any], None]) -> AsyncGenerator[bytes, None]:
@@ -89,17 +111,18 @@ async def make_motion(
     model: str | None = Form(None),  # 모델 이름(photo.motion.models 의 name) — 비우면 첫 모델
     seed: int | None = Form(None),  # 잡음 시드 — 비우면 무작위. 같은 시드면 같은 결과
     prompt: str = Form(""),  # 직접 지시(move=free)의 지시문
+    prompt_en: str = Form(""),  # 지시문을 옮긴 영문 — prompt 에 한글이 있으면 꼭 있어야 한다
     last: UploadFile | None = File(None),  # 직접 지시에서 끝 장면이 될 사진
 ) -> StreamingResponse:
     """사진으로 영상을 만들고 진행 상황과 결과를 SSE 로 돌려준다.
 
     결과는 저장 폴더(photo.motion.save_dir)에 원본이름_움직임_s시드.mp4 로 자동 저장된다(원본 사진은 보관하지 않는다).
     없는 움직임·모델이거나 길이가 범위를 벗어나거나 지시문·끝 사진이 움직임과 맞지 않으면 400, GPU 를 쓰는 다른 잡이
-    돌고 있으면 409. 직접 지시에 실제 사람이 찍힌 사진을 주면 오류 이벤트로 거절한다.
+    돌고 있으면 409. 한글 지시문을 번역 없이 보내도 400.
     """
     _localhost_only(request)
     try:
-        M.check_request(move, seconds, model, prompt, last is not None)
+        M.check_request(move, seconds, model, prompt, last is not None, prompt_en)
     except EditError as e:
         raise HTTPException(400, str(e)) from e
     # 여기서는 내리지 않는다 — 입력 확인이 끝난 뒤 _motion_events 가 내린다
@@ -120,6 +143,7 @@ async def make_motion(
         file.filename or "photo",
         model=model,
         prompt=prompt,
+        prompt_en=prompt_en,
         last=last_data,
         last_name=(last.filename or "") if last else "",
     )

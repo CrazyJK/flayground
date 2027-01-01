@@ -161,12 +161,8 @@ def test_free_graph_starts_and_ends_with_the_photos() -> None:
     assert graph[samples[0]]["class_type"] == "LTXVCropGuides" and samples[1] == 2
 
 
-def test_person_check_and_translation(monkeypatch) -> None:
-    """분명한 "no" 만 사람이 없는 것으로 본다. 한글이 없는 지시문은 모델을 부르지 않는다."""
-    photo = Image.new("RGB", (64, 64))
-    for answer, person in (("No.", False), ("no", False), ("Yes", True), ("not sure", True), ("?", True)):
-        monkeypatch.setattr(C, "_ask", lambda *_, a=answer: a)
-        assert C.has_real_person(photo) is person, answer
+def test_translation(monkeypatch) -> None:
+    """한글이 없는 지시문은 모델을 부르지 않는다."""
     monkeypatch.setattr(C, "_ask", lambda *_: "The cat turns.")
     assert C.to_english("고양이가 돈다") == "The cat turns."
     assert C.to_english("A dog runs.") == "A dog runs."
@@ -307,35 +303,22 @@ def test_make_runs_on_the_edit_engine(save_folder, fake_engine, monkeypatch) -> 
     assert E.engine_on() and not M.running() and not E.running()
 
 
-def test_free_make_checks_then_draws_from_the_photos(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
-    """직접 지시 — 사진마다 사람이 있는지 보고, 영문으로 옮긴 지시문으로 그려, 적은 지시문도 함께 남긴다."""
+def test_free_make_draws_with_the_given_english(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
+    """직접 지시 — 받은 영문 지시문으로 그리고(번역하지 않는다), 적은 지시문도 함께 남긴다."""
     engine = fake_engine([{"type": "execution_success"}])
-    seen: list[tuple[int, int]] = []
     unloaded: list[int] = []
-    monkeypatch.setattr(C, "has_real_person", lambda p: bool(seen.append(p.size)))
-    monkeypatch.setattr(C, "to_english", lambda text: f"EN {text}")
+    graphs: list[str] = []
+    draw = M.video_graph
+    monkeypatch.setattr(M, "video_graph", lambda m, text, *a, **k: graphs.append(text) or draw(m, text, *a, **k))
     monkeypatch.setattr(M, "unload_all_models", lambda: unloaded.append(1))
-    args = {"model": "ltx25", "prompt": " 앞으로 ", "last": _png("blue"), "last_name": "b.png"}
+    args = {"model": "ltx25", "prompt": " 앞으로 ", "prompt_en": "Forward. ", "last": _png("blue"), "last_name": "b.png"}
     events = asyncio.run(_collect(M.make(_png("red"), "free", 2, 7, "a.png", **args)))
     done = events.pop()
-    assert events[0] == {"type": "stage", "label": "사진 확인하는 중"}
-    assert len(seen) == 2 and unloaded == [1]
+    assert unloaded == [1] and graphs == ["Forward."]
     assert [call[1] for call in engine.calls if call[0] == "/prompt"] == [["first.png", "last.png"]]
     assert done.pop("type") == "done" and M.list_results() == [done]
     assert done["file"] == "a_free_s7.mp4" and done["model"] == "LTX-2.5 22B"
-    assert (done["prompt"], done["prompt_en"], done["last_name"]) == ("앞으로", "EN 앞으로", "b.png")
-    assert not M.running() and not E.running()
-
-
-def test_free_make_refuses_real_people(save_folder, fake_engine, monkeypatch) -> None:  # noqa: F811
-    """실제 사람이 찍힌 사진은 — 끝 사진이라도 — 엔진을 켜기 전에 거절한다."""
-    engine = fake_engine([])
-    answers = iter([False, True])
-    monkeypatch.setattr(C, "has_real_person", lambda _: next(answers))
-    monkeypatch.setattr(M, "unload_all_models", lambda: None)
-    with pytest.raises(EditError, match="실제 사람이 찍힌 사진"):
-        asyncio.run(_collect(M.make(_png("red"), "free", 2, prompt="x", last=_png("blue"))))
-    assert not [c for c in engine.calls if c != "kill"] and not save_folder.exists()
+    assert (done["prompt"], done["prompt_en"], done["last_name"]) == ("앞으로", "Forward.", "b.png")
     assert not M.running() and not E.running()
 
 
@@ -384,6 +367,9 @@ def test_post_validates_before_running(client, monkeypatch) -> None:
         {"move": "in", "seconds": 4, "prompt": "x"},  # 지시문은 직접 지시에서만
         {"move": "free", "seconds": 4, "prompt": " "},
         {"move": "free", "seconds": 4, "prompt": "x" * (M.MAX_PROMPT + 1)},
+        {"move": "free", "seconds": 4, "prompt": "앞으로"},  # 번역하지 않은 한글
+        {"move": "free", "seconds": 4, "prompt": "앞으로", "prompt_en": "go 앞으로"},
+        {"move": "in", "seconds": 4, "prompt_en": "x"},
     ):
         assert client.post(url, data=bad, files=FILE).status_code == 400, bad
     form = {"move": "in", "seconds": 4}
@@ -394,11 +380,27 @@ def test_post_validates_before_running(client, monkeypatch) -> None:
     assert (r.status_code, r.json()["detail"]) == (409, "바쁨")
 
 
+def test_translate_route(client, monkeypatch) -> None:
+    """번역 결과를 주고, 빈 글은 422, GPU 가 바쁘면 409, 모델을 부르지 못하면 502."""
+    url = "/api/photo/motion/translate"
+    monkeypatch.setattr(C, "_ask", lambda *_: "Go forward.")
+    assert client.post(url, json={"prompt": " 앞으로 "}).json() == {"prompt_en": "Go forward."}
+    assert client.post(url, json={"prompt": ""}).status_code == 422
+
+    def fail(*_) -> str:
+        raise EditError("실패")
+
+    monkeypatch.setattr(C, "_ask", fail)
+    assert client.post(url, json={"prompt": "앞으로"}).status_code == 502
+    monkeypatch.setattr(R, "gpu_busy", lambda *_: "바쁨")
+    assert client.post(url, json={"prompt": "앞으로"}).status_code == 409
+
+
 def test_post_streams_events(client, save_folder, monkeypatch) -> None:
     """미리보기는 data URL 로, 끝은 저장한 결과 항목으로 보낸다."""
 
     async def fake_make(data, move, seconds, seed, source_name, **more):
-        assert more == {"model": "ltx25", "prompt": "", "last": None, "last_name": ""}
+        assert more == {"model": "ltx25", "prompt": "", "prompt_en": "", "last": None, "last_name": ""}
         info = {"move": move, "seed": seed, "seconds": seconds}
         yield {"type": "stage", "label": "그리는 중"}
         yield {"type": "preview", "jpeg": b"jpeg"}

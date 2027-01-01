@@ -9,6 +9,24 @@ import { SMALL_BUTTON } from "../ui";
 /** 직접 지시의 움직임 이름 — 적은 지시문과 끝 사진으로 그린다 */
 const FREE = "free";
 
+/** 모델·움직임·지시문을 기억하는 localStorage 키 */
+const STORAGE_KEY = "flayai-motion-state";
+
+/** 브라우저가 기억하는 것 */
+type Saved = { model?: string; move?: string; prompt?: string; promptEn?: string };
+
+/**
+ * 기억해 둔 모델·움직임·지시문을 읽는다.
+ * @returns 기억한 값. 없거나 읽지 못하면 빈 객체
+ */
+function readSaved(): Saved {
+  try {
+    return (JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null") as Saved | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
 /** 고를 수 있는 모델(ready 는 모델 파일이 서버에 모두 있는지)·움직임·길이 */
 type Options = {
   models: { name: string; label: string; ready: boolean }[];
@@ -157,6 +175,8 @@ export default function MotionPage() {
   const [model, setModel] = useState("");
   const [move, setMove] = useState("");
   const [prompt, setPrompt] = useState(""); // 직접 쓰는 지시문
+  const [promptEn, setPromptEn] = useState(""); // 한글 지시문을 옮긴 영문 — 확인하고 고칠 수 있다
+  const [translating, setTranslating] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [results, setResults] = useState<Item[]>([]);
   const [shownFile, setShownFile] = useState("");
@@ -174,8 +194,14 @@ export default function MotionPage() {
     api<Options>("/api/photo/motion/options")
       .then((o) => {
         setOptions(o);
-        setModel((o.models.find((m) => m.ready) ?? o.models[0])?.name ?? "");
-        setMove(o.moves[0]?.name ?? "");
+        const saved = readSaved();
+        const usable = o.models.filter((m) => m.ready);
+        setModel(
+          (usable.find((m) => m.name === saved.model) ?? usable[0] ?? o.models[0])?.name ?? ""
+        );
+        setMove((o.moves.find((m) => m.name === saved.move) ?? o.moves[0])?.name ?? "");
+        setPrompt(saved.prompt ?? "");
+        setPromptEn(saved.promptEn ?? "");
         setSeconds(o.seconds.value);
       })
       .catch((e) => setError(`설정을 받지 못했습니다: ${message(e)}`));
@@ -187,6 +213,13 @@ export default function MotionPage() {
       .catch((e) => setError(`결과 목록을 받지 못했습니다: ${message(e)}`));
   }, []);
 
+  // 고른 모델·움직임과 지시문을 기억한다 — 선택지를 받아 되살린 뒤부터
+  useEffect(() => {
+    if (!options) return;
+    const saved: Saved = { model, move, prompt, promptEn };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+  }, [options, model, move, prompt, promptEn]);
+
   useEffect(() => {
     if (!running) return;
     const started = Date.now();
@@ -195,6 +228,8 @@ export default function MotionPage() {
   }, [running]);
 
   const free = move === FREE;
+  const korean = /[가-힣]/.test(prompt); // 번역해야 만들 수 있는 지시문인지
+  const promptReady = korean ? !!promptEn.trim() && !/[가-힣]/.test(promptEn) : !!prompt.trim();
   const chosenModel = options?.models.find((m) => m.name === model);
 
   // 끌어 놓거나 붙여 넣은 사진 — 직접 지시에서 첫 사진만 있으면 끝 사진으로, 한 번에 두 장이면 차례로 넣는다
@@ -207,6 +242,21 @@ export default function MotionPage() {
     } else if (free && file && !last) setLast(f);
     else setFile(f);
   });
+
+  /** 한글 지시문을 영문으로 옮겨 확인 칸에 넣는다. */
+  async function translate() {
+    if (translating || running) return;
+    setError("");
+    setTranslating(true);
+    try {
+      const j = await api<{ prompt_en: string }>("/api/photo/motion/translate", "POST", { prompt });
+      setPromptEn(j.prompt_en);
+    } catch (e) {
+      setError(`번역하지 못했습니다: ${message(e)}`);
+    } finally {
+      setTranslating(false);
+    }
+  }
 
   /** 고른 사진·모델·움직임·길이로 영상을 만들고, 진행 상황을 받아 보인다. */
   async function run() {
@@ -227,6 +277,7 @@ export default function MotionPage() {
       form.append("seconds", String(seconds));
       if (free) {
         form.append("prompt", prompt);
+        if (korean) form.append("prompt_en", promptEn);
         if (last) form.append("last", last);
       }
       const r = await fetch(`${API_BASE}/api/photo/motion`, {
@@ -394,16 +445,40 @@ export default function MotionPage() {
                 <div className="space-y-2">
                   <textarea
                     value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    disabled={running}
+                    onChange={(e) => {
+                      setPrompt(e.target.value);
+                      setPromptEn(""); // 지시문이 바뀌면 앞서 옮긴 영문은 맞지 않는다
+                    }}
+                    disabled={running || translating}
                     maxLength={options?.max_prompt}
                     rows={5}
                     aria-label="지시문"
                     placeholder="예: 카메라가 천천히 앞으로 나아가고, 갈대가 바람에 흔들린다"
                     className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:opacity-60"
                   />
+                  {korean && (
+                    <>
+                      <button
+                        onClick={() => void translate()}
+                        disabled={running || translating}
+                        className={SMALL_BUTTON}
+                      >
+                        {translating ? "번역하는 중" : "영문으로 번역"}
+                      </button>
+                      <textarea
+                        value={promptEn}
+                        onChange={(e) => setPromptEn(e.target.value)}
+                        disabled={running || translating}
+                        maxLength={options?.max_prompt}
+                        rows={5}
+                        aria-label="영문 지시문"
+                        placeholder="번역 결과가 여기에 나옵니다. 확인하고 고칠 수 있습니다"
+                        className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:opacity-60"
+                      />
+                    </>
+                  )}
                   <p className="text-xs text-muted-foreground">
-                    한글로 적으면 영문으로 옮겨 씁니다. 카메라 방향은 지시와 다르게 나올 수
+                    한글 지시문은 번역한 뒤 만들 수 있습니다. 카메라 방향은 지시와 다르게 나올 수
                     있습니다.
                   </p>
                 </div>
@@ -432,7 +507,12 @@ export default function MotionPage() {
                 <button
                   onClick={() => void run()}
                   disabled={
-                    !file || !move || !chosenModel?.ready || (free && !prompt.trim()) || running
+                    !file ||
+                    !move ||
+                    !chosenModel?.ready ||
+                    (free && !promptReady) ||
+                    running ||
+                    translating
                   }
                   className="rounded-full bg-primary text-primary-foreground px-[22px] py-[11px] text-sm cursor-pointer disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground active:scale-95 transition-transform"
                 >

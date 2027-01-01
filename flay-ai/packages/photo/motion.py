@@ -9,8 +9,8 @@
   3. 물체가 비켜나며 새로 드러난 자리는 사진에 없다. 영상 생성 모델(LTX)로 2의 영상을 살짝 다시 그려, 그 자리만
      다시 그린 것으로 바꾼다. 나머지는 원본 사진의 화소 그대로다.
 
-직접 지시는 첫 사진(과 있으면 끝 사진)·지시문을 영상 생성 모델에 넣어 처음부터 그린다. 사진 속 대상이 움직이므로
-실제 사람이 찍힌 사진은 받지 않는다(packages.photo.motion_check).
+직접 지시는 첫 사진(과 있으면 끝 사진)·영문 지시문을 영상 생성 모델에 넣어 처음부터 그린다. 한글 지시문은 여기서
+옮기지 않는다 — 화면이 미리 번역해(packages.photo.motion_check) 확인받은 영문을 함께 보낸다.
 
 LTX 는 확산 모델(잡음에서 시작해 여러 단계에 걸쳐 다듬어 가는 생성 모델)이라, 잡음을 조금만 섞어 마지막 몇 단계만
 돌리면 장면과 움직임은 그대로 두고 어색한 곳을 고친다. 영상과 소리를 함께 그리는 모델이라 빈 소리도 넣어 주지만
@@ -75,7 +75,7 @@ _FRAME_STEP = 8  # 압축 표현 한 칸의 프레임 수 — 프레임 수는 �
 _SIGMAS = "0.725, 0.421875, 0.0"
 _ALL_SIGMAS = f"1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, {_SIGMAS}"  # 처음부터 그릴 때
 # 진행 단계 이름(나머지는 edit 의 것)
-_CHECK, _DEPTH, _MOVE = "사진 확인하는 중", "깊이 재는 중", "사진 움직이는 중"
+_DEPTH, _MOVE = "깊이 재는 중", "사진 움직이는 중"
 _OVERSAMPLE = 2  # 사진을 영상의 몇 배 크기로 옮길지 — 줄이면서 물체 경계의 계단이 부드러워진다
 _WORKERS = 8  # 장면을 동시에 만드는 스레드 수
 
@@ -133,7 +133,12 @@ def find_model(name: str | None) -> dict[str, Any]:
 
 
 def check_request(
-    move: str, seconds: int, model: str | None = None, prompt: str = "", last: bool = False
+    move: str,
+    seconds: int,
+    model: str | None = None,
+    prompt: str = "",
+    last: bool = False,
+    prompt_en: str = "",
 ) -> dict[str, Any]:
     """고른 움직임·길이·모델과 지시문을 검사한다.
 
@@ -143,6 +148,7 @@ def check_request(
         model: 모델 이름. None 이면 첫 모델.
         prompt: 지시문 — 직접 지시(FREE)에만 쓴다.
         last: 끝 사진이 있는지 — 직접 지시에만 쓴다.
+        prompt_en: 지시문을 옮긴 영문 — 직접 지시에만 쓴다. 지시문에 한글이 없으면 비워도 된다.
 
     Returns:
         그 움직임의 설정 {name, label, pan 또는 zoom(방향 1·-1, 직접 지시에는 없다)}.
@@ -161,9 +167,11 @@ def check_request(
     if move == FREE:
         if not prompt.strip():
             raise EditError("지시문을 적어 주세요")
-        if len(prompt) > MAX_PROMPT:
+        if max(len(prompt), len(prompt_en)) > MAX_PROMPT:
             raise EditError(f"지시문은 {MAX_PROMPT}자까지 쓸 수 있습니다")
-    elif prompt.strip() or last:
+        if motion_check.HANGUL.search(prompt_en.strip() or prompt):
+            raise EditError("한글 지시문은 영문으로 번역한 뒤 만들 수 있습니다")
+    elif prompt.strip() or prompt_en.strip() or last:
         raise EditError("지시문과 끝 사진은 직접 지시에서만 쓸 수 있습니다")
     return moves[move]
 
@@ -570,18 +578,6 @@ def _open(data: bytes) -> Image.Image:
         raise EditError("사진을 읽지 못했습니다") from e
 
 
-def _prepare_free(prompt: str, photos: list[Image.Image]) -> str:
-    """직접 지시의 사진에 실제 사람이 없는지 보고, 영문 지시문을 돌려준다. 쓴 모델은 GPU 에서 내린다.
-
-    Raises:
-        EditError: 실제 사람이 찍힌 사진이거나, 확인하는 모델을 부르지 못했을 때.
-    """
-    try:
-        motion_check.to_english(prompt.strip())
-    finally:
-        unload_all_models()
-
-
 async def make(
     data: bytes,
     move: str,
@@ -591,6 +587,7 @@ async def make(
     *,
     model: str | None = None,
     prompt: str = "",
+    prompt_en: str = "",
     last: bytes | None = None,
     last_name: str = "",
 ) -> AsyncGenerator[dict[str, Any], None]:
@@ -603,7 +600,8 @@ async def make(
         seed: 잡음 시드. None 이면 무작위.
         source_name: 사진 파일 이름 — 저장할 파일 이름의 앞부분이 된다.
         model: 모델 이름(photo.motion.models 의 name). None 이면 첫 모델.
-        prompt: 직접 지시(FREE)의 지시문 — 한글이 섞여 있으면 영문으로 옮겨 쓴다.
+        prompt: 직접 지시(FREE)의 지시문 — 적은 그대로 만든 정보에 남긴다.
+        prompt_en: 모델에 넣을 영문 지시문. 비우면 prompt 를 그대로 넣는다.
         last: 직접 지시에서 끝 장면이 될 사진 파일 내용. 없으면 None. 첫 사진과 비율이 다르면 가운데를 잘라 맞춘다.
         last_name: 끝 사진 파일 이름.
 
@@ -615,7 +613,7 @@ async def make(
         EditError: 입력이 잘못됐거나, 엔진이 이미 다른 일을 하고 있거나, 만들다 실패했을 때.
     """
     global _running
-    chosen = check_request(move, seconds, model, prompt, last is not None)
+    chosen = check_request(move, seconds, model, prompt, last is not None, prompt_en)
     cfg, engine_model = motion_config(), find_model(model)
     photo = _open(data)
     last_photo = _open(last) if last is not None else None
@@ -651,8 +649,9 @@ async def make(
         _running = True
         try:
             with edit.hold():
-                yield {"type": "stage", "label": _CHECK}
-                english = await asyncio.to_thread(_prepare_free, prompt, list(photos.values()))
+                # 방금 번역에 쓴 모델이 GPU 에 남아 있으면 내린다
+                await asyncio.to_thread(unload_all_models)
+                english = prompt_en.strip() or prompt.strip()
                 extra = {"prompt": prompt.strip(), "prompt_en": english}
                 if last_photo is not None:
                     extra["last_name"] = last_name

@@ -1,26 +1,21 @@
-"""사진 → 영상의 "직접 지시" 준비 — 사진에 실제 사람이 찍혔는지 보고, 한글 지시문을 영문으로 옮긴다.
+"""사진 → 영상의 "직접 지시" 지시문 번역 — 한글 지시문을 영문으로 옮긴다.
 
-무엇을·왜:
-  - 직접 지시는 사진 속 대상이 지시문대로 움직이는 영상을 만든다. 실제 사람이 하지 않은 행동을 진짜처럼 만들지
-    않도록, 사람이 찍힌 사진은 받지 않는다(그림·만화·인형은 된다).
-  - 영상 생성 모델은 영문 지시문으로 학습했다.
-입출력: 두 일 모두 그림을 읽는 로컬 모델(`models.vision`, Ollama) 하나로 한다 — 모델을 바꿔 올리는 시간을 아낀다.
+왜: 영상 생성 모델은 영문 지시문으로 학습했다. 화면의 번역 버튼이 부르고, 사람이 결과를 확인한 뒤 만든다.
+어떻게: 로컬 모델(`models.vision`, Ollama)에 묻는다.
 """
 
 from __future__ import annotations
 
-import base64
-import io
 import re
 from typing import Any
 
 import httpx
-from PIL import Image
 
 from packages.ollama import ollama_url
 from packages.photo.edit import EditError
 from packages.settings import load_config
 
+HANGUL = re.compile("[가-힣]")
 _TRANSLATE = (
     "You translate notes for a video generation model. Translate the user's note into plain, "
     "literal English sentences in the present tense. Keep every detail, add nothing. "
@@ -32,7 +27,7 @@ def _ask(messages: list[dict[str, Any]], tokens: int) -> str:
     """모델에게 묻고 답을 받는다.
 
     Args:
-        messages: Ollama 대화 형식의 글(그림은 images 에 base64).
+        messages: Ollama 대화 형식의 글.
         tokens: 답의 최대 길이(토큰).
 
     Raises:
@@ -53,9 +48,9 @@ def _ask(messages: list[dict[str, Any]], tokens: int) -> str:
         r.raise_for_status()
         out = (r.json().get("message", {}).get("content") or "").strip()
     except httpx.HTTPError as e:
-        raise EditError(f"사진·지시문을 확인하는 모델을 부르지 못했습니다(Ollama 확인): {e}") from e
+        raise EditError(f"지시문을 번역하는 모델을 부르지 못했습니다(Ollama 확인): {e}") from e
     if not out:
-        raise EditError("사진·지시문을 확인하는 모델이 빈 답을 돌려줬습니다")
+        raise EditError("지시문을 번역하는 모델이 빈 답을 돌려줬습니다")
     return out
 
 
@@ -68,7 +63,7 @@ def to_english(prompt: str) -> str:
     Raises:
         EditError: 모델을 부르지 못했을 때.
     """
-    if not re.search("[가-힣]", prompt):
+    if not HANGUL.search(prompt):
         return prompt
     return _ask(
         [{"role": "system", "content": _TRANSLATE}, {"role": "user", "content": prompt}], 512
